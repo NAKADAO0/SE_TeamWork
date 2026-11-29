@@ -6,6 +6,7 @@
     <title>SE Studio · 工作流控制台</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="src/studio/studio.css?v=20261126-graph2" />
+    <link rel="stylesheet" href="src/studio/roundtable.css?v=1" />
   </head>
   <body>
     <aside class="sidebar" aria-label="项目与阶段导航">
@@ -36,6 +37,8 @@
         </div>
       </section>
       <footer class="sidebar-footer">
+        <button id="load-wechat" type="button">载入微信工作区样例</button>
+        <a href="../examples/wechat-roundtable/index.html">微信圆桌实录 <span aria-hidden="true">↗</span></a>
         <a href="index.html">原编排工作台 <span aria-hidden="true">↗</span></a
         ><a href="../examples.html"
           >规格样例 <span aria-hidden="true">↗</span></a
@@ -87,7 +90,7 @@
             <div>
               <h2>描述你要构建的项目</h2>
               <p>
-                输入需求，或继续已有设计。我们会逐步形成方案，并在关键阶段交由你确认。
+                提交项目后，协调 Agent 会按议题邀请成员。你可以加入讨论，并审核需求和产品设计提案。
               </p>
             </div>
             <label
@@ -97,6 +100,7 @@
               </select></label
             >
           </div>
+          <section class="rt-intake-room" aria-label="输入圆桌席位" hidden></section>
           <div class="intake-editor">
             <label for="source">项目需求或设计说明书</label
             ><textarea
@@ -107,6 +111,7 @@
               placeholder="例如：为学校设计一个场地预约系统。学生可以查看空闲时段、提交预约并取消预约，管理员负责管理场地。&#10;&#10;也可以写下目标用户、验收条件，以及明确不做的内容。"
             ></textarea>
           </div>
+          <details id="lab1-proposal" class="intake-editor" hidden></details>
           <div class="intake-footer">
             <label class="file-label"
               >导入文件<input
@@ -117,7 +122,7 @@
             <div class="actions">
               <span id="connection">正在检查模型配置…</span
               ><button class="primary" type="submit">
-                创建运行 <span aria-hidden="true">→</span>
+                提交项目并开会 <span aria-hidden="true">→</span>
               </button>
             </div>
           </div>
@@ -144,12 +149,14 @@
                       id="follow"
                       type="checkbox"
                       checked
-                    />跟随执行</label
-                  ><button id="toggle-flow" type="button" aria-expanded="false">
+                    />跟随执行</label>
+                  <button id="toggle-room" type="button" hidden>查看节点详情</button>
+                  <button id="toggle-flow" type="button" aria-expanded="false">
                     查看执行结构
                   </button>
                 </div>
               </header>
+              <section id="roundtable" aria-label="阶段圆桌" hidden></section>
               <nav
                 id="stage-steps"
                 class="stage-steps"
@@ -241,6 +248,6 @@
         </section>
       </main>
     </div>
-    <script type="module" src="src/studio/main.js?v=20261126-graph2"></script>
+    <script type="module" src="src/studio/main.js?v=roundtable1"></script>
   </body>
 </html>

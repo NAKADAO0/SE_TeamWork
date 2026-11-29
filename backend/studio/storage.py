@@ -1,6 +1,8 @@
 """Atomic run state and ordered, replayable events in the existing SQLite database."""
 import copy
 import json
+import lzma
+from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
 from uuid import uuid4
@@ -21,6 +23,10 @@ def initialize(store):
         ''')
     # A single-process runtime never silently resumes an interrupted external call.
     for run in list_runs(store, limit=-1):
+        if (run.get("coordinated") and run["stage"] == "architecture" and run["status"] == "ready"
+                and run["stages"].get("product", {}).get("confirmed") and not run.get("detailed_design")
+                and not any(e["stage_id"] == "architecture" for e in run["executions"])):
+            change(store, run["id"], "detailed_design.scheduled", mutate=lambda s: s.update(stage="detailed_design"))
         if run["status"] in ("running", "pausing", "confirming"):
             def interrupt(state):
                 state.update(status="paused", error="服务重启，请继续运行", pause_requested=False)
@@ -31,6 +37,26 @@ def initialize(store):
                    interrupt)
 
 
+def sample_rows():
+    path = Path(__file__).resolve().parents[2] / "examples/wechat-roundtable/workspace.jsonl.xz"
+    with lzma.open(path, "rt", encoding="utf8") as archive:
+        for line in archive:
+            yield json.loads(line)
+
+
+def load_wechat_sample(store):
+    rid = "RUN-" + uuid4().hex[:12]
+    history = []
+    for event, state in sample_rows():
+        event["run_id"] = rid
+        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), "wechat-sample-v1"))
+    state.update(id=rid, updated_at=now())
+    with transaction(store) as db:
+        db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (rid, state["updated_at"], json.dumps(state, ensure_ascii=False)))
+        db.executemany("INSERT INTO studio_events VALUES (?,?,?,?)", history)
+    return {"id": rid}
+
+
 def read(store, rid, sequence=None):
     with closing(store.connect()) as db:
         if sequence is not None:
@@ -39,6 +65,11 @@ def read(store, rid, sequence=None):
             row = db.execute("SELECT body FROM studio_runs WHERE id=?", (rid,)).fetchone()
     if not row:
         raise HTTPException(404, "运行或历史事件不存在")
+    if row[0] == "wechat-sample-v1":
+        for event, snapshot in sample_rows():
+            if event["sequence"] == sequence:
+                snapshot["id"] = rid
+                return snapshot
     return json.loads(row[0])
 
 
@@ -47,11 +78,15 @@ def list_runs(store, limit=50):
         return [json.loads(row[0]) for row in db.execute("SELECT body FROM studio_runs ORDER BY updated_at DESC LIMIT ?", (limit,))]
 
 
-def create(store, source, input_mode, spec):
+def create(store, source, input_mode, spec, roundtable=False, coordinated=False):
     rid = "RUN-" + uuid4().hex[:12]
     state = dict(id=rid, source=source, input_mode=input_mode, status="ready", stage="requirements", sequence=0,
                  created_at=now(), updated_at=now(), spec=spec, stages={}, executions=[], artifacts=[],
                  feedback=[], answers=[], plan_ref=None, error=None, pause_requested=False)
+    if roundtable:
+        state.update(stage="input", roundtable=True, roundtable_messages=[], review_history=[])
+    if coordinated:
+        state.update(coordinated=True, status="running")
     with transaction(store) as db:
         db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (rid, state["updated_at"], json.dumps(state, ensure_ascii=False)))
     return change(store, rid, "run.created", {"input_mode": input_mode})
@@ -65,8 +100,9 @@ def change(store, rid, event_type, payload=None, mutate=None, expected=None):
         state = json.loads(row[0])
         if expected is not None and state["sequence"] != expected:
             raise HTTPException(409, "运行已更新，请刷新后操作")
-        if mutate:
-            mutate(state)
+        if mutate and mutate(state) is False:
+            # Idempotent retry of an already accepted human message.
+            return state
         state["sequence"] += 1
         state["updated_at"] = now()
         event = dict(event_id=uuid4().hex, run_id=rid, sequence=state["sequence"], type=event_type,

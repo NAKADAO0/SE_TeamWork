@@ -2,18 +2,38 @@
 import json
 from typing import Any, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from pydantic import BaseModel, Field
 from ..app.contracts.spec_intake import parse_spec_input
 from ..workflow import live_llm_env_ready, Config
 from . import storage as db
 from .adapter import PlanningAdapter
-from .prompts import STAGES, LABELS
+from .prompts import STAGES, LABELS, ROLES
+from .roundtable import LAB1_TEAM, member
+from .stage_proposal import proposal_html, detailed_design_html
 from .runtime import work, reassess_stage
 from .convergence import budget, topic_key
 
 class NewRun(BaseModel):
     source: str = Field(min_length=1, max_length=60000)
     input_mode: Literal["requirements", "spec"] = "requirements"
+    roundtable: bool = False
+    coordinated: bool = True
+
+
+class RoundtableMessage(BaseModel):
+    id: str = Field(pattern=r"^[a-zA-Z0-9_-]{1,80}$")
+    stage: Literal["input", "requirements", "product"]
+    text: str = Field(min_length=1, max_length=12000)
+    reply_to: str | None = Field(default=None, max_length=300)
+
+
+def record_review(state, stage, action, note):
+    artifact = next((a for a in reversed(state["artifacts"])
+                     if a["stage_id"] == stage and not a.get("superseded")), None)
+    if artifact and state.get("roundtable") and stage in ("requirements", "product"):
+        state.setdefault("review_history", []).append(dict(
+            stage=stage, action=action, note=note, version=artifact["version"], timestamp=db.now()))
 
 class Command(BaseModel):
     action: Literal["start", "resume", "step", "pause", "confirm", "answer", "replan", "accept_risk", "extend_clarification", "reassess", "compile"]
@@ -27,15 +47,19 @@ class Command(BaseModel):
 
 
 def definitions():
-    stages = [("input", "用户输入"), *LABELS.items(), ("planning", "任务规划"), ("confirmation", "计划确认"), ("execution", "编排执行"), ("delivery", "验证交付")]
+    stages = [("input", "用户输入"), ("requirements", LABELS["requirements"]), ("product", LABELS["product"]), ("detailed_design", "详细设计文档"), ("architecture", LABELS["architecture"]), ("planning", "任务规划"), ("confirmation", "计划确认"), ("execution", "编排执行"), ("delivery", "验证交付")]
     nodes = [dict(id="collaborate", label="独立提案与讨论", renderer="discussion"),
              dict(id="generate", label="整理 / 修订方案", renderer="artifact"),
              dict(id="review", label="独立审查", renderer="review"),
              dict(id="confirm", label="人工确认", renderer="interaction")]
-    return dict(stages=[dict(id=k, label=v) for k,v in stages], subworkflows={
+    return dict(stages=[dict(id=k, label=v) for k,v in stages],
+                team=[member(key) for key in LAB1_TEAM],
+                roundtable_roles={stage: [dict(id=i, name=n, focus=f) for i,n,f in ROLES.get(stage, ())]
+                                  for stage in ("input", "requirements", "product")}, subworkflows={
         **{stage: dict(nodes=nodes, edges=[dict(source="collaborate", target="generate", type="forward"),
                 dict(source="generate", target="review", type="forward"), dict(source="review", target="confirm", type="conditional"),
                 dict(source="review", target="generate", type="feedback")]) for stage in STAGES},
+        "detailed_design": dict(nodes=[dict(id="write_design", label="编写详细设计文档", renderer="artifact")], edges=[]),
         "planning": dict(nodes=[dict(id="spec_adapter", label="整理设计规格", renderer="artifact"), dict(id="plan", label="生成任务计划", renderer="tasks")],
                          edges=[dict(source="spec_adapter", target="plan", type="forward")]),
         "confirmation": dict(nodes=[dict(id="validate", label="契约与依赖校验", renderer="review"), dict(id="compile", label="资源编排", renderer="dag"), dict(id="confirm", label="人工确认计划", renderer="interaction")],
@@ -46,6 +70,10 @@ def studio_router(store, workflow, delivery):
     router = APIRouter(prefix="/studio", tags=["Observable workflow"])
     adapter = PlanningAdapter(workflow, delivery)
 
+    @router.post("/samples/wechat/load", status_code=201)
+    def load_wechat_sample():
+        return db.load_wechat_sample(store)
+
     @router.get("/definition")
     def definition():
         return definitions()
@@ -55,7 +83,7 @@ def studio_router(store, workflow, delivery):
         return [{key: s[key] for key in ("id", "status", "stage", "updated_at", "sequence")} | {"product": s["spec"].get("product", "未命名项目")} for s in db.list_runs(store)]
 
     @router.post("/runs", status_code=201)
-    def create(body: NewRun):
+    def create(body: NewRun, background: BackgroundTasks):
         if not body.source.strip():
             raise HTTPException(422, "请输入需求或设计规格")
         spec = {}
@@ -65,7 +93,60 @@ def studio_router(store, workflow, delivery):
                 _, spec, _ = parse_spec_input(value)
             except (ValueError, TypeError) as exc:
                 raise HTTPException(422, "规格格式无效：" + str(exc)) from exc
-        return db.create(store, body.source, body.input_mode, spec)
+        start_meeting = body.roundtable and body.coordinated
+        if start_meeting and not live_llm_env_ready():
+            raise HTTPException(503, "模型尚未配置，无法召开圆桌")
+        state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting)
+        if start_meeting:
+            background.add_task(work, store, state["id"], adapter)
+        return state
+
+    @router.post("/runs/{rid}/messages")
+    def post_message(rid: str, body: RoundtableMessage):
+        text = body.text.strip()
+        if not text:
+            raise HTTPException(422, "请输入发言内容")
+
+        def append(state):
+            if not state.get("roundtable"):
+                raise HTTPException(409, "该运行没有开启圆桌")
+            messages = state.setdefault("roundtable_messages", [])
+            existing = next((m for m in messages if m["id"] == body.id), None)
+            if existing:
+                if (existing["text"], existing["stage"], existing.get("reply_to")) == (text, body.stage, body.reply_to):
+                    return False
+                raise HTTPException(409, "发言编号已被使用")
+            if state["stage"] != body.stage:
+                raise HTTPException(409, "阶段已切换，请在当前阶段发言")
+            if body.reply_to:
+                ids = {m["id"] for m in messages if m["stage"] == body.stage}
+                for execution in state["executions"]:
+                    if execution["stage_id"] == body.stage and execution["status"] == "succeeded":
+                        ids.update((execution["id"], execution["key"]))
+                if body.reply_to not in ids:
+                    raise HTTPException(422, "引用的发言不属于本阶段")
+            messages.append(dict(id=body.id, text=text, stage=body.stage, reply_to=body.reply_to, created_at=db.now()))
+
+        return db.change(store, rid, "roundtable.human_message", {"message_id": body.id}, append)
+
+    @router.get("/runs/{rid}/detailed-design", response_class=HTMLResponse)
+    def read_detailed_design(rid: str, download: bool = False):
+        state = db.read(store, rid)
+        if not state.get("detailed_design"):
+            raise HTTPException(404, "详细设计文档尚未生成")
+        headers = {"Content-Disposition": f'attachment; filename="{rid}-detailed-design.html"'} if download else {}
+        return HTMLResponse(detailed_design_html(state), headers=headers)
+
+    @router.get("/runs/{rid}/proposals/{stage}", response_class=HTMLResponse)
+    def read_proposal(rid: str, stage: Literal["requirements", "product"], version: int | None = Query(None, ge=1),
+                      download: bool = False):
+        state = db.read(store, rid)
+        artifact = next((a for a in reversed(state["artifacts"]) if a["stage_id"] == stage
+                         and (version is None or a["version"] == version)), None)
+        if not artifact:
+            raise HTTPException(404, "本阶段尚未生成该版本 Proposal")
+        headers = {"Content-Disposition": f'attachment; filename="{rid}-{stage}-v{artifact["version"]}.html"'} if download else {}
+        return HTMLResponse(proposal_html(state, artifact), headers=headers)
 
     @router.get("/runs/{rid}")
     def read(rid: str, sequence: int | None = Query(default=None, ge=1)):
@@ -120,23 +201,38 @@ def studio_router(store, workflow, delivery):
                 s.update(status="running", pause_requested=False, error=None, step_remaining=1 if action == "step" else None)
                 launch = True
             elif action == "confirm":
-                if status != "awaiting_confirmation":
+                human_decision = (s.get("roundtable") and stage in ("requirements", "product")
+                                  and status in ("needs_input", "needs_resolution")
+                                  and bool(s["stages"].get(stage, {}).get("draft")))
+                if status != "awaiting_confirmation" and not human_decision:
                     raise HTTPException(409, "当前没有可确认的产物")
                 if stage in STAGES:
                     current = s["stages"][stage]
+                    if s.get("roundtable") and stage in ("requirements", "product"):
+                        seen = set(current["draft"].get("roundtable_message_ids", []))
+                        if any(m["stage"] == stage and m["id"] not in seen for m in s.get("roundtable_messages", [])):
+                            raise HTTPException(409, "Proposal 生成后有新发言，请退回修改，让圆桌纳入意见后再确认")
                     if current.get("provisional") and not body.acknowledge_provisional:
                         raise HTTPException(409,"请先明确确认 AI 暂定方案及其风险影响")
                     if current.get("hard_conflicts"):
                         raise HTTPException(409,"明确约束或程序校验仍冲突，请先编辑方案")
-                    if not current["review"]["passed"] and not current.get("risk_accepted") and not (current.get("provisional") and body.acknowledge_provisional):
+                    if not human_decision and not current["review"]["passed"] and not current.get("risk_accepted") and not (current.get("provisional") and body.acknowledge_provisional):
                         raise HTTPException(409, "审查未通过，不能确认")
                     s["spec"] = current["draft"]["spec"]
+                    record_review(s, stage, "confirmed", body.note)
+                    current["confirmed_with_open_issues"] = bool(human_decision)
                     current["confirmed"] = True
                     current["confirmed_at"] = db.now()
                     current["confirmation_note"] = body.note
                     current["provisional_accepted"] = bool(current.get("provisional"))
                     index = STAGES.index(stage)
                     s.update(stage=STAGES[index+1] if index < 2 else "planning", status="ready")
+                    if s.get("coordinated") and stage == "product":
+                        s.update(stage="detailed_design", status="running")
+                        launch = True
+                    if s.get("coordinated") and s["stage"] == "product":
+                        s["status"] = "running"
+                        launch = True
                 elif stage == "confirmation":
                     s.update(status="complete")
                 else:
@@ -160,6 +256,8 @@ def studio_router(store, workflow, delivery):
                 if not body.note.strip():
                     raise HTTPException(422, "请填写回答或变更原因")
                 target = body.target_stage or stage
+                if stage == "input":
+                    raise HTTPException(409, "请在输入圆桌发言，或继续生成输入简报")
                 if target not in STAGES:
                     raise HTTPException(422, "请选择需要修订的前置阶段")
                 current_index = STAGES.index(stage) if stage in STAGES else 3
@@ -194,12 +292,16 @@ def studio_router(store, workflow, delivery):
                         s["spec"] = s["stages"][STAGES[idx-1]]["draft"]["spec"]
                     elif s["input_mode"] == "requirements":
                         s["spec"] = {}
+                if action == "replan":
+                    record_review(s, target, "rejected", body.note)
                 affected = list(STAGES[STAGES.index(target):])
                 for name in affected:
                     old = s["stages"].get(name, {})
                     s["stages"][name] = dict(epoch=old.get("epoch", 1)+1, confirmed=False)
                     if name == target and target == stage and previous.get("discussion"):
-                        s["stages"][name].update(seed_discussion=previous["discussion"], human_draft=body.spec or previous.get("draft", {}).get("spec"), human_edit=body.spec is not None)
+                        s["stages"][name].update(human_draft=body.spec or previous.get("draft", {}).get("spec"), human_edit=body.spec is not None)
+                        if not (s.get("roundtable") and target in ("requirements", "product")):
+                            s["stages"][name]["seed_discussion"] = previous["discussion"]
                 for artifact in s["artifacts"]:
                     if artifact["stage_id"] in affected:
                         artifact["superseded"] = True
@@ -207,6 +309,8 @@ def studio_router(store, workflow, delivery):
                                 target_stage=target, stage_id=target, source_node="confirm" if status in ("needs_input", "needs_resolution", "awaiting_confirmation") else next((item["node_id"] for item in reversed(s["executions"]) if item["stage_id"]==stage and item["node_id"]!="artifact"), None), target_node="generate" if s["stages"][target].get("seed_discussion") else "collaborate", trigger=action, epoch=s["stages"][target]["epoch"], resolved=False, timestamp=db.now(), reason=body.note, affected_stages=affected+["planning", "confirmation"])
                 s["feedback"].append(feedback)
                 s.update(stage=target, status="running", error=None, pause_requested=False, plan_ref=None, step_remaining=None)
+                if target in ("requirements", "product"):
+                    s.pop("detailed_design", None)
                 s.pop("execution", None)
                 s.pop("validation", None)
                 s["planning_epoch"] = s.get("planning_epoch", 1)+1

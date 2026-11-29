@@ -21,7 +21,24 @@ class Reply(BaseModel):
     reason: str = Field(min_length=1, max_length=4000)
     change: str = Field(default="", max_length=4000)
 
+class Alternatives(BaseModel):
+    issue: str = Field(min_length=1, max_length=300)
+    options: list[str] = Field(min_length=2, max_length=3)
+
+
+class BallotChoice(BaseModel):
+    motion: str
+    choice: int = Field(ge=0, le=3)
+    reason: str = Field(min_length=1, max_length=600)
+
+
+class Ballot(BaseModel):
+    summary: str = Field(min_length=1, max_length=1000)
+    votes: list[BallotChoice]
+
+
 class Proposal(BaseModel):
+    alternatives: Alternatives | None = None
     summary: str = Field(min_length=1, max_length=12000)
     sections: list[ProposalSection] = Field(min_length=1, max_length=12)
     replies: list[Reply] = Field(default_factory=list, max_length=20)
@@ -77,4 +94,18 @@ class Review(BaseModel):
     passed: bool
     issues: list[Issue] = Field(default_factory=list)
 
-OUTPUTS = {"specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}
+class DesignChapter(BaseModel):
+    title: str = Field(min_length=1)
+    paragraphs: list[str] = Field(min_length=1)
+
+
+class DetailedDesign(BaseModel):
+    summary: str = Field(min_length=1)
+    modules: list[DesignChapter] = Field(min_length=1)
+    interfaces: list[DesignChapter] = Field(min_length=1)
+    data: list[DesignChapter] = Field(min_length=1)
+    flows: list[DesignChapter] = Field(min_length=1)
+    verification: list[DesignChapter] = Field(min_length=1)
+
+
+OUTPUTS = {"detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}
