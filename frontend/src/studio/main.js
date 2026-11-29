@@ -12,7 +12,20 @@ import {
 import { executionGraph, graphFeedback } from "./executionGraph.js";
 import { mountExecutionWorkspace } from "./executionWorkspace.js";
 import { roleName, taskDetail } from "./taskViews.js";
+import { mountRoundtable, renderIntakeSeats, roomStages, pendingStageMessages } from "./roundtable.js";
 const $ = (id) => document.getElementById(id);
+const roundtable = mountRoundtable($("roundtable"), {
+  post: async (id, payload) => {
+    if (replaying || id !== rid) throw new Error("请返回当前运行后发言。");
+    await api("/studio/runs/" + encodeURIComponent(id) + "/messages", payload);
+    if (id === rid) await loadRun(id);
+  },
+  decide: command,
+  onError: notice,
+  openDecision: () => { nodeDetailsOpen = true; selectedNode = "confirm"; render(); },
+});
+let nodeDetailsOpen = false;
+let roomKey = null;
 const executionWorkspace = mountExecutionWorkspace($("execution-workspace"));
 const stageHeading = document.querySelector(".stage-content-panel > .panel-heading");
 const stageHeadingActions = stageHeading.querySelector(".actions");
@@ -70,6 +83,7 @@ const eventLabels = {
   "command.resume": "继续",
   "command.pause": "请求暂停",
   "command.confirm": "人工确认",
+  "roundtable.human_message": "人工圆桌发言",
   "command.reassess": "重新检查推进条件",
   "command.step": "单步执行",
   "command.accept_risk": "人工接受风险",
@@ -130,6 +144,31 @@ const list = (items) =>
   items?.length
     ? `<ul>${items.map((x) => `<li>${h(x)}</li>`).join("")}</ul>`
     : "";
+
+function readLab1Packet(source) {
+  try {
+    const packet = JSON.parse(source);
+    if (packet?.handoff?.schema === "lab1-design-handoff@1" && typeof packet.draft?.product === "string") return packet;
+  } catch {}
+  return null;
+}
+
+function proposalMarkup(packet) {
+  const doc = packet?.proposal_document;
+  if (doc?.schema !== "lab1-proposal@1" || typeof doc.title !== "string" || !Array.isArray(doc.sections)) return "";
+  return `<h3>${h(doc.title)}</h3>` + doc.sections
+    .filter(section => typeof section?.title === "string" && Array.isArray(section.entries))
+    .map(section => `<h4>${h(section.title)}</h4>${list(section.entries.filter(entry => typeof entry === "string"))}`).join("");
+}
+
+function showIntakeProposal({ selectSpec = false } = {}) {
+  const packet = readLab1Packet($("source").value);
+  const markup = proposalMarkup(packet);
+  const preview = $("lab1-proposal");
+  preview.hidden = !markup;
+  preview.innerHTML = markup ? `<summary>查看 Lab1 交接 Proposal</summary>${markup}` : "";
+  if (packet && selectSpec) $("input-mode").value = "spec";
+}
 const stageLabel = (id) =>
   definition.stages.find((s) => s.id === id)?.label ?? id;
 const stageInfo = () => viewed.stages[selectedStage] ?? {};
@@ -150,8 +189,9 @@ function nodeStatus(node) {
   return nodeExecutions(node).at(-1)?.status ?? "waiting";
 }
 function stageStatus(stage) {
-  if (stage === "input") return "done";
+  if (stage === "input" && (!viewed.roundtable || viewed.input_brief)) return "done";
   if (viewed.stages[stage]?.confirmed) return "done";
+  if (stage === "detailed_design" && viewed.detailed_design) return "done";
   if (stage === "planning" && viewed.plan_ref) return "done";
   if (stage === "confirmation" && viewed.status === "complete") return "done";
   if (stage === "execution" && viewed.status === "complete") return "active";
@@ -169,6 +209,14 @@ function stageStatus(stage) {
 }
 function render() {
   if (!viewed) return;
+  const hasRoom = viewed.roundtable && roomStages.includes(selectedStage);
+  const key = viewed.id + ":" + selectedStage;
+  if (roomKey !== key) nodeDetailsOpen = false;
+  roomKey = key;
+  const showRoom = hasRoom && !nodeDetailsOpen;
+  stageHeading.parentElement.classList.toggle("show-roundtable", showRoom);
+  $("toggle-room").hidden = !hasRoom;
+  $("toggle-room").textContent = showRoom ? "查看节点详情" : "返回协作圆桌";
   document.body.dataset.runStatus = viewed.status;
   document.body.dataset.stage = selectedStage;
   $("workspace").hidden = false;
@@ -180,7 +228,7 @@ function render() {
     "新项目工作流";
   $("run-caption").textContent =
     `${viewed.id} · ${viewed.input_mode === "spec" ? "已有规格" : "原始需求"} · ${replaying ? "历史状态" : "实时观察"}`;
-  $("stages").innerHTML = definition.stages
+  $("stages").innerHTML = definition.stages.filter(stage => stage.id !== "detailed_design" || viewed.coordinated)
     .map(
       (s, index) =>
         `<button type="button" class="stage" data-stage="${s.id}" data-status="${stageStatus(s.id)}" ${s.id === selectedStage ? 'aria-current="step"' : ""}><i class="stage-symbol" aria-hidden="true">${stageStatus(s.id) === "done" ? '<svg viewBox="0 0 16 16" width="11" height="11" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>' : index + 1}</i><strong>${h(s.label)}</strong><span>${{ done: "已完成", active: "进行中", blocked: "需介入", waiting: "待处理" }[stageStatus(s.id)]}</span></button>`,
@@ -194,7 +242,7 @@ function render() {
       : "";
   const active = viewed.executions.filter((e) => e.status === "running").length;
   $("monitor").textContent =
-    `${Object.values(viewed.stages).filter((s) => s.confirmed).length} / 3 阶段已确认 · ${active} 个活跃调用 · ${viewed.feedback.length} 次反馈`;
+    `${["requirements", "product", "architecture"].filter(s => viewed.stages[s]?.confirmed).length} / 3 阶段已确认 · ${active} 个活跃调用 · ${viewed.feedback.length} 次反馈`;
   const commands = [];
   if (!replaying) {
     if (["ready", "paused", "failed"].includes(viewed.status)) {
@@ -208,7 +256,9 @@ function render() {
       commands.push('<button data-command="pause">暂停运行</button>');
     if (viewed.status === "awaiting_confirmation")
       commands.push(
-        viewed.stage === "confirmation" && (selectedStage !== "confirmation" || selectedNode !== "confirm")
+        viewed.roundtable && ["requirements", "product"].includes(viewed.stage)
+          ? '<button class="primary" data-open-proposal>审阅阶段 Proposal</button>'
+          : viewed.stage === "confirmation" && (selectedStage !== "confirmation" || selectedNode !== "confirm")
           ? '<button class="primary" data-open-final>核对并确认计划</button>'
           : `<button class="primary" data-command="confirm">确认${viewed.stage === "confirmation" ? "执行计划" : "本阶段产物"}</button>`,
       );
@@ -252,10 +302,13 @@ function render() {
       ? "<span>AI 已形成暂定方案，请核对选择与影响后最终确认。</span><button data-open-confirm>核对 AI 暂定事项</button>"
       : "<span>本阶段需要你的决定。可选择 AI 建议，也可自由补充。</span><button data-open-confirm>处理待确认问题</button>"
     : "";
-  renderSteps();
-  renderGraph();
-  renderDetail();
-  renderStageActions();
+  roundtable.update(showRoom ? { run: viewed, stage: selectedStage, definition, replaying, busy, statusLabel: labels[viewed.status] ?? viewed.status } : null);
+  if (!showRoom) {
+    renderSteps();
+    renderGraph();
+    renderDetail();
+    renderStageActions();
+  }
   renderDag();
   const executionStage = ["execution", "delivery"].includes(selectedStage);
   const currentPlan = planForView();
@@ -264,7 +317,7 @@ function render() {
   compactExecutionHeading(selectedStage === "execution" && Boolean(currentPlan && viewed.execution));
   $("details").hidden = executionStage && Boolean(currentPlan && viewed.execution);
   document.querySelector(".document-heading").hidden = executionStage && Boolean(currentPlan && viewed.execution);
-  $("toggle-flow").hidden = executionStage;
+  $("toggle-flow").hidden = executionStage || showRoom;
   if (executionStage) $("flow-structure").hidden = true;
   renderEvents();
 }
@@ -291,6 +344,7 @@ function renderGlobalFeedback() {
 function preferredNode(stage) {
   if (stage === "confirmation")
     return viewed?.execution ? "compile" : "validate";
+  if (stage === "detailed_design") return "write_design";
   if (stage === "planning") return viewed?.plan_ref ? "plan" : "spec_adapter";
   return viewed?.stages[stage]?.draft ? "generate" : "collaborate";
 }
@@ -346,8 +400,21 @@ function renderDetail() {
       : code(selectedTask);
     return;
   }
+  if (selectedStage === "detailed_design") {
+    const doc = viewed.detailed_design;
+    const url = "/studio/runs/" + encodeURIComponent(viewed.id) + "/detailed-design";
+    $("detail-title").textContent = "详细设计文档";
+    $("details").innerHTML = doc ? `<p>${h(doc.summary)}</p>${!replaying ? `<a href="${url}" target="_blank" rel="noopener">打开全文</a> · <a href="${url}?download=true" download>下载 HTML</a>` : ""}
+      ${[["modules","模块职责"],["interfaces","接口设计"],["data","数据设计"],["flows","关键流程与异常处理"],["verification","验收与验证"]].map(([key,label]) =>
+        `<h3>${label}</h3>${doc[key].map(ch => `<h4>${h(ch.title)}</h4>${ch.paragraphs.map(p => `<p>${h(p)}</p>`).join("")}`).join("")}`).join("")}` :
+      "<p>产品设计确认后生成详细设计文档，供系统架构阶段使用。</p>";
+    return;
+  }
   if (selectedStage === "input") {
-    $("details").innerHTML = `<h3>原始输入</h3>${code(viewed.source)}`;
+    const proposal = proposalMarkup(readLab1Packet(viewed.source));
+    $("details").innerHTML = proposal
+      ? `${proposal}<details><summary>原始 Lab1 交接包</summary>${code(viewed.source)}</details>`
+      : `<h3>原始输入</h3>${code(viewed.source)}`;
     return;
   }
   if (["execution", "delivery"].includes(selectedStage)) {
@@ -404,7 +471,9 @@ function renderDetail() {
     const result = latest.output;
     content = `<h3>${result.compiled ? "编排成功" : "编排受阻"}</h3><p>${result.nodes?.length ?? 0} 个任务 · ${result.batches?.length ?? 0} 个资源批次</p><h3>并发与角色容量</h3>${code(result.config)}<h3>阻塞原因</h3>${result.blocked?.length ? code(result.blocked) : "<p>无阻塞项</p>"}<details><summary>完整编排结果</summary>${code(result)}</details>`;
   } else if (selectedNode === "plan" && planForView()) {
+    const handoff = planForView().plan.proposal_handoff;
     content =
+      (handoff ? `<h3>PM Agent · 详细实施方案</h3><details><summary>查看规划依据</summary><h4>输入简报</h4><p>${h(handoff.input_brief.summary || handoff.project_input)}</p>${handoff.proposals.map(p => `<h4>${h(stageLabel(p.stage_id))} Proposal v${h(p.version)}</h4><p>${h(p.summary)}</p>`).join("")}</details>` : "") +
       "<h3>任务清单</h3>" +
       planForView()
         .plan.tasks.map(
@@ -595,7 +664,13 @@ function renderEvents() {
     ? `历史只读 · 事件 ${viewed.sequence} / ${liveRun.sequence} · 操作不会改变后台运行`
     : "实时观察 · " + liveRun.sequence + " 条事件";
 }
-async function loadRun(id, { initial = false } = {}) {
+let loading = Promise.resolve();
+function loadRun(id, options) {
+  const requested = loading.catch(() => {}).then(() => rid === id && readRun(id, options));
+  loading = requested;
+  return requested;
+}
+async function readRun(id, { initial = false } = {}) {
   let state;
   try {
     state = await api("/studio/runs/" + encodeURIComponent(id));
@@ -621,6 +696,7 @@ async function loadRun(id, { initial = false } = {}) {
           "/events?after=" +
           (events.at(-1)?.sequence ?? 0),
       );
+      if (rid !== id) return;
       events.push(...batch);
     } while (batch.length === 1000);
     if (state.plan_ref) {
@@ -657,6 +733,7 @@ async function openRun(id) {
   selectedTask = null;
   const url = new URL(location.href);
   url.searchParams.set("run", id);
+  if (new URLSearchParams(url.hash.slice(1)).has("handoff")) url.hash = "";
   history.replaceState(null, "", url);
   await loadRun(id, { initial: true });
   if (rid === id) poll();
@@ -674,6 +751,7 @@ function poll() {
 }
 async function command(action, extra = {}) {
   if (busy || replaying) return;
+  if (action === "confirm" && pendingStageMessages(liveRun, liveRun.stage)) { notice("当前版本尚未纳入新的人工发言，请退回修改后再确认。"); return false; }
   if (action === "confirm" && liveRun.stage === "confirmation" && resourceDirty()) { notice("请先重新计算批次，再确认执行计划。"); return; }
   busy = true;
   render();
@@ -692,9 +770,11 @@ async function command(action, extra = {}) {
       selectedNode = preferredNode(selectedStage);
     }
     await refreshRuns();
+    return true;
   } catch (e) {
     notice(e.message);
     await loadRun(rid).catch(() => {});
+    return false;
   } finally {
     busy = false;
     render();
@@ -722,6 +802,7 @@ $("intake").onsubmit = async (event) => {
     const run = await api("/studio/runs", {
       source: $("source").value,
       input_mode: $("input-mode").value,
+      roundtable: true,
     });
     await openRun(run.id);
     await refreshRuns();
@@ -741,11 +822,27 @@ $("file").onchange = async () => {
     return;
   }
   $("source").value = await file.text();
+  showIntakeProposal({ selectSpec: true });
 };
+$("source").addEventListener("input", () => showIntakeProposal());
 $("runs").onchange = () => {
   if ($("runs").value) openRun($("runs").value).catch((e) => notice(e.message));
 };
+$("load-wechat").onclick = async (event) => {
+  const button = event.currentTarget;
+  button.disabled = true;
+  try {
+    const sample = await api("/studio/samples/wechat/load", {});
+    await openRun(sample.id);
+    await refreshRuns();
+  } catch (error) {
+    notice(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
 $("new-run").onclick = () => {
+  roundtable.update(null);
   executionWorkspace.update(null);
   compactExecutionHeading(false);
   $("run-failure").hidden = true;
@@ -808,6 +905,14 @@ $("dag").onclick = (e) => {
   }
 };
 $("controls").onclick = (e) => {
+  if (e.target.closest("[data-open-proposal]")) {
+    selectedStage = viewed.stage;
+    selectedTask = null;
+    nodeDetailsOpen = false;
+    render();
+    document.querySelector(".rt-result")?.scrollIntoView({ block: "nearest" });
+    return;
+  }
   if (e.target.closest("[data-open-final]")) { selectedStage = "confirmation"; selectedNode = "confirm"; selectedTask = null; render(); return; }
   const button = e.target.closest("[data-command]");
   if (button)
@@ -818,6 +923,7 @@ $("controls").onclick = (e) => {
         : {},
     );
 };
+$("toggle-room").onclick = () => { nodeDetailsOpen = !nodeDetailsOpen; render(); };
 function ackKey() {
   const info = viewed.stages[viewed.stage] ?? {};
   return `${viewed.id}:${viewed.stage}:${info.epoch ?? 1}`;
@@ -1095,8 +1201,20 @@ document.addEventListener("keydown", (event) => {
     setEventsOpen(false);
 });
 
+const handoffSource = new URLSearchParams(location.hash.slice(1)).get("handoff");
+if (!rid && handoffSource) {
+  if (handoffSource.length <= $("source").maxLength && readLab1Packet(handoffSource)) {
+    $("source").value = handoffSource;
+    showIntakeProposal({ selectSpec: true });
+    notice("已载入 Lab1 交接包。核对 Proposal 和既有规格后，点击「创建运行」。");
+  } else {
+    notice("无法载入 Lab1 交接包，请核对格式后通过「导入文件」重试。");
+  }
+}
+
 try {
   [definition] = await Promise.all([api("/studio/definition"), refreshRuns()]);
+  renderIntakeSeats(document.querySelector(".rt-intake-room"), definition);
   for (const flow of Object.values(definition.subworkflows)) {
     for (const node of flow.nodes) if (nodeLabels[node.id]) node.label = nodeLabels[node.id];
   }

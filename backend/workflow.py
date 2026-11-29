@@ -86,6 +86,7 @@ class Config(BaseModel):
 
 
 class JobRequest(BaseModel):
+    proposal_handoff: dict[str, Any] | None = None
     spec_ref: SpecRef
     config: Config = Field(default_factory=Config)
     mode: str = "offline_rule"
@@ -279,6 +280,7 @@ def workflow_router(store, planner=None):
                     config,
                     mode="live_llm",
                     custom_planner=planner,
+                    **({"proposal_handoff": snapshot["proposal_handoff"]} if snapshot.get("proposal_handoff") else {}),
                 )
                 if outcome["status"] != "succeeded":
                     with transaction(store) as db:
@@ -289,6 +291,7 @@ def workflow_router(store, planner=None):
                     return
                 plan = {
                     **outcome["plan"],
+                    **({"proposal_handoff": snapshot["proposal_handoff"]} if snapshot.get("proposal_handoff") else {}),
                     "plan_id": pid,
                     "revision": 1,
                     "spec": raw_spec,
@@ -408,6 +411,8 @@ def workflow_router(store, planner=None):
                 "normalized_spec": normalized_spec,
                 "is_legacy_min": is_legacy_min,
             }
+            if request.proposal_handoff and request.mode == "live_llm":
+                snapshot["proposal_handoff"] = request.proposal_handoff
             jid = f"JOB-{uuid4().hex[:10].upper()}"
             db.execute("INSERT INTO jobs VALUES (?,'pending',?,NULL)", (jid, json.dumps(snapshot, ensure_ascii=False)))
         background.add_task(run_job, jid, snapshot)

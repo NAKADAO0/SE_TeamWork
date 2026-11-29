@@ -218,6 +218,7 @@ def generate(
     trace_id: str | None = None,
     *,
     require_workstreams: bool = False,
+    proposal_handoff: dict | None = None,
 ) -> GenerationResult:
     started = time.time()
     trace = Trace(
@@ -234,7 +235,7 @@ def generate(
         trace.latency_ms = int((time.time() - started) * 1000)
         return GenerationResult("needs_clarification", gaps=gaps, trace=trace)
 
-    messages = build_messages(spec, template, config)
+    messages = build_messages(spec, template, config, proposal_handoff)
 
     # 2. 首次调用
     try:
@@ -268,7 +269,7 @@ def generate(
 
     # 3. 有 error 才修复；只有 warning 直接通过
     if errors(issues):
-        messages = build_repair_messages(spec, template, config, raw, errors(issues))
+        messages = build_repair_messages(spec, template, config, raw, errors(issues), proposal_handoff)
         try:
             raw2 = provider.complete(messages)
             trace.attempts = 2
