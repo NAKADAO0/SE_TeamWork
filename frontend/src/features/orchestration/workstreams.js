@@ -50,15 +50,15 @@ export function makeWorkstreams(plan) {
 
 export function workstreamProgress(group, run) {
   const active = new Set(run?.execution?.batches?.[run.cursor] ?? []);
-  const inBatch = new Set(["running", "paused", "failed"]);
+  const blocked = new Set(["paused", "failed", "awaiting_approval", "rejected"]);
   const tasks = group.tasks.map((task) => ({
     ...task,
     status: Object.hasOwn(run?.results ?? {}, task.id) ? "done"
-      : active.has(task.id) && inBatch.has(run.status) ? run.status : "waiting",
+      : active.has(task.id) && (run.status === "running" || blocked.has(run.status)) ? run.status : "waiting",
   }));
   const complete = tasks.filter((t) => t.status === "done").length;
   const status = complete === tasks.length && tasks.length ? "done"
-    : tasks.some((t) => t.status === "paused" || t.status === "failed") ? "blocked"
+    : tasks.some((t) => blocked.has(t.status)) ? "blocked"
     : tasks.some((t) => t.status === "running") || complete ? "active" : "waiting";
   return { status, complete, total:tasks.length, tasks };
 }

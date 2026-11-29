@@ -60,7 +60,7 @@ function statuses(state, run, review) {
       : ["failed", "invalid_output", "needs_clarification"].includes(state.job?.status) ? "blocked" : "waiting",
     confirmed ? "done" : compiled ? "blocked" : state.validation?.errors?.length ? "blocked" : "waiting",
     run?.status === "done" ? "done" : run?.status === "running" ? "active"
-      : ["paused", "failed"].includes(run?.status) ? "blocked" : "waiting",
+      : ["paused", "failed", "awaiting_approval", "rejected"].includes(run?.status) ? "blocked" : "waiting",
     aiPassed ? "done" : aiBlocked ? "blocked" : current ? "active" : "waiting",
     review?.downstream_ready ? "done" : humanBlocked || current?.status === "awaiting_human" ? "blocked" : "waiting",
   ];

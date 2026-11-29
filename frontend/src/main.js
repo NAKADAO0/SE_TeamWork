@@ -17,7 +17,8 @@ import { gapCheck, parseSpecMarkdownClient } from "./features/spec-editor/gapChe
 
 const params = new URLSearchParams(location.search);
 let api = createApi({ mode: "fixture", base: "." });
-const sessionKey = `se.workspace.v1:${params.get("api") ?? "auto"}`;
+const lab1Run = params.get("lab1");
+const sessionKey = `se.workspace.v1:${params.get("api") ?? "auto"}` + (lab1Run ? ":lab1:" + lab1Run : "");
 let restored = null;
 try {
   const saved = JSON.parse(sessionStorage.getItem(sessionKey));
@@ -766,6 +767,16 @@ async function resolveApi() {
     }
     templates = await api.loadTemplates();
     views.spec.setTemplates(templates);
+    const handoffText = new URLSearchParams(location.hash.slice(1)).get("handoff");
+    if (lab1Run && handoffText) {
+      const { draft, handoff } = JSON.parse(handoffText);
+      if (!draft || handoff?.schema !== "lab1-design-handoff@1" || handoff.run_id !== lab1Run)
+        throw new Error("交接包格式或运行编号无效");
+      importSpecText(JSON.stringify(draft, null, 2), handoff.design_id);
+      showStage("spec-human");
+      notice("info", "已接收 Lab1 设计 " + handoff.design_id + " · v" + handoff.design_version);
+      history.replaceState(null, "", location.pathname + location.search);
+    }
     const requestedPlan = params.get("plan");
     const revision = Number(params.get("revision"));
     if (requestedPlan && Number.isSafeInteger(revision) && revision > 0 && api.mode === "http") {
