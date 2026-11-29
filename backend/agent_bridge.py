@@ -6,6 +6,7 @@ import re
 from typing import Literal
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
@@ -18,6 +19,13 @@ class StartRun(BaseModel):
 
 class Comment(BaseModel):
     text: str = Field(min_length=1, max_length=3000)
+
+
+class ExecutionDecision(BaseModel):
+    token: str = Field(min_length=1, max_length=64)
+    decision: Literal["approve", "reject"]
+    reviewer: str = Field(min_length=1, max_length=120)
+    reason: str = Field(min_length=1, max_length=3000)
 
 
 class NoRedirect(HTTPRedirectHandler):
@@ -106,5 +114,15 @@ def agent_router(store):
     def resume(pid: str, run: str, revision: int = Query(ge=1)):
         route, _ = find(pid, revision, run)
         return lab1_request(route + "/resume", {})
+
+    @router.post("/{run}/decision")
+    def decide(pid: str, run: str, body: ExecutionDecision, revision: int = Query(ge=1)):
+        route, _ = find(pid, revision, run)
+        return lab1_request(route + "/decision", body.model_dump())
+
+    @router.get("/{run}/file")
+    def file(pid: str, run: str, task_id: str, index: int = Query(ge=0), revision: int = Query(ge=1)):
+        route, _ = find(pid, revision, run)
+        return lab1_request(route + "/file?" + urlencode({"task_id":task_id, "index":index}))
 
     return router

@@ -2,7 +2,7 @@ import { escapeHtml as safe } from "../../shared/dom.js";
 import { makeWorkstreams, workstreamProgress } from "./workstreams.js";
 
 const groupLabel = { waiting:"未开始", active:"进行中", done:"已完成", blocked:"需介入" };
-const taskLabel = { waiting:"待执行", running:"执行中", paused:"已暂停", failed:"执行失败", done:"草稿已完成" };
+const taskLabel = { waiting:"待执行", running:"执行中", paused:"已暂停", failed:"执行失败", awaiting_approval:"待审批", rejected:"已拒绝", done:"草稿已完成" };
 const roleName = { backend:"服务端", frontend:"界面", qa:"测试与验证" };
 const groupKey = (key) => key?.startsWith("package:") ? key.slice(8) : null;
 export const isPackageStage = (key) => typeof key === "string" && /^package:[A-Za-z0-9_-]{1,20}$/.test(key);
@@ -10,16 +10,16 @@ export const isPackageStage = (key) => typeof key === "string" && /^package:[A-Z
 export function edgePath(from, to, opposite, index, width) {
   const spread = opposite ? 7 : 0;
   const forward = from.cx < to.cx;
-  if (Math.abs(from.cy - to.cy) < 3) {
+  if (Math.abs(from.top - to.top) < 3) {
     const ax = forward ? from.right + 4 : from.left - 4;
     const bx = forward ? to.left - 4 : to.right + 4;
     if (Math.abs(ax - bx) < 110) {
-      const y = from.cy + (forward ? -spread : spread);
+      const y = Math.min(from.cy, to.cy) + (forward ? -spread : spread);
       return `M ${ax} ${y} H ${bx}`;
     }
     const ax2 = from.cx, bx2 = to.cx;
-    const y = Math.max(from.bottom, to.bottom) + (forward ? 15 : 29);
-    return `M ${ax2} ${from.bottom + 4} V ${y} H ${bx2} V ${to.bottom + 4}`;
+    const y = from.top - (forward ? 9 : 17);
+    return `M ${ax2} ${from.top - 3} V ${y} H ${bx2} V ${to.top - 3}`;
   }
   const down = from.cy < to.cy;
   const sx = from.cx + (down ? spread : -spread), tx = to.cx + (down ? spread : -spread);
@@ -77,17 +77,25 @@ export function mountWorkstreamCanvas(root, onSelect) {
     const { groups, edges } = model;
     board.hidden = !groups.length;
     list.hidden = !edges.length;
-    board.innerHTML = groups.map((group, index) => `
-      <button type="button" class="wp-card" data-package="${safe(group.id)}" aria-pressed="false">
-        <span class="wp-card-meta"><span>${String(index + 1).padStart(2,"0")} / 工作包</span><span data-package-state></span></span>
-        <strong>${safe(group.title)}</strong><span class="wp-card-summary">${safe(group.summary || "点击查看小任务与交接")}</span>
-        <progress aria-label="工作包进度" max="${group.tasks.length}" value="0"></progress>
-        <span class="wp-card-meta"><span data-package-count></span><span aria-hidden="true">查看 →</span></span>
-      </button>`).join("") + (groups.length ? `
+    board.innerHTML = groups.map((group) => `
+      <article class="wp-card" data-package="${safe(group.id)}">
+        <details class="wp-children">
+          <summary>
+            <span class="wp-card-meta"><span>${safe(group.id)}</span><span data-package-state></span></span>
+            <strong>${safe(group.title)}</strong>
+            ${group.summary ? `<span class="wp-card-summary">${safe(group.summary)}</span>` : ""}
+            <progress aria-label="${safe(group.title)}进度" max="${group.tasks.length}" value="0"></progress>
+            <span class="wp-card-meta"><span data-package-count></span><span class="wp-show-tasks">小任务 <i aria-hidden="true">⌄</i></span></span>
+          </summary>
+          <ul class="wp-inline-tasks">${group.tasks.map((task) =>
+            `<li><button type="button" data-open-child="${safe(task.id)}"><span><small>${safe(task.id)}</small> ${safe(task.title)}</span><span class="wp-task-status" data-inline-status></span></button></li>`).join("")}</ul>
+        </details>
+        <button type="button" data-package-open aria-label="${safe(group.title)}的执行、产物与讨论">执行、产物与讨论 →</button>
+      </article>`).join("") + (groups.length ? `
       <svg class="wp-edges" aria-hidden="true"><defs>
         <marker id="wp-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0 L10 5 L0 10z"/></marker>
       </defs>${edges.map(({from,to}) => `<path data-link data-from="${safe(from)}" data-to="${safe(to)}" marker-end="url(#wp-arrow)"/>`).join("")}</svg>` : "");
-    cards = new Map([...board.querySelectorAll("button[data-package]")].map((card) => [card.dataset.package, card]));
+    cards = new Map([...board.querySelectorAll("article[data-package]")].map((card) => [card.dataset.package, card]));
     for (const card of cards.values()) observer.observe(card);
     const names = new Map(groups.map((group)=>[group.id,group.title]));
     list.querySelector("ul").innerHTML = edges.map(({from,to,dependencies}) =>
@@ -124,23 +132,34 @@ export function mountWorkstreamCanvas(root, onSelect) {
       const card = cards.get(group.id);
       const progress = workstreamProgress(group, run);
       card.dataset.status = progress.status;
-      card.setAttribute("aria-pressed", String(group.id === selected));
+      card.dataset.selected = String(group.id === selected);
       card.querySelector("progress").value = progress.complete;
       card.querySelector("[data-package-state]").textContent = groupLabel[progress.status];
       card.querySelector("[data-package-count]").textContent = `${progress.complete} / ${progress.total} 项完成`;
+      card.querySelectorAll("[data-inline-status]").forEach((badge, index) => {
+        const status = progress.tasks[index].status;
+        if (badge.dataset.state === status) return;
+        badge.dataset.state = status;
+        badge.textContent = taskLabel[status];
+      });
       if (group.id === selected) active = [group, progress];
     }
     drawDetail(...(active ?? []));
   }
 
   board.onclick = (event) => {
-    const button = event.target.closest("[data-package]");
-    if (button) onSelect(`package:${button.dataset.package}`);
+    const button = event.target.closest("[data-package-open], [data-open-child]");
+    if (!button) return;
+    onSelect(`package:${button.closest("[data-package]").dataset.package}`);
+    if (button.hasAttribute("data-open-child")) {
+      const item = [...detail.querySelectorAll("[data-child-task]")].find((entry) => entry.dataset.childTask === button.dataset.openChild);
+      if (item) { item.open = true; item.querySelector("summary").focus(); }
+    }
   };
 
   return {
     get(key) { return model.groups.find((group) => group.id === groupKey(key)); },
-    focus(id) { cards.get(id)?.focus(); },
+    focus(id) { cards.get(id)?.querySelector("[data-package-open]").focus(); },
     select(key) {
       selected = groupKey(key);
       renderProgress();

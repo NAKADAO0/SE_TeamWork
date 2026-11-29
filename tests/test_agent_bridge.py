@@ -39,3 +39,11 @@ class AgentBridgeTest(TestCase):
                     self.assertEqual(client.post(path + "/" + "a" * 14 + "/interrupt?revision=1",
                                                  json={"text": "check overlap"}).status_code, 200)
                     self.assertEqual(upstream.call_args.args[1], {"text": "check overlap"})
+                    decision = {"token":"snapshot", "decision":"reject", "reason":"缺少回滚依据", "reviewer":"林"}
+                    self.assertEqual(client.post(path + "/" + "a" * 14 + "/decision?revision=1",
+                                                 json=decision).status_code, 200)
+                    self.assertEqual(upstream.call_args.args, ("/api/runs/" + "a" * 14 + "/decision", decision))
+                    response = client.get(path + "/" + "a" * 14 + "/file",
+                                          params={"revision":1, "task_id":"part/A", "index":0})
+                    self.assertEqual(response.status_code, 200)
+                    self.assertTrue(upstream.call_args.args[0].endswith("/file?task_id=part%2FA&index=0"))
