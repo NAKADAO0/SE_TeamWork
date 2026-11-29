@@ -227,6 +227,8 @@ function createHttpApi(base) {
       request("GET", `/plans/${encodeURIComponent(planId)}/agent-run/${encodeURIComponent(runId)}?revision=${revision}`),
     updateAgentRun: (planId, revision, runId, action, body) =>
       request("POST", `/plans/${encodeURIComponent(planId)}/agent-run/${encodeURIComponent(runId)}/${action}?revision=${revision}`, body),
+    getAgentFile: (planId, revision, runId, taskId, index) =>
+      request("GET", `/plans/${encodeURIComponent(planId)}/agent-run/${encodeURIComponent(runId)}/file?${new URLSearchParams({revision, task_id:taskId, index})}`),
     loadHealth: () => request("GET", "/health"),
     loadTemplates: () => request("GET", "/templates"),
     loadSpecSample: (name = "chat") => request("GET", `/specs/sample/${encodeURIComponent(name)}`),
