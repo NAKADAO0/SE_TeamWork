@@ -87,6 +87,44 @@ def operation(store, rid, key, node, invoke, role=None):
     return output
 
 
+def extract_json(text: str) -> str:
+    """从模型输出中取出第一个完整 JSON 值。
+
+    真实模型常在 JSON 前后加说明文字或代码围栏，直接 ``model_validate_json`` 会报
+    ``trailing characters``；这里按括号配对截取，字符串内的括号与转义不参与计数。
+    """
+    text = (text or "").strip()
+    fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", text, re.S)
+    if fenced:
+        text = fenced[1].strip()
+    starts = [index for index in (text.find("{"), text.find("[")) if index >= 0]
+    if not starts:
+        return text
+    start = min(starts)
+    depth = 0
+    in_string = False
+    escaped = False
+    for index in range(start, len(text)):
+        char = text[index]
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+            continue
+        if char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+        elif char in "}]":
+            depth -= 1
+            if depth == 0:
+                return text[start:index + 1]
+    return text[start:]
+
+
 def call_model(kind, context, role=None):
     # Provider and credentials are the same as the existing PM; no secrets enter traces.
     provider = HttpProvider.from_env()
@@ -94,12 +132,26 @@ def call_model(kind, context, role=None):
     provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
     conversation = messages(kind, context, role)
     for attempt in range(2):
-        raw = provider.complete(conversation)
-        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", raw.strip(), re.S)
+        try:
+            raw = provider.complete(conversation)
+        except ProviderError as exc:
+            message = str(exc)
+            # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
+            if "截断" in message and attempt == 0:
+                provider.max_tokens = min(max(provider.max_tokens, 4096) * 2, 32768)
+                conversation += [
+                    {"role": "user", "content": "上次输出因长度上限被截断。请把内容压缩到约 6000 字以内，确保返回完整、合法的 JSON。"}
+                ]
+                continue
+            # 读超时通常来自长上下文或服务端排队，重试一次即可；PM_TIMEOUT 可调大。
+            if attempt == 0 and ("timed out" in message or "超时" in message):
+                continue
+            raise
         try:
             schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
-            value = schema.model_validate_json(fenced[1] if fenced else raw).model_dump()
+            value = schema.model_validate_json(extract_json(raw)).model_dump()
             if kind == "proposal":
+                normalize_proposal(value, context)
                 validate_proposal(value, context)
             if kind == "ballot":
                 validate_ballot(value, context)
@@ -519,6 +571,25 @@ def reassess_stage(state):
     review["reported_passed"] = review["passed"]
     info.update(review=review,questions=[],discussion_notes=list(info["draft"].get("disagreements",[])),provisional=False,hard_conflicts=[])
     state.update(status="awaiting_confirmation",error=None)
+
+
+def normalize_proposal(value, context):
+    """清理“无意义回应”：模型常在没有同伴提案时仍写 replies，整阶段因此作废。
+
+    只丢弃无法被引用的条目，不放宽真实约束：相互评议轮仍必须至少回应一条真实提案。
+    """
+    allowed = {proposal["id"] for proposal in context.get("reply_targets", [])}
+    replies = value.get("replies") or []
+    if not context.get("discussion_round"):
+        value["replies"] = []
+    elif allowed:
+        value["replies"] = [
+            reply for reply in replies
+            if isinstance(reply, dict) and reply.get("proposal_id") in allowed
+        ]
+    else:
+        value["replies"] = []
+    return value
 
 
 def validate_proposal(value, context):
