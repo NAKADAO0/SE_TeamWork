@@ -80,6 +80,64 @@ class OrchestrationTest(unittest.TestCase):
         self.assertIn("qa 容量已满", batch2_waiting["D"])
         self.assertIn("等待前置", batch2_waiting["E"])
 
+    def test_execution_plan_id_is_reproducible_and_tracks_config(self) -> None:
+        """V07：同修订同配置必须得到同一执行计划编号，配置变化才换编号。"""
+        spec = _load("examples/contracts/chat/design-spec.json")
+        plan = _load("examples/contracts/chat/task-plan.json")
+        template = _load("templates/default-workflow.json")
+        report = _load("examples/contracts/chat/validation-report.json")
+
+        first = compile_plan(plan, spec=spec, template=template, validation_report=report)
+        second = compile_plan(copy.deepcopy(plan), spec=spec, template=template, validation_report=report)
+        self.assertEqual(first["execution_plan_id"], second["execution_plan_id"])
+        self.assertTrue(first["execution_plan_id"].startswith("EXE-"))
+
+        changed = compile_plan(
+            copy.deepcopy(plan),
+            spec=spec,
+            template=template,
+            validation_report=report,
+            config_override={"max_concurrency": 3, "role_capacity": {"backend": 1, "frontend": 1, "qa": 2}},
+        )
+        self.assertNotEqual(first["execution_plan_id"], changed["execution_plan_id"])
+
+    def test_config_digest_follows_plan_config_when_fields_are_omitted(self) -> None:
+        """计划 config 省略 ordering 时，摘要仍须与计划原文一致，否则校验器判为过期。"""
+        spec = _load("examples/contracts/chat/design-spec.json")
+        plan = _load("examples/contracts/chat/task-plan.json")
+        template = _load("templates/default-workflow.json")
+        report = _load("examples/contracts/chat/validation-report.json")
+
+        thin = copy.deepcopy(plan)
+        thin["config"].pop("ordering")
+
+        compiled = compile_plan(thin, spec=spec, template=template, validation_report=report)
+        self.assertTrue(compiled["compiled"], compiled.get("blocked"))
+        exec_report = validate_execution_plan(
+            compiled["schema_execution_plan"],
+            task_plan=thin,
+            spec=spec,
+            template=template,
+            validation_report=report,
+        )
+        self.assertEqual(
+            [issue.code for issue in exec_report.issues],
+            [],
+            [issue.message for issue in exec_report.issues],
+        )
+
+    def test_blocked_validation_report_prevents_compilation(self) -> None:
+        """编排准入：报告 blocked=true 时领域函数本身也要拒绝（设计文档 §5.1）。"""
+        spec = _load("examples/contracts/chat/design-spec.json")
+        plan = _load("examples/contracts/chat/task-plan.json")
+        template = _load("templates/default-workflow.json")
+        report = _load("examples/contracts/chat/validation-report.json")
+        blocked = copy.deepcopy(report)
+        blocked["blocked"] = True
+
+        with self.assertRaises(ValueError):
+            compile_plan(plan, spec=spec, template=template, validation_report=blocked)
+
     def test_blocked_when_role_capacity_zero_or_cycle(self) -> None:
         cycle_plan = {
             "plan_id": "PLAN-CYC",
