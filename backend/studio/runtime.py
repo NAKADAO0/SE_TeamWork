@@ -18,6 +18,7 @@ from .adapter import pm_handoff
 from .models import OUTPUTS
 from .convergence import budget, remaining_requests, auto_records, topic_key
 from .prompts import STAGES, ROLES, VERSION, messages
+from .requirements_handoff import artifacts as requirement_artifacts, build as build_handoff, confirmed as confirmed_handoff
 from .roundtable import Agenda, LAB1_TEAM, member, InputBrief, message_ids, model_context, remember
 
 class Paused(Exception):
@@ -169,6 +170,26 @@ def save_artifact(store, rid, synthesis, round_no):
     db.change(store, rid, "artifact.created", {"round": round_no}, mutate)
 
 
+def route_requirement_details(value, kind, context):
+    """Route choices the team can settle without changing a product commitment."""
+    entries = value.get("decision_requests" if kind == "synthesis" else "issues", [])
+    sources = [context.get("source", "")]
+    sources.extend(m["text"] for m in (context.get("input_brief") or {}).get("materials", []))
+    sources.extend(m["text"] for m in context.get("roundtable_messages", []))
+    sources.extend(a.get("text", "") for a in context.get("answers", []))
+    for entry in entries:
+        if not (entry.get("team_detail") or entry.get("team_can_complete") or entry.get("category") == "ordinary"):
+            continue
+        quote = entry.get("constraint_quote", "").strip()
+        if quote and any(quote in source for source in sources):
+            continue
+        entry["category"] = "ordinary"
+        if kind == "review":
+            entry.update(team_can_complete=True, requires_user=False, severity="warning")
+        else:
+            value["questions"] = [q for q in value["questions"] if q != entry["question"]]
+
+
 def model_turn(store, rid, kind, context, role=None, snapshot=None):
     if context.get("roundtable"):
         role_id = role["id"] if role else {"synthesis": "@host", "review": "@reviewer"}.get(kind)
@@ -178,6 +199,8 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
             role_id = role["id"]
         context = model_context(state, context, role_id)
     value = call_model(kind, context, role) if role else call_model(kind, context)
+    if context.get("stage") == "requirements" and kind in ("synthesis", "review"):
+        route_requirement_details(value, kind, context)
     if kind == "proposal":
         validate_proposal(value, context)
     elif kind == "synthesis":
@@ -366,6 +389,12 @@ def stage_work(store, rid):
     stage_budget = budget(state, stage)
     context = dict(stage=stage, source=state["source"], input_mode=state["input_mode"], baseline=state["spec"], answers=state["answers"],
                    convergence=dict(**stage_budget, autonomous=stage_budget["used"] >= stage_budget["limit"], decisions=[item for item in state.get("decision_ledger", []) if item.get("stage_id")==stage]))
+    if stage == "product":
+        context["requirements_handoff"] = confirmed_handoff(state)
+    if stage == "requirements":
+        previous = next((a["requirements_handoff"] for a in reversed(requirement_artifacts(state))
+                         if a["requirements_handoff"].get("reviewed")), None)
+        context["previous_requirements_handoff"] = previous
     if state.get("roundtable") and stage in ("requirements", "product"):
         context["roundtable"] = True
     if stage == "architecture" and state.get("detailed_design"):
@@ -473,6 +502,12 @@ def stage_work(store, rid):
         final_provisional = (autonomous or ordinary_only) and not hard and (not passed or bool(records))
         questions = [] if autonomous else [request["question"] for request in requests]
         def reviewed(s):
+            if stage == "requirements":
+                saved = requirement_artifacts(s)
+                artifact = saved[-1]
+                prior = next((a["requirements_handoff"] for a in reversed(saved[:-1])
+                              if a.get("requirements_handoff", {}).get("reviewed")), context["previous_requirements_handoff"])
+                artifact["requirements_handoff"] = build_handoff(artifact, draft, review, prior, s["answers"])
             s.setdefault("stage_budgets",{})[stage]=stage_budget
             s["stages"].setdefault(stage,{}).update(round=revision+1,review=review,draft=draft,questions=questions,
                 discussion=discussion,discussion_notes=list(draft["disagreements"]) if passed else [],epoch=epoch,provisional=final_provisional,unresolved_requests=requests if autonomous else [],

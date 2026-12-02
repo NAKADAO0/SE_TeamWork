@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from uuid import uuid4
 from fastapi import HTTPException
 from ..workflow import transaction
+from .requirements_handoff import populate_legacy
 
 
 def now():
@@ -37,8 +38,12 @@ def initialize(store):
                    interrupt)
 
 
-def sample_rows():
-    path = Path(__file__).resolve().parents[2] / "examples/wechat-roundtable/workspace.jsonl.xz"
+SAMPLE_VERSION = "wechat-sample-v2"
+SAMPLE_ARCHIVES = {"wechat-sample-v1": "workspace-v1.jsonl.xz", SAMPLE_VERSION: "workspace.jsonl.xz"}
+
+
+def sample_rows(version=SAMPLE_VERSION):
+    path = Path(__file__).resolve().parents[2] / "examples/wechat-roundtable" / SAMPLE_ARCHIVES[version]
     with lzma.open(path, "rt", encoding="utf8") as archive:
         for line in archive:
             yield json.loads(line)
@@ -49,7 +54,7 @@ def load_wechat_sample(store):
     history = []
     for event, state in sample_rows():
         event["run_id"] = rid
-        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), "wechat-sample-v1"))
+        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), SAMPLE_VERSION))
     state.update(id=rid, updated_at=now())
     with transaction(store) as db:
         db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (rid, state["updated_at"], json.dumps(state, ensure_ascii=False)))
@@ -65,12 +70,12 @@ def read(store, rid, sequence=None):
             row = db.execute("SELECT body FROM studio_runs WHERE id=?", (rid,)).fetchone()
     if not row:
         raise HTTPException(404, "运行或历史事件不存在")
-    if row[0] == "wechat-sample-v1":
-        for event, snapshot in sample_rows():
+    if row[0] in SAMPLE_ARCHIVES:
+        for event, snapshot in sample_rows(row[0]):
             if event["sequence"] == sequence:
                 snapshot["id"] = rid
-                return snapshot
-    return json.loads(row[0])
+                return populate_legacy(snapshot)
+    return populate_legacy(json.loads(row[0]))
 
 
 def list_runs(store, limit=50):

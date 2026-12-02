@@ -63,6 +63,96 @@ class StudioTests(unittest.TestCase):
         response=self.client.post('/studio/runs/'+rid+'/commands',json={"action":action,"expected_sequence":self.read(rid)["sequence"],**extra})
         response.raise_for_status();return self.read(rid)
 
+    def test_saved_sample_handoff_reaches_product_request(self):
+        result = self.client.post("/studio/samples/wechat/load")
+        result.raise_for_status()
+        rid = result.json()["id"]
+        first, latest = self.read(rid)["artifacts"]
+        self.assertEqual((first["version"], latest["version"]), (1, 2))
+        snapshot = first["requirements_handoff"]
+        gap = next(issue for issue in snapshot["open_issues"] if "REQ-SCOPE-001" in issue["requirement_ids"])
+        rule = next(req for req in snapshot["requirements"] if req["id"] == "REQ-SCOPE-001")
+        document = self.client.get(f"/studio/runs/{rid}/proposals/requirements?version=1&download=true")
+        self.assertIn(rule["acceptance"], document.text)
+        self.assertIn(gap["question"], document.text)
+        decisions = [issue for issue in snapshot["open_issues"] if issue["owner"] == "decision"]
+        self.assertGreater(len(decisions), 1)
+        heading = "<h2>需要负责人决定</h2>"
+        self.assertEqual(document.text.count(heading), 1)
+        group = document.text.split(heading, 1)[1].split("</section>", 1)[0]
+        self.assertEqual(group.count("<li>"), len(decisions))
+
+        received = []
+        original = call_model
+        def capture(kind, context, role=None):
+            if kind == "proposal" and context["stage"] == "product":
+                output = model(kind, context, role)
+                with patch("backend.studio.runtime.HttpProvider.from_env") as provider:
+                    provider.return_value.complete.return_value = json.dumps(output)
+                    result = original(kind, context, role)
+                    request = provider.return_value.complete.call_args.args[0]
+                    received.append(json.loads(request[-1]["content"])["requirements_handoff"])
+                    return result
+            if kind == "agenda":
+                return dict(summary="设计议程", batches=[[dict(role="product", task="设计功能"),
+                                                             dict(role="tester", task="设计验证")]])
+            return model(kind, context, role)
+        self.mock.side_effect = capture
+        self.command(rid, "confirm")
+        self.assertTrue(received)
+        self.assertTrue(all(packet == latest["requirements_handoff"] for packet in received))
+
+    def test_non_chat_answer_requires_new_spec_and_independent_review(self):
+        spec = dict(product="实验室储物柜", requirements=[
+            dict(id="LOCKER-7", goal="归还钥匙后处理柜位", acceptance="归还后更新记录"),
+            dict(id="LOCKER-9", goal="查询空柜", acceptance="显示当前空柜数量"),
+        ])
+        revision = dict(id="LOCKER-7", goal="归还钥匙后立即释放柜位", acceptance="归还后空柜数量加一")
+        def locker_model(kind, context, role=None):
+            result = model(kind, context, role)
+            if kind == "input_brief":
+                return dict(summary="储物柜", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            if kind == "synthesis" and context["stage"] == "requirements":
+                result["spec"] = copy.deepcopy(spec)
+                if context["answers"]:
+                    result["spec"]["requirements"][0] = revision
+            if kind == "review" and context["stage"] == "requirements":
+                if context["answers"]:
+                    self.assertEqual(context["draft"]["spec"]["requirements"][0], revision)
+                    result["verified_answers"] = [dict(issue_id="review:RETURN", evidence="归还立即释放，空柜数加一")]
+                else:
+                    result.update(passed=False, issues=[dict(id="RETURN", severity="blocking", requires_user=True,
+                        message="归还流程缺少释放时点", question="归还钥匙时立即释放还是检查后释放？",
+                        requirement_ids=["LOCKER-7", "LOCKER-9"], impact="影响空柜数量的更新时间")])
+            return result
+
+        self.mock.side_effect = locker_model
+        rid = self.client.post("/studio/runs", json=dict(source="做一个实验室储物柜系统",
+                               roundtable=True, coordinated=False)).json()["id"]
+        self.command(rid, "start")
+        original = self.command(rid, "start")["artifacts"][-1]["requirements_handoff"]
+        self.assertEqual(original["open_issues"][0]["requirement_ids"], ["LOCKER-7", "LOCKER-9"])
+        url = f"/studio/runs/{rid}/proposals/requirements?version="
+        self.client.post(f"/studio/runs/{rid}/messages", json=dict(id="opinion", stage="requirements",
+                         text="我倾向立即释放")).raise_for_status()
+        self.assertEqual(self.read(rid)["artifacts"][-1]["requirements_handoff"], original)
+        state = self.command(rid, "answer", note="决定立即释放",
+                             answers=[dict(question_id="review:RETURN", free_text="立即释放")])
+        updated = state["artifacts"][-1]["requirements_handoff"]
+        self.assertEqual(updated["open_issues"], [])
+        self.assertEqual(updated["requirements"][0], revision)
+        self.assertEqual(len(updated["implemented"][0]["changes"]), 2)
+        self.assertIn("归还后空柜数量加一", self.client.get(url+"2").text)
+        old_document = self.client.get(url+"1").text
+        self.assertIn("归还钥匙时立即释放还是检查后释放？", old_document)
+        self.assertNotIn("已落实", old_document)
+        self.command(rid, "confirm")
+        self.command(rid, "start")
+        packets = [call.args[1]["requirements_handoff"] for call in self.mock.call_args_list
+                   if call.args[0] == "proposal" and call.args[1]["stage"] == "product"]
+        self.assertTrue(packets)
+        self.assertTrue(all(packet == updated for packet in packets))
+
     def test_three_human_gates_then_existing_planner_compile_confirm_export(self):
         rid=self.create()
         for stage,next_stage in [('requirements','product'),('product','architecture'),('architecture','planning')]:
@@ -684,6 +774,28 @@ class StudioTests(unittest.TestCase):
             provider.return_value.complete.side_effect=['{}',json.dumps(valid)]
             self.assertEqual(call_model('review',{}),valid)
             self.assertEqual(provider.return_value.complete.call_count,2)
+
+    def test_requirements_route_team_details_without_hiding_real_constraints(self):
+        from backend.studio.runtime import route_requirement_details
+        source = "验收规范要求使用指定编号"
+        context = dict(source=source)
+        for kind, field in (("synthesis", "decision_requests"), ("review", "issues")):
+            entries = [
+                dict(question="交付哪个功能？", category="scope"),
+                dict(question="准备几条测试数据？", category="acceptance", team_detail="test_setup"),
+                dict(question="沿用草稿编号？", category="constraint", team_detail="document_maintenance",
+                     constraint_quote="草稿要求编号"),
+                dict(question="两项外部编号要求冲突，哪项优先？", category="constraint",
+                     team_detail="document_maintenance", constraint_quote=source),
+                dict(question="内部如何组织缓存？", category="constraint", team_detail="implementation_detail"),
+            ]
+            result = {field: entries, "questions": [entry["question"] for entry in entries]}
+            route_requirement_details(result, kind, context)
+            self.assertEqual([e["category"] for e in entries], ["scope", "ordinary", "ordinary", "constraint", "ordinary"])
+            if kind == "synthesis":
+                self.assertEqual(result["questions"], [entries[0]["question"], entries[3]["question"]])
+            else:
+                self.assertTrue(all(e["team_can_complete"] and not e["requires_user"] for e in entries[1:3]))
 
     def test_ordinary_details_do_not_open_human_answer_round(self):
         def ordinary(kind,context,role=None):

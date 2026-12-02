@@ -1,3 +1,4 @@
+import { bindDecisionAnswers } from "./content.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import {
   proposalsMarkup,
@@ -522,8 +523,10 @@ function renderStageActions() {
   const front = ["requirements", "product", "architecture"].includes(
     selectedStage,
   );
-  if (current && viewed.status === "needs_input" && selectedNode === "confirm")
-    html = `${questionMarkup(stageInfo())}${list(stageInfo().draft?.disagreements)}<details><summary>审查问题与背景</summary>${issues(stageInfo().review?.issues)}</details>`;
+  const handoff = viewed.artifacts.findLast(item => item.stage_id === viewed.stage && !item.superseded)?.requirements_handoff;
+  if (!replaying && current && selectedNode === "confirm" &&
+      (viewed.status === "needs_input" || (handoff && ["needs_resolution", "awaiting_confirmation"].includes(viewed.status))))
+    html = `${questionMarkup(stageInfo(), handoff)}${list(stageInfo().draft?.disagreements)}<details><summary>审查问题与背景</summary>${issues(stageInfo().review?.issues)}</details>`;
   if (
     !replaying &&
     front &&
@@ -1083,36 +1086,7 @@ $("details").addEventListener("submit", event => {
   if (event.target.reportValidity() && !replaying && !busy)
     command("compile", { config: resourceDraft.config });
 });
-$("stage-actions").addEventListener("click", async (event) => {
-  const option = event.target.closest("[data-answer-option]");
-  if (option) {
-    const question = option.closest("[data-question]");
-    for (const item of question.querySelectorAll("[data-answer-option]"))
-      item.setAttribute("aria-pressed", String(item === option));
-  }
-  if (event.target.closest("[data-submit-answers]")) {
-    const answers = [...$("stage-actions").querySelectorAll("[data-question]")]
-      .map((question) => ({
-        question_id: question.dataset.question,
-        selected:
-          question.querySelector('[data-answer-option][aria-pressed="true"]')
-            ?.dataset.answerLabel ?? "",
-        free_text: question.querySelector("[data-answer-free]").value.trim(),
-      }))
-      .filter((answer) => answer.selected || answer.free_text);
-    if (!answers.length) {
-      notice("请选择一项建议或输入自己的回答。");
-      return;
-    }
-    const note = answers
-      .map(
-        (answer) =>
-          `${answer.question_id}：${answer.selected}${answer.free_text ? "；" + answer.free_text : ""}`,
-      )
-      .join("\n");
-    await command("answer", { note, target_stage: selectedStage, answers });
-  }
-});
+bindDecisionAnswers($("stage-actions"), payload => command("answer", { ...payload, target_stage: selectedStage }), notice);
 $("follow").onchange = () => {
   follow = $("follow").checked;
   if (follow) {

@@ -12,6 +12,7 @@ from .prompts import STAGES, LABELS, ROLES
 from .roundtable import LAB1_TEAM, member
 from .stage_proposal import proposal_html, detailed_design_html
 from .runtime import work, reassess_stage
+from .requirements_handoff import answer_requests, artifacts as requirement_artifacts, populate_legacy
 from .convergence import budget, topic_key
 
 class InputAttachment(BaseModel):
@@ -230,6 +231,10 @@ def studio_router(store, workflow, delivery):
                     record_review(s, stage, "confirmed", body.note)
                     current["confirmed_with_open_issues"] = bool(human_decision)
                     current["confirmed"] = True
+                    if stage == "requirements":
+                        artifact = next((a for a in reversed(requirement_artifacts(s)) if not a.get("superseded")), None)
+                        if artifact:
+                            current["confirmed_version"] = artifact["version"]
                     current["confirmed_at"] = db.now()
                     current["confirmation_note"] = body.note
                     current["provisional_accepted"] = bool(current.get("provisional"))
@@ -292,10 +297,14 @@ def studio_router(store, workflow, delivery):
                     stage_budget["limit"]+=1
                 s.setdefault("stage_budgets",{})[target]=stage_budget
                 requests = previous.get("draft", {}).get("decision_requests") or [dict(id="Q"+str(index+1), question=question) for index,question in enumerate(previous.get("questions", []))]
+                if target == "requirements":
+                    requests = answer_requests(populate_legacy(s)) or requests
                 by_id = {request["id"]: request for request in requests}
                 if any(answer.get("question_id") not in by_id for answer in body.answers):
                     raise HTTPException(422, "回答引用了当前阶段不存在的问题，请刷新后重试")
                 question_context = [by_id[answer["question_id"]] for answer in body.answers]
+                if action == "answer" and not body.answers and len(requests) == 1:
+                    question_context = requests
                 s["answers"].append(dict(stage_id=target, text=body.note, choices=body.answers, questions=question_context, action=action, timestamp=db.now()))
                 if action=="answer":
                     chosen={answer["question_id"] for answer in body.answers}

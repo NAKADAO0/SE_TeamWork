@@ -1,5 +1,5 @@
 import { escapeHtml as h } from "../shared/dom.js";
-import { specMarkup } from "./content.js";
+import { bindDecisionAnswers, questionMarkup, specMarkup } from "./content.js";
 
 export const roomStages = ["input", "requirements", "product"];
 const host = { id: "@host", name: "圆桌主持", focus: "整合讨论，整理阶段结论与提案" };
@@ -101,7 +101,7 @@ function roster(run, stage, definition) {
   return [...roles.values()];
 }
 
-function resultMarkup(run, stage, info, artifact) {
+export function resultMarkup(run, stage, info, artifact, answerForm = "") {
   if (stage === "input") {
     const brief = run.input_brief ?? info.draft;
     const materials = brief?.materials ?? [
@@ -112,8 +112,10 @@ function resultMarkup(run, stage, info, artifact) {
       `${materials.find(material => material.id === item.material_id)?.label ?? item.material_id} · 「${item.quote}」`;
     const question = run.stage === "input" && run.status === "needs_input" ? brief?.clarification : null;
     return `<h4>原始材料</h4>${materials.map(item =>
-      `<details><summary>${h(item.label)}</summary><pre class="rt-material">${h(item.text)}</pre></details>`).join("")}
-      ${brief ? `<p>${h(brief.summary)}</p>
+      (item.id === "source" && run.input_mode !== "spec") || item.id?.startsWith("answer:")
+        ? `<section><h5>${h(item.label)}</h5><pre class="rt-material">${h(item.text)}</pre></section>`
+        : `<details><summary>${h(item.label)}</summary><pre class="rt-material">${h(item.text)}</pre></details>`).join("")}
+      ${brief ? `<h4>简报摘要</h4><p>${h(brief.summary)}</p>
         ${section("已知事实与约束", brief.confirmed_facts?.map(cite))}
         ${section("团队理解与候选", brief.assumptions)}
         ${section("需求分析议题", brief.open_questions)}
@@ -124,22 +126,43 @@ function resultMarkup(run, stage, info, artifact) {
           ${section("回答示例", question.examples)}` : ""}`
         : '<p class="rt-muted">协调 Agent 整理后，输入简报会显示在这里。</p>'}`;
   }
+  const proposalUrl = version => "/studio/runs/" + encodeURIComponent(run.id) + "/proposals/" + stage + "?version=" + encodeURIComponent(version);
+  const prior = stage === "requirements" ? (run.artifacts ?? []).filter(item =>
+    item.stage_id === stage && item.version !== artifact?.version).slice().reverse() : [];
+  const history = prior.length ? `<details class="rt-version-history"><summary>查看历史提案（${prior.length}）</summary><ul>${prior.map(item =>
+    `<li><a href="${proposalUrl(item.version)}" target="_blank" rel="noopener">查看 v${h(item.version)} · ${h(item.spec?.product || stageNames[stage])} ↗</a></li>`).join("")}</ul></details>` : "";
   const proposal = info.draft ?? artifact;
-  if (!proposal) return '<p class="rt-muted">主持整合各角色的意见后，阶段提案会显示在这里。</p>';
-  const url = artifact && "/studio/runs/" + encodeURIComponent(run.id) + "/proposals/" + stage + "?version=" + encodeURIComponent(artifact.version);
+  if (!proposal) return '<p class="rt-muted">主持整合各角色的意见后，阶段提案会显示在这里。</p>' + history;
+  const url = artifact && proposalUrl(artifact.version);
   if (stage === "requirements" && proposal.spec) {
-    const spec = proposal.spec;
+    const spec = artifact?.spec ?? proposal.spec;
     const scope = spec.scope ?? {};
     const bullets = (title, items) => items?.length
       ? `<section><h4>${h(title)}</h4><ul>${items.map(item => `<li>${h(item)}</li>`).join("")}</ul></section>` : "";
-    const acceptance = (spec.requirements ?? []).map(req =>
-      `<li><strong>${h(req.goal)}</strong><p>${h([req.acceptance].flat().join("；"))}</p></li>`).join("");
+    const handoff = artifact?.requirements_handoff;
+    const openIssues = handoff?.open_issues ?? [];
+    const issueMarkup = issue => {
+      const refs = issue.requirement_ids.join("、") || (issue.project_level ? "项目级" : "待关联");
+      return `<li>${issue.owner === "decision" ? `<strong>${h(issue.question)}</strong>` : h(refs + " · " + issue.question)}${issue.impact ? paragraphs(["影响 · " + issue.impact]) : ""}
+        ${issue.options.length ? `<ul class="rt-issue-options">${issue.options.map(option => `<li><strong>${h(option.label)}</strong>${option.description ? ` · ${h(option.description)}` : ""}</li>`).join("")}</ul>` : ""}
+        ${issue.owner === "decision" ? "" : `<details><summary>查看原始依据</summary>${paragraphs(issue.evidence.map(entry => `v${entry.version} · ${entry.id} · ${entry.text}`))}</details>`}</li>`;
+    };
+    const issueSections = Object.entries({decision: "需要负责人决定", team: "团队可补写", review: "待复查"}).map(([owner, label]) => {
+      if (owner === "decision" && answerForm) return answerForm;
+      const items = openIssues.filter(issue => issue.owner === owner);
+      return items.length ? `<section class="rt-issue-group" data-owner="${owner}"><h4>${label} <span>${items.length} 项</span></h4><ul>${items.map(issueMarkup).join("")}</ul></section>` : "";
+    }).join("");
+    const acceptance = (handoff?.requirements ?? spec.requirements ?? []).map(req =>
+      `<li><strong>${h(req.id)} · ${h(req.goal)}</strong><p>${h([req.acceptance].flat().join("；"))}</p></li>`).join("");
     return `<article class="rt-project-proposal"><h4>${h(spec.product || "项目目标")}</h4>
-      <p>${h(scope.goal || run.source)}</p>${bullets("本期要做", scope.included)}
-      ${bullets("本期暂不做", scope.excluded)}
-      ${bullets("需要你决定", proposal.questions ?? info.questions)}
+      <p>${h(scope.goal || run.source)}</p>
+      ${bullets("本期要做", scope.included)}${bullets("本期暂不做", scope.excluded)}
       ${acceptance ? `<details><summary>逐项查看功能与验收条件</summary><ul>${acceptance}</ul></details>` : ""}
-      ${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开完整提案 v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}</article>`;
+      ${bullets("已落实", handoff?.implemented.flatMap(item => [item.issue.question, item.review,
+        ...item.changes.map(change => `${change.requirement_id} · ${change.before} → ${change.after}`)]))}
+      ${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开完整提案 v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${history}
+      ${handoff ? issueSections : answerForm || bullets("需要你决定", proposal.questions ?? info.questions)}
+    </article>`;
   }
   return `<p>${h(proposal.summary)}</p>${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}`;
 }
@@ -176,8 +199,9 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
         <div class="rt-review" hidden><div class="rt-review-notes"></div>
           <label class="rt-ack" hidden><input type="checkbox"> 我已核对并接受 AI 暂定事项及其影响</label>
           <label>审批意见或修改建议<textarea class="rt-rationale" rows="2" maxlength="12000" placeholder="退回时，请说明需要修改的内容"></textarea></label>
+          <button class="rt-decision-link" type="button" hidden>回答待确认事项</button>
           <div class="rt-verdict"><button type="button" data-reject>退回修改</button><button type="button" class="primary" data-approve>确认通过 Proposal</button></div>
-        </div><button class="rt-decision-link" type="button" hidden>处理待确认事项</button>
+        </div>
       </section>
     </div>
     <aside class="rt-chat" aria-label="圆桌聊天"><header class="rt-heading"><h3>讨论记录</h3><select class="rt-filter" aria-label="讨论记录范围"><option value="stage">本阶段</option><option value="all">全部阶段</option></select></header>
@@ -295,10 +319,20 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     renderMemory();
     currentArtifact = run.artifacts.filter(item => item.stage_id === stage && !item.superseded).at(-1);
     const hasResult = stage === "input" ? run.input_brief : info.draft ?? currentArtifact;
-    el(".rt-result h3").textContent = stage === "input" ? "我们怎样理解你的任务" : stageNames[stage] + " Proposal";
+    el(".rt-result h3").textContent = stage === "input" ? "我们怎样理解你的任务" : stageNames[stage] + " Proposal" + (stage === "requirements" && currentArtifact ? " v" + currentArtifact.version : "");
     const pending = pendingStageMessages(run, stage);
     el(".rt-approval").textContent = stageDone ? stage === "input" ? "已整理" : "人工已通过" : pending && hasResult ? "有新意见" : verdictNeeded ? "待人工审批" : writable && ["needs_input", "needs_resolution"].includes(run.status) ? "待你补充或决定" : hasResult ? "审查中" : "等待生成";
-    updateMarkup(el(".rt-preview"), resultMarkup(run, stage, info, currentArtifact));
+    const budget = run.stage_budgets?.[stage] ?? info.budget;
+    const canAnswer = stage === "requirements" && inHumanTurn && currentArtifact && info.draft &&
+      (!budget || budget.used < budget.limit);
+    const answersMarkup = canAnswer ? questionMarkup(info, currentArtifact.requirements_handoff) : "";
+    const preview = el(".rt-preview");
+    if (switched || preview.dataset.version !== String(currentArtifact?.version)) {
+      preview._previousMarkup = null;
+      preview.dataset.version = String(currentArtifact?.version);
+    }
+    updateMarkup(preview, resultMarkup(run, stage, info, currentArtifact, answersMarkup));
+    for (const field of preview.querySelectorAll(".decision-questions button, .decision-questions textarea")) field.disabled = busy;
     const reviewable = writable && stage !== "input" && Boolean(currentArtifact && info.draft) && ["awaiting_confirmation", "needs_input", "needs_resolution", "paused", "failed"].includes(run.status);
     el(".rt-review").hidden = !reviewable;
     const epoch = info.epoch ?? 1;
@@ -312,7 +346,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     updateMarkup(el(".rt-review-notes"), paragraphs(notes));
     el("[data-reject]").disabled = busy || !reviewable;
     el("[data-approve]").disabled = busy || !(verdictNeeded || humanDecision) || Boolean(info.hard_conflicts?.length) || !reviewable || pending || Boolean(info.provisional && draft.ackEpoch !== epoch);
-    el(".rt-decision-link").hidden = intake || !inHumanTurn || !["needs_input", "needs_resolution"].includes(run.status);
+    el(".rt-decision-link").hidden = Boolean(answersMarkup) || intake || !inHumanTurn || !(["needs_input", "needs_resolution"].includes(run.status) || currentArtifact?.requirements_handoff?.open_issues.some(issue => issue.owner === "decision"));
     chat.disabled = !writable;
     chat.placeholder = replaying ? "历史回放只读" : writable ? "补充需求，或回应桌上的讨论…" : "在当前运行阶段发言";
     el(".rt-send-row button").disabled = !writable || submitting;
@@ -322,6 +356,9 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     renderHistory(switched);
   }
 
+  bindDecisionAnswers(el(".rt-preview"), payload => {
+    if (context && writable && !context.busy) return decide("answer", { ...payload, target_stage: context.stage });
+  }, onError);
   el(".rt-intake-answer").addEventListener("submit", async event => {
     event.preventDefault();
     const field = event.currentTarget.querySelector("textarea");

@@ -1,7 +1,7 @@
 """Prompts only for the new front-of-workflow collaboration roles."""
 import json
 
-VERSION = "studio-v8"
+VERSION = "studio-v9"
 STAGES = ("requirements", "product", "architecture")
 LABELS = {"requirements": "需求分析", "product": "产品设计", "architecture": "系统架构"}
 ROLES = {
@@ -67,6 +67,18 @@ def messages(kind, context, role=None):
         instruction += "结合 detailed_design 的模块、数据、接口和验证设计形成系统架构；与已确认需求冲突时显式记录分歧。"
     if kind == "review":
         instruction += "\n逐项核对 draft.disagreements，不把列表非空本身作为不通过依据。已有具体方案的普通取舍、边界文案和后续技术验证可作为 warning，说明采用口径或后续责任，不声称已经验证。真实范围、验收或明确约束冲突必须列出具体 issues；确需人裁决时 requires_user=true。仅有 warning 且本阶段产物完整时 passed=true；passed=false 必须有具体阻断问题，不能仅因仍有建议而不通过。"
+    if context.get("requirements_handoff"):
+        instruction += "以 requirements_handoff 的指定版本为产品设计依据。逐项遵循行为与验收，保留 open_issues 及明确记录的设计影响；缺口只能作为待定条件，不能作为已经决定的规则。"
+    if context.get("stage") == "requirements" and kind in ("proposal", "synthesis", "review"):
+        instruction += """
+先判断几个可选答案会给用户带来什么不同结果。结果相同且没有外部硬约束时，由团队定案。人工只决定尚未确定且会改变交付范围、用户可观察行为或外部硬性验收承诺的取舍。有关联的选择尽量在同一轮问，已答的不重问。
+测试准备多少样本、如何编号、文档措辞等由团队选择并记录理由；仅有团队提案、旧草稿、投票或模型提出的编号，不证明用户曾要求这些细节，也不能要求用户提供从未提交的原文。
+用户给定且清楚的硬约束直接遵守。若外部明确要求相互冲突或确需用户解释，引用本次用户材料原句，说明会改变哪个验收结果。区分测试准备的数量和产品必须支持的容量。
+团队细节优先写入 ai_decisions 或团队修订项；若在 decision_requests 或 issues 中出现，测试准备标 team_detail=test_setup，编号或文档整理标 team_detail=document_maintenance，其他不改变交付承诺的内部实现选择标 team_detail=implementation_detail。缺少旧稿或出处本身不构成待决定事项。仅在确有外部硬约束时提供 constraint_quote，逐字引用正文、附件或人工输入。普通事项不列入 questions。"""
+    if context.get("stage") == "requirements" and kind in ("synthesis", "review"):
+        instruction += "问题引用 requirement_ids（可多条，只引用规格真实编号）；明确属于全项目才标 project_level=true。保留上一版未落实的问题。"
+        if kind == "review":
+            instruction += "issues 中 message 保留审查依据，question 用业务语言说明待定规则，options 描述选择及取舍，impact 仅写证据支持的影响。行为已经明确、团队只需补验收例子时标 team_can_complete=true、severity=warning 且 requires_user=false。逐项对照 previous_requirements_handoff、answers 和新版 draft。人工回答确已落实到修改后的规则或验收时，返回 verified_answers=[{\"issue_id\":\"上一版问题 ID\",\"evidence\":\"回答与新版条款如何一致\"}]；仍有缺口时继续报告。"
     if role:
         instruction += f"\n你的角色：{role['name']}。职责：{role['focus']}。"
     return [{"role": "system", "content": instruction}, {"role": "user", "content": json.dumps(context, ensure_ascii=False)}]
