@@ -17,7 +17,9 @@ from backend.studio.runtime import call_model
 from backend.app.planner.smart_rules import plan_with_provider as original_plan
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = json.loads((ROOT / "examples/contracts/chat/design-spec.json").read_text())
+SPEC = json.loads(
+    (ROOT / "examples/contracts/chat/design-spec.json").read_text(encoding="utf-8")
+)
 ENV = {"PM_BASE_URL":"http://model.invalid", "PM_API_KEY":"test-only", "PM_MODEL":"test-only"}
 
 

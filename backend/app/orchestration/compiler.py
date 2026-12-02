@@ -10,10 +10,21 @@
 
 from __future__ import annotations
 
+import hashlib
 from typing import Any
-from uuid import uuid4
 
 from ..contracts.models import SCHEMA_VERSION, content_digest
+
+
+def _execution_plan_id(plan_id: str, revision: int, plan: dict[str, Any], config: dict[str, Any]) -> str:
+    """由“修订 + 计划 + 实际生效配置”推导执行计划编号。
+
+    同一修订、同一配置重复编排必须得到同一编号（V07）：编号一旦随机，
+    “重新编排”就会产生新编号，确认、导出与对账都无法复现。配置改变时编号随之改变，
+    因此不会与旧结果混淆。
+    """
+    seed = f"{plan_id}@{revision}|{content_digest(plan)}|{content_digest(config)}"
+    return "EXE-" + hashlib.sha256(seed.encode("utf-8")).hexdigest()[:12]
 
 
 def _dep_entries(task: dict[str, Any]) -> list[tuple[str, str]]:
@@ -178,7 +189,16 @@ def compile_plan(
 
     plan_id = str(plan.get("plan_id") or "PLAN-DRAFT")
     revision = int(plan.get("revision") or 1)
-    exec_id = execution_plan_id or f"EXE-{plan_id}-r{revision}-{uuid4().hex[:8]}"
+    exec_id = execution_plan_id or _execution_plan_id(plan_id, revision, plan, config)
+
+    # 编排准入：error 级问题存在时禁止编排（设计文档 §5.1）。
+    # 路由层已先调用校验器，这里再兜一次，避免领域函数被直接调用时绕过闸门。
+    if validation_report is not None:
+        blocked = validation_report.get("blocked")
+        if blocked is None:
+            blocked = bool(validation_report.get("errors") or validation_report.get("blocking"))
+        if blocked:
+            raise ValueError("校验报告存在 error 级问题，禁止编排；请修复后重新校验")
 
     if topo_blocked:
         return {
@@ -356,6 +376,15 @@ def to_schema_execution_plan(
     raw_exec_id = str(compiled_result["execution_plan_id"])
     if not raw_exec_id[0:1].isalpha():
         raw_exec_id = f"EXE-{raw_exec_id}"
+    # 契约以“任务计划里的 config”为摘要对象（成员 3 的 EXEC_SOURCE_DIGEST_MISMATCH
+    # 即按 plan["config"] 复核）。这里优先用原始配置，只有计划完全没有 config 时才退回
+    # 本函数补齐后的生效配置，避免补齐 ordering / role_capacity 后摘要对不上。
+    raw_config = plan.get("config")
+    config_digest = (
+        content_digest(raw_config)
+        if isinstance(raw_config, dict) and raw_config
+        else content_digest(compiled_result["config"])
+    )
     return {
         "schema_version": SCHEMA_VERSION,
         "execution_plan_id": raw_exec_id,
@@ -365,7 +394,7 @@ def to_schema_execution_plan(
         },
         "spec_digest": content_digest(spec),
         "template_digest": content_digest(template),
-        "config_digest": content_digest(compiled_result["config"]),
+        "config_digest": config_digest,
         "nodes": compiled_result["node_details"],
         "edges": compiled_result["edge_details"],
         "topological_levels": compiled_result["topological_levels"],
