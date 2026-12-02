@@ -23,3 +23,8 @@
 .rt-project-proposal li{margin:.4em 0}
 .rt-project-proposal details,.rt-project-proposal .rt-links{margin-block:1em}
 .rt-verdict{padding-block:8px}
+
+.rt-material{white-space:pre-wrap;overflow-wrap:anywhere}
+.rt-intake-answer{margin-top:16px}
+.rt-intake-answer textarea{display:block;width:100%;margin:6px 0 10px}
+.rt-preview p{white-space:pre-wrap}

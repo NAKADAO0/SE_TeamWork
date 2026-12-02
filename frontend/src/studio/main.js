@@ -216,7 +216,7 @@ function render() {
   const showRoom = hasRoom && !nodeDetailsOpen;
   stageHeading.parentElement.classList.toggle("show-roundtable", showRoom);
   $("toggle-room").hidden = !hasRoom;
-  $("toggle-room").textContent = showRoom ? "查看节点详情" : "返回协作圆桌";
+  $("toggle-room").textContent = showRoom ? "查看节点详情" : selectedStage === "input" ? "返回输入简报" : "返回协作圆桌";
   document.body.dataset.runStatus = viewed.status;
   document.body.dataset.stage = selectedStage;
   $("workspace").hidden = false;
@@ -278,7 +278,7 @@ function render() {
   $("stage-title").textContent = stageLabel(selectedStage);
   document.querySelector(".runbar-context").textContent = ["execution", "delivery"].includes(selectedStage) ? "开发与交付" : "规划与设计";
   $("stage-caption").textContent =
-    ({planning: "查看任务职责与开发范围。", confirmation: "设置执行资源，计算批次后确认计划。", execution: "查看工作包与任务关系，手动开始执行。", delivery: "检查开发产物，完成代码审查与人工审核。"})[selectedStage]
+    ({input: "整理原始材料、已知约束和需求分析议题。", planning: "查看任务职责与开发范围。", confirmation: "设置执行资源，计算批次后确认计划。", execution: "查看工作包与任务关系，手动开始执行。", delivery: "检查开发产物，完成代码审查与人工审核。"})[selectedStage]
       ?? `按职责出案与讨论${stageInfo().round ? " · 第 " + stageInfo().round + " 轮审查" : ""}`;
   const limit = viewed.stage_budgets?.[selectedStage] ?? stageInfo().budget;
   if (limit)
@@ -293,7 +293,7 @@ function render() {
       `跨阶段修订：${stageLabel(cross.source_stage)} 返回 ${stageLabel(cross.target_stage)}。${cross.reason}`;
   renderGlobalFeedback();
   const needsDecision =
-    selectedStage === viewed.stage &&
+    selectedStage !== "input" && selectedStage === viewed.stage &&
     (["needs_input", "needs_resolution"].includes(viewed.status) ||
       stageInfo().provisional);
   $("stage-alert").hidden = !needsDecision || selectedNode === "confirm";
@@ -670,7 +670,7 @@ function loadRun(id, options) {
   loading = requested;
   return requested;
 }
-async function readRun(id, { initial = false } = {}) {
+async function readRun(id, { initial = false, initialStage } = {}) {
   let state;
   try {
     state = await api("/studio/runs/" + encodeURIComponent(id));
@@ -713,7 +713,7 @@ async function readRun(id, { initial = false } = {}) {
       viewed = state;
       const destination = state.status === "complete" ? "execution" : state.stage;
       if (initial || (follow && selectedStage !== destination)) {
-        selectedStage = destination;
+        selectedStage = follow ? destination : (initialStage ?? destination);
         selectedTask = null;
         selectedNode = preferredNode(selectedStage);
       }
@@ -721,7 +721,7 @@ async function readRun(id, { initial = false } = {}) {
     }
   }
 }
-async function openRun(id) {
+async function openRun(id, { initialStage } = {}) {
   editing = false;
   editBase = null;
   clearTimeout(timer);
@@ -735,7 +735,7 @@ async function openRun(id) {
   url.searchParams.set("run", id);
   if (new URLSearchParams(url.hash.slice(1)).has("handoff")) url.hash = "";
   history.replaceState(null, "", url);
-  await loadRun(id, { initial: true });
+  await loadRun(id, { initial: true, initialStage });
   if (rid === id) poll();
 }
 function poll() {
@@ -791,6 +791,28 @@ async function refreshRuns() {
       )
       .join("");
 }
+let intakeAttachments = [];
+let attachmentSelection = 0;
+$("attachments").onchange = async () => {
+  const picker = $("attachments");
+  const selection = ++attachmentSelection;
+  const files = [...picker.files];
+  picker.setCustomValidity("正在读取补充材料");
+  try {
+    if (files.length > 5 || files.some(file => file.size > 240000)) throw new Error("最多添加五份补充材料，每份不超过 60,000 字符。");
+    const items = await Promise.all(files.map(async file => ({ name: file.name, text: await file.text() })));
+    if (selection !== attachmentSelection) return;
+    if (items.some(item => !item.text.trim() || item.text.length > 60000)) throw new Error("补充材料须包含文本，每份不超过 60,000 字符。");
+    intakeAttachments = items;
+    picker.setCustomValidity("");
+  } catch (error) {
+    if (selection !== attachmentSelection) return;
+    intakeAttachments = [];
+    picker.value = "";
+    picker.setCustomValidity("");
+    notice(error.message);
+  }
+};
 $("intake").onsubmit = async (event) => {
   event.preventDefault();
   if (busy) return;
@@ -803,8 +825,9 @@ $("intake").onsubmit = async (event) => {
       source: $("source").value,
       input_mode: $("input-mode").value,
       roundtable: true,
+      attachments: intakeAttachments,
     });
-    await openRun(run.id);
+    await openRun(run.id, { initialStage: "input" });
     await refreshRuns();
   } catch (e) {
     notice(e.message);
@@ -842,6 +865,10 @@ $("load-wechat").onclick = async (event) => {
   }
 };
 $("new-run").onclick = () => {
+  attachmentSelection++;
+  intakeAttachments = [];
+  $("attachments").value = "";
+  $("attachments").setCustomValidity("");
   roundtable.update(null);
   executionWorkspace.update(null);
   compactExecutionHeading(false);

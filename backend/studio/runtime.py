@@ -90,7 +90,7 @@ def operation(store, rid, key, node, invoke, role=None):
 def call_model(kind, context, role=None):
     # Provider and credentials are the same as the existing PM; no secrets enter traces.
     provider = HttpProvider.from_env()
-    selector = (role["id"] if role else kind).upper().replace("-", "_")
+    selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
     provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
     conversation = messages(kind, context, role)
     for attempt in range(2):
@@ -103,8 +103,14 @@ def call_model(kind, context, role=None):
                 validate_proposal(value, context)
             if kind == "ballot":
                 validate_ballot(value, context)
-            if kind in ("synthesis", "input_brief"):
+            if kind == "synthesis":
                 validate_decisions(value, context["proposals"])
+            if kind == "input_brief":
+                materials = {item["id"]: item["text"] for item in context["materials"]}
+                question = value["clarification"]
+                citations = value["confirmed_facts"] + (question["evidence"] if question else [])
+                if any(item["quote"] not in materials.get(item["material_id"], "") for item in citations):
+                    raise ValueError("逐字引用必须出现在对应材料中")
             return value
         except (ValidationError, ValueError) as exc:
             details = "; ".join(".".join(map(str,item["loc"]))+": "+item["msg"] for item in exc.errors()[:4]) if isinstance(exc, ValidationError) else str(exc)
@@ -165,7 +171,7 @@ def save_artifact(store, rid, synthesis, round_no):
 
 def model_turn(store, rid, kind, context, role=None, snapshot=None):
     if context.get("roundtable"):
-        role_id = role["id"] if role else {"synthesis": "@host", "input_brief": "@host", "review": "@reviewer"}.get(kind)
+        role_id = role["id"] if role else {"synthesis": "@host", "review": "@reviewer"}.get(kind)
         state = snapshot or db.read(store, rid)
         if state.get("coordinated") and role_id in ("@host", "@reviewer"):
             role = member("coordinator" if role_id == "@host" else "reviewer")
@@ -174,7 +180,7 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
     value = call_model(kind, context, role) if role else call_model(kind, context)
     if kind == "proposal":
         validate_proposal(value, context)
-    elif kind in ("synthesis", "input_brief"):
+    elif kind == "synthesis":
         validate_decisions(value, context["proposals"])
         if context.get("vote_results"):
             value["vote_results"] = context["vote_results"]
@@ -308,42 +314,45 @@ class IntakeChanged(Exception):
 
 
 def input_work(store, rid):
-    state = checkpoint(store, rid)
-    epoch = state["stages"].get("input", {}).get("epoch", 1)
-    prefix = f"input:{epoch}:v0"
-    roles = [dict(id=i, name=n, focus=f) for i, n, f in ROLES["input"]]
-    context = dict(stage="input", source=state["source"], input_mode=state["input_mode"], baseline=state["spec"],
-                   answers=state["answers"], roundtable=True)
-    if not state.get("coordinated"):
-        db.change(store, rid, "collaboration.started", {"roles": roles},
-                  lambda s: s["stages"].setdefault("input", {}).update(roles=roles, epoch=epoch))
-    batches = plan_discussion(store, rid, prefix, context) if state.get("coordinated") else None
-    discussion = []
-    for number in range(3 if batches else 2):
-        shared = dict(context, revision=0, discussion_round=number, previous_discussion=list(discussion))
-        key = f"{prefix}:d{number}"
-        discussion.extend(coordinated_turns(store, rid, key, batches, shared, discussion) if batches else
-                          collect_proposals(store, rid, key, roles, shared, discussion))
-        if batches and number:
-            results = vote_on_options(store, rid, key, batches, context, discussion)
-            context["vote_results"] = results
-            if not any(r["outcome"] != "通过" for r in results) and not any(p.get("disagreements") for p in discussion if p["id"].startswith(key + ":")):
-                break
     while True:
         state = checkpoint(store, rid)
-        seen = message_ids(state.get("roundtable_messages", []), "input")
-        key = f"{prefix}:brief:{len(seen)}"
-        draft = operation(store, rid, key, "generate", lambda: model_turn(store, rid, "input_brief", dict(context, proposals=discussion)))
+        info = state["stages"].get("input", {})
+        resolutions = info.get("resolutions", [])
+        notes = [m for m in state.get("roundtable_messages", []) if m["stage"] == "input"]
+        seen = [m["id"] for m in notes]
+        materials = [dict(id="source", label="已有规格" if state["input_mode"] == "spec" else "用户正文", text=state["source"])]
+        materials.extend(dict(id=f"attachment:{i}", label=item["name"], text=item["text"])
+                         for i, item in enumerate(state.get("input_attachments", []), 1))
+        materials.extend(dict(id="message:" + m["id"], label="用户补充", text=m["text"]) for m in notes)
+        materials.extend(dict(id=f"answer:{i}", label="用户回答", text=item["text"])
+                         for i, item in enumerate(resolutions, 1) if not item["delegated"])
+        context = dict(stage="input", materials=materials, baseline=state["spec"],
+                       input_mode=state["input_mode"], resolutions=resolutions)
+        key = f"input:intake:{len(seen)}:{len(resolutions)}"
+        coordinator = member("coordinator")
+        draft = operation(store, rid, key, "generate",
+                          lambda: call_model("input_brief", context, coordinator), coordinator)
+        question = draft.get("clarification")
+        if question and any(r["delegated"] or r["question"]["topic_key"] == question["topic_key"]
+                            for r in resolutions):
+            question = None
+        brief = dict(draft, materials=materials, resolutions=resolutions,
+                     roundtable_message_ids=seen, clarification=question)
 
         def publish(s):
-            if draft["roundtable_message_ids"] != message_ids(s.get("roundtable_messages", []), "input"):
+            if s.get("pause_requested") or seen != message_ids(s.get("roundtable_messages", []), "input"):
                 raise IntakeChanged()
-            s["stages"]["input"].update(draft=draft, discussion=discussion, completed=True)
-            s.update(input_brief=draft, stage="requirements", status="running" if s.get("coordinated") else "ready", error=None)
+            s["stages"].setdefault("input", {}).update(draft=brief, completed=question is None)
+            if question:
+                s.update(status="needs_input", error=None)
+            else:
+                s.update(input_brief=brief, stage="requirements",
+                         status="running" if s.get("coordinated") else "ready", error=None)
 
         try:
-            db.change(store, rid, "input.completed", {"stage_id": "input"}, publish)
-            return
+            db.change(store, rid, "input.clarification_requested" if question else "input.completed",
+                      {"stage_id": "input"}, publish)
+            return question is None
         except IntakeChanged:
             continue
 
@@ -570,8 +579,7 @@ def work(store, rid, adapter):
     try:
         state = checkpoint(store, rid)
         if state["stage"] == "input" and state.get("roundtable"):
-            input_work(store, rid)
-            if state.get("coordinated"):
+            if input_work(store, rid) and state.get("coordinated"):
                 stage_work(store, rid)
         elif state["stage"] == "detailed_design":
             detailed_design_work(store, rid)

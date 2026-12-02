@@ -2,7 +2,6 @@
 from typing import Literal
 from pydantic import BaseModel, Field, model_validator
 
-from .models import Decision
 from .prompts import STAGES
 
 
@@ -41,12 +40,25 @@ class Agenda(BaseModel):
         return self
 
 
+class IntakeEvidence(BaseModel):
+    material_id: str
+    quote: str = Field(min_length=1)
+
+
+class IntakeQuestion(BaseModel):
+    topic_key: str = Field(pattern=r"^[a-z0-9_-]{1,80}$")
+    question: str = Field(min_length=1)
+    impact: str = Field(min_length=1)
+    evidence: list[IntakeEvidence] = Field(min_length=1, max_length=8)
+    examples: list[str] = Field(default_factory=list, max_length=3)
+
+
 class InputBrief(BaseModel):
     summary: str = Field(min_length=1, max_length=6000)
-    confirmed_facts: list[str] = Field(max_length=40)
+    confirmed_facts: list[IntakeEvidence] = Field(max_length=40)
     assumptions: list[str] = Field(max_length=20)
     open_questions: list[str] = Field(max_length=15)
-    decisions: list[Decision]
+    clarification: IntakeQuestion | None = None
 
 
 MEMORY_LIMIT = 8

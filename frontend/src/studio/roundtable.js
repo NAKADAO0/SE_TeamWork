@@ -72,7 +72,7 @@ function turnBody(entry, lookup) {
     `${quote(item.proposal_id, lookup, positions[item.position] ?? "回应")}<p>${h(item.reason)}</p>${item.change ? "<p>调整依据 · " + h(item.change) + "</p>" : ""}`
   ).join("");
   const details = (out.sections ?? []).map(item => `<h4>${h(item.title)}</h4><p>${h(item.content)}</p>`).join("") +
-    section("已确认事实", out.confirmed_facts) + section("假设", out.assumptions) +
+    section("已确认事实", out.confirmed_facts?.map(item => typeof item === "string" ? item : item.quote)) + section("假设", out.assumptions) +
     section("依据", out.evidence) + section("风险", out.risks) + section("待确认", out.open_questions ?? out.questions) +
     (out.issues ?? []).map(item => `<p>${h(item.message)}</p>`).join("") +
     (out.decisions ?? []).map(item => quote(item.proposal_id, lookup, dispositions[item.disposition] ?? "处理") + paragraphs([item.reason])).join("");
@@ -103,9 +103,26 @@ function roster(run, stage, definition) {
 
 function resultMarkup(run, stage, info, artifact) {
   if (stage === "input") {
-    const brief = run.input_brief;
-    if (!brief) return '<p class="rt-muted">主持完成本轮讨论后，输入摘要会显示在这里。</p>';
-    return `<p>${h(brief.summary)}</p>${section("已确认事实", brief.confirmed_facts)}${section("待验证假设", brief.assumptions)}${section("待澄清问题", brief.open_questions)}`;
+    const brief = run.input_brief ?? info.draft;
+    const materials = brief?.materials ?? [
+      { id: "source", label: run.input_mode === "spec" ? "已有规格" : "用户正文", text: run.source },
+      ...(run.input_attachments ?? []).map(item => ({ label: item.name, text: item.text })),
+    ];
+    const cite = item => typeof item === "string" ? item :
+      `${materials.find(material => material.id === item.material_id)?.label ?? item.material_id} · 「${item.quote}」`;
+    const question = run.stage === "input" && run.status === "needs_input" ? brief?.clarification : null;
+    return `<h4>原始材料</h4>${materials.map(item =>
+      `<details><summary>${h(item.label)}</summary><pre class="rt-material">${h(item.text)}</pre></details>`).join("")}
+      ${brief ? `<p>${h(brief.summary)}</p>
+        ${section("已知事实与约束", brief.confirmed_facts?.map(cite))}
+        ${section("团队理解与候选", brief.assumptions)}
+        ${section("需求分析议题", brief.open_questions)}
+        ${section("用户回答与委托", (info.resolutions ?? brief.resolutions)?.map(item =>
+          `${item.question.question}\n${item.question.evidence.map(cite).join("\n")}\n${item.delegated ? "让团队先提方案" : item.text}`))}
+        ${question ? `<h4>需要你的选择</h4><p><strong>${h(question.question)}</strong></p>
+          <p>${h(question.impact)}</p>${paragraphs(question.evidence.map(cite))}
+          ${section("回答示例", question.examples)}` : ""}`
+        : '<p class="rt-muted">协调 Agent 整理后，输入简报会显示在这里。</p>'}`;
   }
   const proposal = info.draft ?? artifact;
   if (!proposal) return '<p class="rt-muted">主持整合各角色的意见后，阶段提案会显示在这里。</p>';
@@ -137,7 +154,7 @@ export function renderIntakeSeats(root, definition) {
   teamNames = Object.fromEntries((definition.team ?? []).map(role => [role.id, role.name]));
   const roles = [human, definition.team?.find(role => role.id === "coordinator") ?? host];
   root.hidden = false;
-  root.innerHTML = '<div class="rt-orbit"><div class="rt-disc"><strong>用户输入圆桌</strong></div>' +
+  root.innerHTML = '<div class="rt-orbit"><div class="rt-disc"><strong>输入简报</strong></div>' +
     roles.map((role, i) => {
       const angle = Math.PI / 2 + 2 * Math.PI * i / roles.length;
       return `<div class="rt-seat" style="--x:${50+38*Math.cos(angle)}%;--y:${50+39*Math.sin(angle)}%"><span class="rt-avatar">${h(role.name.slice(0,1))}</span><strong>${h(role.name)}</strong></div>`;
@@ -152,6 +169,10 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
         <section class="rt-memory" hidden><header class="rt-heading"><h4>角色记忆</h4><button type="button" data-close-memory>收起</button></header><div class="rt-memory-body"></div></section>
       </section>
       <section class="rt-result"><header class="rt-heading"><h3></h3><span class="rt-approval"></span></header><div class="rt-preview"></div>
+        <form class="rt-intake-answer" hidden>
+          <label>你的回答<textarea rows="2" maxlength="12000" required></textarea></label>
+          <div class="rt-verdict"><button type="button" data-delegate-input>让团队先提方案</button><button type="submit" class="primary">提交回答</button></div>
+        </form>
         <div class="rt-review" hidden><div class="rt-review-notes"></div>
           <label class="rt-ack" hidden><input type="checkbox"> 我已核对并接受 AI 暂定事项及其影响</label>
           <label>审批意见或修改建议<textarea class="rt-rationale" rows="2" maxlength="12000" placeholder="退回时，请说明需要修改的内容"></textarea></label>
@@ -240,10 +261,16 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
       draft = drafts.get(key);
       chat.value = draft.text;
       rationale.value = draft.note;
+      el(".rt-intake-answer textarea").value = "";
       el(".rt-main").scrollTop = 0;
     }
     history = roomHistory(run);
     writable = !replaying && run.stage === stage;
+    const intake = stage === "input";
+    el(".rt-composer").hidden = intake;
+    const answerForm = el(".rt-intake-answer");
+    answerForm.hidden = !(intake && writable && run.status === "needs_input" && info.draft?.clarification);
+    for (const field of answerForm.elements) field.disabled = busy || answerForm.hidden;
     const roles = roster(run, stage, definition);
     const calls = run.executions.filter(call => call.stage_id === stage);
     const activeRoles = calls.filter(call => call.status === "running").map(speaker).filter(Boolean);
@@ -253,7 +280,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     const inHumanTurn = writable && ["needs_input","needs_resolution","awaiting_confirmation"].includes(run.status);
     const latest = calls.findLast(call => call.status === "succeeded" && speaker(call));
     const thinking = run.status === "running" ? (info.thinking ?? []) : [];
-    const status = replaying ? "历史回放" : thinking.length ? roles.filter(r => thinking.includes(r.id)).map(r => r.name).join("、") + " 思考中" : activeRole ? activeRoles.map(role => role.name).join("、") + "发言中" : inHumanTurn ? "等待你的决定" : stageDone ? "本阶段已完成" : run.stage !== stage ? "待启动" : ctx.statusLabel;
+    const status = replaying ? "历史回放" : thinking.length ? roles.filter(r => thinking.includes(r.id)).map(r => r.name).join("、") + " 思考中" : activeRole ? activeRoles.map(role => role.name).join("、") + "发言中" : inHumanTurn ? "等待你的决定" : stageDone ? intake ? "简报已交给需求分析" : "本阶段已完成" : run.stage !== stage ? "待启动" : ctx.statusLabel;
     el(".rt-state").textContent = status;
     el(".rt-disc strong").textContent = stageNames[stage];
     el(".rt-disc small").textContent = roles.length + " 位参与者";
@@ -268,7 +295,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     renderMemory();
     currentArtifact = run.artifacts.filter(item => item.stage_id === stage && !item.superseded).at(-1);
     const hasResult = stage === "input" ? run.input_brief : info.draft ?? currentArtifact;
-    el(".rt-result h3").textContent = stage === "input" ? "输入摘要" : stageNames[stage] + " Proposal";
+    el(".rt-result h3").textContent = stage === "input" ? "我们怎样理解你的任务" : stageNames[stage] + " Proposal";
     const pending = pendingStageMessages(run, stage);
     el(".rt-approval").textContent = stageDone ? stage === "input" ? "已整理" : "人工已通过" : pending && hasResult ? "有新意见" : verdictNeeded ? "待人工审批" : writable && ["needs_input", "needs_resolution"].includes(run.status) ? "待你补充或决定" : hasResult ? "审查中" : "等待生成";
     updateMarkup(el(".rt-preview"), resultMarkup(run, stage, info, currentArtifact));
@@ -285,7 +312,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     updateMarkup(el(".rt-review-notes"), paragraphs(notes));
     el("[data-reject]").disabled = busy || !reviewable;
     el("[data-approve]").disabled = busy || !(verdictNeeded || humanDecision) || Boolean(info.hard_conflicts?.length) || !reviewable || pending || Boolean(info.provisional && draft.ackEpoch !== epoch);
-    el(".rt-decision-link").hidden = !inHumanTurn || !["needs_input", "needs_resolution"].includes(run.status);
+    el(".rt-decision-link").hidden = intake || !inHumanTurn || !["needs_input", "needs_resolution"].includes(run.status);
     chat.disabled = !writable;
     chat.placeholder = replaying ? "历史回放只读" : writable ? "补充需求，或回应桌上的讨论…" : "在当前运行阶段发言";
     el(".rt-send-row button").disabled = !writable || submitting;
@@ -294,6 +321,15 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     if (draft.reply) el(".rt-reply span").textContent = "回复 " + (history.lookup.get(draft.reply)?.role.name ?? "发言");
     renderHistory(switched);
   }
+
+  el(".rt-intake-answer").addEventListener("submit", async event => {
+    event.preventDefault();
+    const field = event.currentTarget.querySelector("textarea");
+    if (field.value.trim() && await decide("answer", { note: field.value })) field.value = "";
+  });
+  el("[data-delegate-input]").addEventListener("click", async () => {
+    if (await decide("answer", { delegate_input: true })) el(".rt-intake-answer textarea").value = "";
+  });
 
   chat.addEventListener("input", () => { draft.text = chat.value; draft.pending = null; chat.setCustomValidity(""); });
   rationale.addEventListener("input", () => { draft.note = rationale.value; rationale.setCustomValidity(""); });
