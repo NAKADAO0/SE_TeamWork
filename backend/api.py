@@ -35,7 +35,7 @@ def create_app(path=None, planner=None, validator=None, compiler=None):
         studio_storage.initialize(store)
         yield
 
-    app = FastAPI(title="Lab2 计划服务", lifespan=lifespan)
+    app = FastAPI(title="SE Studio 工作流服务", lifespan=lifespan)
 
     @app.middleware("http")
     async def revalidate_frontend(request: Request, call_next):

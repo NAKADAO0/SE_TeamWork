@@ -1,5 +1,6 @@
 import { escapeHtml as h } from "../shared/dom.js";
 import { bindDecisionAnswers, questionMarkup, specMarkup } from "./content.js";
+import { documentCardMarkup } from "./markdown.js";
 
 export const roomStages = ["input", "requirements", "product"];
 const host = { id: "@host", name: "圆桌主持", focus: "整合讨论，整理阶段结论与提案" };
@@ -101,7 +102,7 @@ function roster(run, stage, definition) {
   return [...roles.values()];
 }
 
-export function resultMarkup(run, stage, info, artifact, answerForm = "") {
+export function resultMarkup(run, stage, info, artifact, answerForm = "", documents = []) {
   if (stage === "input") {
     const brief = run.input_brief ?? info.draft;
     const materials = brief?.materials ?? [
@@ -132,6 +133,9 @@ export function resultMarkup(run, stage, info, artifact, answerForm = "") {
   const history = prior.length ? `<details class="rt-version-history"><summary>查看历史提案（${prior.length}）</summary><ul>${prior.map(item =>
     `<li><a href="${proposalUrl(item.version)}" target="_blank" rel="noopener">查看 v${h(item.version)} · ${h(item.spec?.product || stageNames[stage])} ↗</a></li>`).join("")}</ul></details>` : "";
   const proposal = info.draft ?? artifact;
+  const stageDocId = stage === "requirements" ? "requirements_spec" : stage === "product" ? "overview_design" : "";
+  const stageDoc = stageDocId ? (documents ?? []).find(d => d.id === stageDocId) : null;
+  const stageDocHtml = stageDoc ? `<div class="rt-md-doc-wrap">${documentCardMarkup(stageDoc, { runId: run.id, compact: true })}</div>` : "";
   if (!proposal) return '<p class="rt-muted">主持整合各角色的意见后，阶段提案会显示在这里。</p>' + history;
   const url = artifact && proposalUrl(artifact.version);
   if (stage === "requirements" && proposal.spec) {
@@ -152,17 +156,30 @@ export function resultMarkup(run, stage, info, artifact, answerForm = "") {
       const items = openIssues.filter(issue => issue.owner === owner);
       return items.length ? `<section class="rt-issue-group" data-owner="${owner}"><h4>${label} <span>${items.length} 项</span></h4><ul>${items.map(issueMarkup).join("")}</ul></section>` : "";
     }).join("");
+    const reqKeywords = proposal.requirement_keywords ?? artifact?.requirement_keywords ?? spec.requirement_keywords ?? [];
+    const reqKeywordsHtml = reqKeywords.length
+      ? `<section class="rt-keywords"><h4>需求分析关键词</h4><div class="rt-keyword-list">${reqKeywords.map(k => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></section>`
+      : "";
     const acceptance = (handoff?.requirements ?? spec.requirements ?? []).map(req =>
       `<li><strong>${h(req.id)} · ${h(req.goal)}</strong><p>${h([req.acceptance].flat().join("；"))}</p></li>`).join("");
     return `<article class="rt-project-proposal"><h4>${h(spec.product || "项目目标")}</h4>
       <p>${h(scope.goal || run.source)}</p>
+      ${reqKeywordsHtml}
       ${bullets("本期要做", scope.included)}${bullets("本期暂不做", scope.excluded)}
       ${acceptance ? `<details><summary>逐项查看功能与验收条件</summary><ul>${acceptance}</ul></details>` : ""}
       ${bullets("已落实", handoff?.implemented.flatMap(item => [item.issue.question, item.review,
         ...item.changes.map(change => `${change.requirement_id} · ${change.before} → ${change.after}`)]))}
       ${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开完整提案 v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${history}
       ${handoff ? issueSections : answerForm || bullets("需要你决定", proposal.questions ?? info.questions)}
+      ${stageDocHtml}
     </article>`;
+  }
+  if (stage === "product") {
+    const keywords = proposal.product_keywords ?? artifact?.product_keywords ?? proposal.spec?.product_keywords ?? [];
+    const keywordsHtml = keywords.length
+      ? `<section class="rt-keywords"><h4>产品方案关键词（概要设计要点）</h4><div class="rt-keyword-list">${keywords.map(k => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></section>`
+      : "";
+    return `<p>${h(proposal.summary)}</p>${keywordsHtml}${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}${stageDocHtml}`;
   }
   return `<p>${h(proposal.summary)}</p>${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}`;
 }
@@ -319,7 +336,11 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     renderMemory();
     currentArtifact = run.artifacts.filter(item => item.stage_id === stage && !item.superseded).at(-1);
     const hasResult = stage === "input" ? run.input_brief : info.draft ?? currentArtifact;
-    el(".rt-result h3").textContent = stage === "input" ? "我们怎样理解你的任务" : stageNames[stage] + " Proposal" + (stage === "requirements" && currentArtifact ? " v" + currentArtifact.version : "");
+    el(".rt-result h3").textContent =
+      stage === "input" ? "我们怎样理解你的任务"
+      : stage === "requirements" ? `需求规格说明书${currentArtifact ? ` v${currentArtifact.version}` : ""}`
+      : stage === "product" ? `概要设计说明书${currentArtifact ? ` v${currentArtifact.version}` : ""}`
+      : stageNames[stage] + " Proposal";
     const pending = pendingStageMessages(run, stage);
     el(".rt-approval").textContent = stageDone ? stage === "input" ? "已整理" : "人工已通过" : pending && hasResult ? "有新意见" : verdictNeeded ? "待人工审批" : writable && ["needs_input", "needs_resolution"].includes(run.status) ? "待你补充或决定" : hasResult ? "审查中" : "等待生成";
     const budget = run.stage_budgets?.[stage] ?? info.budget;
@@ -331,7 +352,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
       preview._previousMarkup = null;
       preview.dataset.version = String(currentArtifact?.version);
     }
-    updateMarkup(preview, resultMarkup(run, stage, info, currentArtifact, answersMarkup));
+    updateMarkup(preview, resultMarkup(run, stage, info, currentArtifact, answersMarkup, ctx.documents ?? []));
     for (const field of preview.querySelectorAll(".decision-questions button, .decision-questions textarea")) field.disabled = busy;
     const reviewable = writable && stage !== "input" && Boolean(currentArtifact && info.draft) && ["awaiting_confirmation", "needs_input", "needs_resolution", "paused", "failed"].includes(run.status);
     el(".rt-review").hidden = !reviewable;

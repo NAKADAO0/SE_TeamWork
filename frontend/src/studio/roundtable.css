@@ -24,6 +24,11 @@
 .rt-project-proposal details,.rt-project-proposal .rt-links{margin-block:1em}
 .rt-verdict{padding-block:8px}
 
+.rt-keywords{margin:10px 0 12px}
+.rt-keywords h4{margin:0 0 8px;font-size:.9rem;color:#204f40}
+.rt-keyword-list{display:flex;flex-wrap:wrap;gap:6px}
+.rt-keyword-chip{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:#edf6f0;border:1px solid #c3ddd0;color:#184f43;font-size:12px;font-weight:500;line-height:1.45}
+
 .rt-material{white-space:pre-wrap;overflow-wrap:anywhere}
 .rt-intake-answer{margin-top:16px}
 .rt-intake-answer textarea{display:block;width:100%;margin:6px 0 10px}
@@ -37,7 +42,7 @@
 .rt-project-proposal .rt-issue-group>ul>li{margin:0;padding-block:8px}
 .rt-issue-group>ul>li+li{border-top:1px solid #d9e4dc}
 .rt-project-proposal .rt-issue-group details{margin:6px 0 0}
-.rt-issue-group summary{cursor:pointer;width:fit-content}
+.rt-project-proposal .rt-issue-group summary{cursor:pointer;width:fit-content}
 .rt-project-proposal .rt-issue-options{margin-block:6px}
 .rt-issue-options li{list-style:disc}
 .rt-review .rt-decision-link{margin-block:8px}

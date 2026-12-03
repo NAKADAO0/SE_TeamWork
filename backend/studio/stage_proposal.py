@@ -26,6 +26,8 @@ def proposal_html(state, artifact):
     scope = spec.get("scope", {})
     if stage == "requirements":
         section("项目目标", [scope.get("goal") or state.get("source")])
+        req_keywords = artifact.get("requirement_keywords") or spec.get("requirement_keywords") or []
+        section("需求分析关键词", req_keywords)
     else:
         section("阶段结论", [artifact["summary"], scope.get("goal")])
     section("纳入范围", scope.get("included", []))
@@ -54,6 +56,8 @@ def proposal_html(state, artifact):
                     items.append(f"<li><strong>{escape(question)}</strong>{body}</li>")
                 sections.append(f"<section><h2>{heading}</h2><ul>{''.join(items)}</ul></section>")
     if stage == "product":
+        keywords = artifact.get("product_keywords") or spec.get("product_keywords") or []
+        section("产品方案关键词", keywords)
         section("模块职责", [f"{m.get('id', '')} · {m.get('responsibility', '')}" for m in spec.get("modules", [])])
         section("产品设计", [f"{item.get('id', '')} · {item.get('description', '')}" for item in spec.get("design_items", [])])
     section("约束", [c.get("detail") if isinstance(c, dict) else c for c in spec.get("constraints", [])])
@@ -82,7 +86,89 @@ def proposal_html(state, artifact):
 
 def detailed_design_html(state):
     doc = state["detailed_design"]
-    title = escape(state["spec"]["product"]) + " · 详细设计文档"
+    product = (state.get("spec") or {}).get("product") or "系统"
+    if doc.get("introduction"):
+        title = escape(doc.get("title") or f"{product} 详细设计说明书")
+        intro = doc["introduction"]
+        overview = doc["overview"]
+        sections = [
+            "<h2>1. 引言</h2>",
+            "<ul>",
+            f"<li><strong>编写目的</strong>：{escape(intro['purpose'])}</li>",
+        ]
+        terms = intro.get("terms") or []
+        if terms:
+            term_items = "".join(
+                f"<li><code>{escape(t['term'])}</code>：{escape(t['definition'])}</li>"
+                for t in terms
+            )
+            sections.append(f"<li><strong>术语定义</strong>：<ul>{term_items}</ul></li>")
+        sections.append("</ul>")
+
+        sections.append("<h2>2. 模块概述</h2><ul>")
+        sections.append(f"<li><strong>职责范围</strong>：{escape(overview['scope'])}</li>")
+        deps = overview.get("dependencies") or []
+        if deps:
+            dep_items = "".join(f"<li>{escape(d)}</li>" for d in deps)
+            sections.append(f"<li><strong>上下游依赖</strong>：<ul>{dep_items}</ul></li>")
+        sections.append("</ul>")
+
+        sections.append("<h2>3. 数据结构设计</h2>")
+        for idx, entity in enumerate(doc.get("entities") or [], start=1):
+            sections.append(f"<h3>3.{idx} {escape(entity['name'])}</h3>")
+            if entity.get("description"):
+                sections.append(f"<p>{escape(entity['description'])}</p>")
+            rows = "".join(
+                "<tr>"
+                f"<td><code>{escape(f['name'])}</code></td>"
+                f"<td><code>{escape(f['type'])}</code></td>"
+                f"<td>{'是' if f.get('required', True) else '否'}</td>"
+                f"<td>{escape(f['description'])}</td>"
+                "</tr>"
+                for f in entity.get("fields") or []
+            )
+            sections.append(
+                "<table><thead><tr><th>字段名</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>"
+                f"<tbody>{rows}</tbody></table>"
+            )
+
+        sections.append("<h2>4. 接口设计</h2>")
+        for iface in doc.get("interfaces") or []:
+            sections.append(f"<h3>{escape(iface['name'])}</h3><ul>")
+            sections.append(f"<li><strong>接口名称 / 路径</strong>：<code>{escape(iface['path'])}</code></li>")
+            params = iface.get("input_params") or []
+            if params:
+                p_items = "".join(f"<li>{escape(p)}</li>" for p in params)
+                sections.append(f"<li><strong>输入参数</strong>：<ul>{p_items}</ul></li>")
+            sections.append(f"<li><strong>输出结果</strong>：{escape(iface['output_result'])}</li>")
+            errs = iface.get("error_codes") or []
+            if errs:
+                e_items = "".join(f"<li>{escape(e)}</li>" for e in errs)
+                sections.append(f"<li><strong>异常错误码</strong>：<ul>{e_items}</ul></li>")
+            sections.append("</ul>")
+
+        sections.append("<h2>5. 处理流程与核心逻辑</h2>")
+        for flow in doc.get("flows") or []:
+            sections.append(f"<h3>{escape(flow['name'])}</h3>")
+            step_items = "".join(f"<li>{escape(step)}</li>" for step in flow.get("steps") or [])
+            sections.append(f"<ol>{step_items}</ol>")
+            branches = flow.get("exception_branches") or []
+            if branches:
+                b_items = "".join(f"<li>{escape(b)}</li>" for b in branches)
+                sections.append(f"<p><strong>异常分支</strong>：</p><ul>{b_items}</ul>")
+
+        return (
+            '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
+            f"<title>{title}</title>"
+            "<style>body{max-width:56rem;margin:auto;padding:2rem;font:15px/1.7 system-ui;color:#1f2329;overflow-wrap:anywhere}"
+            "table{width:100%;border-collapse:collapse;margin:.8rem 0 1.4rem;font-size:14px}"
+            "th,td{border:1px solid #d9dce3;padding:8px 10px;text-align:left;vertical-align:top}"
+            "th{background:#f5f6f8;font-weight:600}code{background:#f3f4f6;padding:1px 5px;border-radius:4px;font-size:90%}"
+            "h2{margin-top:1.8rem;border-bottom:1px solid #e5e7eb;padding-bottom:.35rem}</style>"
+            f"<main><h1>{title}</h1><p>{escape(doc['summary'])}</p>" + "".join(sections) + "</main></html>"
+        )
+
+    title = escape(product) + " · 详细设计文档"
     sections = []
     for key, heading in (("modules","模块职责"), ("interfaces","接口设计"), ("data","数据设计"),
                          ("flows","关键流程与异常处理"), ("verification","验收与验证")):

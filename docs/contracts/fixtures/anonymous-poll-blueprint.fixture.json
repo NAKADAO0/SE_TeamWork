@@ -1,0 +1,467 @@
+{
+  "fixture_version": "1.0",
+  "name": "匿名投票系统 MVP",
+  "description": "第一组 → 第二组联调标准蓝图 Fixture：可直接作为第一组结构化输出样板，也可作为第二组 LangGraph 代码落盘、Git Worktree 并行开发与单测门禁的输入数据。",
+  "spec": {
+    "spec_id": "SPEC-POLL-MVP-001",
+    "version": 1,
+    "product": "匿名投票系统 MVP",
+    "scope": {
+      "goal": "支持创建单选/多选匿名投票、分享短码链接、防重复提交统计以及实时柱状图结果展示。",
+      "included": [
+        "创建投票主题与 2~10 个选项并生成 8 位分享短码",
+        "匿名访客按设备指纹+Cookie 幂等投票，禁止重复刷票",
+        "支持投票截止时间校验与只读统计结果实时展示"
+      ],
+      "excluded": [
+        "微信/第三方 OAuth 登录",
+        "复杂权限后台与付费功能"
+      ]
+    },
+    "requirements": [
+      {
+        "id": "R1",
+        "goal": "基础项目骨架、SQLite 数据表初始化与统一错误码定义",
+        "acceptance": [
+          "GET /health 返回 200 OK 且数据库表 polls/options/ballots 自动创建"
+        ]
+      },
+      {
+        "id": "R2",
+        "goal": "创建匿名投票并生成分享短码与只读详情查询",
+        "acceptance": [
+          "POST /api/v1/polls 校验 2~10 个选项，返回 201 与 share_code",
+          "GET /api/v1/polls/{share_code} 不存在返回 404 NOT_FOUND"
+        ]
+      },
+      {
+        "id": "R3",
+        "goal": "匿名提交投票与防刷幂等拦截",
+        "acceptance": [
+          "同一 voter_token 对同一投票重复提交返回 409 ALREADY_VOTED",
+          "超过截止时间提交返回 403 POLL_CLOSED，非法选项返回 422 INVALID_OPTION"
+        ]
+      },
+      {
+        "id": "R4",
+        "goal": "实时投票统计聚合与静态 Web 投票页展示",
+        "acceptance": [
+          "GET /api/v1/polls/{share_code}/results 返回各选项票数与百分比且总票数准确",
+          "前端页面支持创建投票、按分享码参与投票及渲染结果进度条"
+        ]
+      }
+    ],
+    "modules": [
+      {
+        "id": "M0",
+        "name": "契约与数据基座",
+        "requirement_ids": ["R1"],
+        "responsibility": "数据库初始化、Pydantic 契约、统一异常与路由注册入口"
+      },
+      {
+        "id": "M1",
+        "name": "投票创建与查询模块",
+        "requirement_ids": ["R2"],
+        "responsibility": "创建投票、短码生成与投票详情查询"
+      },
+      {
+        "id": "M2",
+        "name": "匿名投票与防刷模块",
+        "requirement_ids": ["R3"],
+        "responsibility": "选项合法性校验、截止时间校验与唯一索引防重复投票"
+      },
+      {
+        "id": "M3",
+        "name": "结果统计与前端页面模块",
+        "requirement_ids": ["R4"],
+        "responsibility": "票数聚合统计接口及创建/参与/统计单页前端"
+      },
+      {
+        "id": "M4",
+        "name": "全链路集成与冒烟验证",
+        "requirement_ids": ["R1", "R2", "R3", "R4"],
+        "responsibility": "跨模块端到端闭环测试与健康检查回归"
+      }
+    ],
+    "constraints": [
+      {"id": "C1", "detail": "单栈收敛：FastAPI + SQLite + 原生 HTML/CSS/JS，无外置 Redis 依赖"},
+      {"id": "C2", "detail": "并行工作包修改的源码文件路径必须严格互斥"},
+      {"id": "C3", "detail": "HTTP 错误码顺序遵循 403(已截止) -> 404(不存在) -> 409(重复投票) -> 422(参数错误)"}
+    ]
+  },
+  "detailed_design": {
+    "title": "匿名投票系统 MVP 详细设计说明书",
+    "summary": "基于 FastAPI + SQLite + 原生前端实现轻量级匿名投票应用，围绕 polls/options/ballots 三张核心表与唯一约束防重实现高可靠 MVP。",
+    "introduction": {
+      "purpose": "为 LangGraph 编排器与模块编码节点提供零歧义的表结构、HTTP 契约、目录布局及冒烟用例。",
+      "terms": [
+        {"term": "share_code", "definition": "8 位 URL 安全短码，用于分享投票页面与接口定位"},
+        {"term": "voter_token", "definition": "前端生成并持久化于 localStorage/Header 的匿名设备令牌，用于同票防刷"}
+      ]
+    },
+    "overview": {
+      "scope": "覆盖健康检查、创建投票、查询详情、匿名提交、结果聚合及静态单页前端。",
+      "dependencies": ["Python 3.12", "FastAPI", "SQLite3", "Pytest + HTTPX"]
+    },
+    "target_stack": {
+      "language": "python3.12",
+      "backend": "fastapi",
+      "database": "sqlite",
+      "frontend": "vanilla-web",
+      "install_command": "pip install -r requirements.txt",
+      "test_command": "python -m pytest -q",
+      "start_command": "uvicorn app.main:app --host 127.0.0.1 --port {port}"
+    },
+    "repo_layout": [
+      {"path": "requirements.txt", "role": "scaffold", "owner_module": "M0", "responsibility": "Python 运行与测试依赖清单"},
+      {"path": "app/__init__.py", "role": "scaffold", "owner_module": "M0", "responsibility": "应用包初始化"},
+      {"path": "app/db.py", "role": "contract", "owner_module": "M0", "responsibility": "SQLite 连接工厂与 DDL 初始化"},
+      {"path": "app/schemas.py", "role": "contract", "owner_module": "M0", "responsibility": "Pydantic 请求/响应模型与统一错误定义"},
+      {"path": "app/main.py", "role": "scaffold", "owner_module": "M0", "responsibility": "FastAPI 入口、/health 与静态前端挂载（静态路由列表已预留路由注册槽位）"},
+      {"path": "app/routers/__init__.py", "role": "scaffold", "owner_module": "M0", "responsibility": "路由包初始化"},
+      {"path": "app/routers/polls.py", "role": "backend", "owner_module": "M1", "responsibility": "POST /api/v1/polls 与 GET /api/v1/polls/{share_code}"},
+      {"path": "app/services/poll_service.py", "role": "backend", "owner_module": "M1", "responsibility": "短码生成、投票创建与详情读取逻辑"},
+      {"path": "app/routers/votes.py", "role": "backend", "owner_module": "M2", "responsibility": "POST /api/v1/polls/{share_code}/vote"},
+      {"path": "app/services/vote_service.py", "role": "backend", "owner_module": "M2", "responsibility": "截止校验、选项校验与 ballots 事务防重写入"},
+      {"path": "app/routers/results.py", "role": "backend", "owner_module": "M3", "responsibility": "GET /api/v1/polls/{share_code}/results"},
+      {"path": "static/index.html", "role": "frontend", "owner_module": "M3", "responsibility": "匿名投票创建、投票参与与结果柱状图单页 UI"},
+      {"path": "static/app.js", "role": "frontend", "owner_module": "M3", "responsibility": "voter_token 管理与三段式接口交互逻辑"},
+      {"path": "tests/test_polls.py", "role": "test", "owner_module": "M1", "responsibility": "投票创建与查询接口单元测试"},
+      {"path": "tests/test_votes.py", "role": "test", "owner_module": "M2", "responsibility": "匿名投票、防刷 409 与截止时间 403 测试"},
+      {"path": "tests/test_results.py", "role": "test", "owner_module": "M3", "responsibility": "统计聚合准确率与前端静态托管测试"},
+      {"path": "tests/test_e2e_smoke.py", "role": "test", "owner_module": "M4", "responsibility": "全链路创建->投票->防重->统计冒烟回归测试"}
+    ],
+    "entities": [
+      {
+        "name": "polls",
+        "description": "投票主题主表",
+        "fields": [
+          {"name": "id", "type": "INTEGER", "required": true, "description": "自增主键"},
+          {"name": "share_code", "type": "TEXT", "required": true, "description": "8位唯一分享短码"},
+          {"name": "title", "type": "TEXT", "required": true, "description": "投票标题"},
+          {"name": "allow_multiple", "type": "INTEGER", "required": true, "description": "0单选/1多选"},
+          {"name": "expires_at", "type": "TEXT", "required": false, "description": "ISO8601截止时间，可空"},
+          {"name": "created_at", "type": "TEXT", "required": true, "description": "ISO8601创建时间"}
+        ]
+      },
+      {
+        "name": "options",
+        "description": "投票候选项表",
+        "fields": [
+          {"name": "id", "type": "INTEGER", "required": true, "description": "自增主键"},
+          {"name": "poll_id", "type": "INTEGER", "required": true, "description": "所属投票ID"},
+          {"name": "label", "type": "TEXT", "required": true, "description": "选项文案"},
+          {"name": "sort_order", "type": "INTEGER", "required": true, "description": "展示排序"}
+        ]
+      },
+      {
+        "name": "ballots",
+        "description": "匿名选票记录表（通过 UNIQUE(poll_id, voter_token, option_id) 与单选约束防刷）",
+        "fields": [
+          {"name": "id", "type": "INTEGER", "required": true, "description": "自增主键"},
+          {"name": "poll_id", "type": "INTEGER", "required": true, "description": "投票ID"},
+          {"name": "option_id", "type": "INTEGER", "required": true, "description": "所选选项ID"},
+          {"name": "voter_token", "type": "TEXT", "required": true, "description": "匿名投票者令牌"},
+          {"name": "created_at", "type": "TEXT", "required": true, "description": "投票时间"}
+        ]
+      }
+    ],
+    "db_ddl": [
+      {
+        "table": "polls",
+        "sql": "CREATE TABLE IF NOT EXISTS polls (id INTEGER PRIMARY KEY AUTOINCREMENT, share_code TEXT NOT NULL UNIQUE, title TEXT NOT NULL, allow_multiple INTEGER NOT NULL DEFAULT 0, expires_at TEXT, created_at TEXT NOT NULL);",
+        "indexes": ["CREATE UNIQUE INDEX IF NOT EXISTS idx_polls_share_code ON polls(share_code);"]
+      },
+      {
+        "table": "options",
+        "sql": "CREATE TABLE IF NOT EXISTS options (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE, label TEXT NOT NULL, sort_order INTEGER NOT NULL DEFAULT 0);",
+        "indexes": ["CREATE INDEX IF NOT EXISTS idx_options_poll ON options(poll_id);"]
+      },
+      {
+        "table": "ballots",
+        "sql": "CREATE TABLE IF NOT EXISTS ballots (id INTEGER PRIMARY KEY AUTOINCREMENT, poll_id INTEGER NOT NULL REFERENCES polls(id) ON DELETE CASCADE, option_id INTEGER NOT NULL REFERENCES options(id) ON DELETE CASCADE, voter_token TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(poll_id, voter_token, option_id));",
+        "indexes": ["CREATE INDEX IF NOT EXISTS idx_ballots_poll_voter ON ballots(poll_id, voter_token);"]
+      }
+    ],
+    "interfaces": [
+      {
+        "name": "健康检查",
+        "path": "GET /health",
+        "input_params": [],
+        "output_result": "200 OK {\"status\": \"ok\"}",
+        "error_codes": []
+      },
+      {
+        "name": "创建匿名投票",
+        "path": "POST /api/v1/polls",
+        "input_params": ["title string 必填", "options string[] 必填(2~10项)", "allow_multiple bool 可选", "expires_at string 可选"],
+        "output_result": "201 Created 返回 poll_id, share_code, options",
+        "error_codes": ["422 INVALID_PARAMS 选项少于2个或超过10个"]
+      },
+      {
+        "name": "获取投票详情",
+        "path": "GET /api/v1/polls/{share_code}",
+        "input_params": ["share_code path string 必填"],
+        "output_result": "200 OK 返回投票主题与选项列表",
+        "error_codes": ["404 NOT_FOUND 投票不存在"]
+      },
+      {
+        "name": "提交匿名投票",
+        "path": "POST /api/v1/polls/{share_code}/vote",
+        "input_params": ["share_code path string 必填", "voter_token string 必填", "option_ids int[] 必填"],
+        "output_result": "201 Created 返回 accepted_count",
+        "error_codes": ["403 POLL_CLOSED 投票已截止", "404 NOT_FOUND 投票不存在", "409 ALREADY_VOTED 重复投票", "422 INVALID_OPTION 选项非法或单选多投"]
+      },
+      {
+        "name": "查询投票统计结果",
+        "path": "GET /api/v1/polls/{share_code}/results",
+        "input_params": ["share_code path string 必填"],
+        "output_result": "200 OK 返回 total_votes 与各选项 votes/ratio",
+        "error_codes": ["404 NOT_FOUND 投票不存在"]
+      }
+    ],
+    "api_contracts": [
+      {
+        "name": "健康检查",
+        "method": "GET",
+        "path": "/health",
+        "auth_required": false,
+        "request_schema": {},
+        "response_schema": {"status": "string"},
+        "error_codes": []
+      },
+      {
+        "name": "创建匿名投票",
+        "method": "POST",
+        "path": "/api/v1/polls",
+        "auth_required": false,
+        "request_schema": {
+          "title": "string (1..120)",
+          "options": "string[] (len 2..10)",
+          "allow_multiple": "boolean (default false)",
+          "expires_at": "string | null (ISO8601)"
+        },
+        "response_schema": {
+          "id": "integer",
+          "share_code": "string",
+          "title": "string",
+          "allow_multiple": "boolean",
+          "options": [{"id": "integer", "label": "string"}]
+        },
+        "error_codes": ["422 INVALID_PARAMS"]
+      },
+      {
+        "name": "获取投票详情",
+        "method": "GET",
+        "path": "/api/v1/polls/{share_code}",
+        "auth_required": false,
+        "request_schema": {},
+        "response_schema": {
+          "id": "integer",
+          "share_code": "string",
+          "title": "string",
+          "allow_multiple": "boolean",
+          "closed": "boolean",
+          "options": [{"id": "integer", "label": "string"}]
+        },
+        "error_codes": ["404 NOT_FOUND"]
+      },
+      {
+        "name": "提交匿名投票",
+        "method": "POST",
+        "path": "/api/v1/polls/{share_code}/vote",
+        "auth_required": false,
+        "request_schema": {
+          "voter_token": "string (min_length=6)",
+          "option_ids": "integer[] (min_length=1)"
+        },
+        "response_schema": {
+          "share_code": "string",
+          "accepted_count": "integer"
+        },
+        "error_codes": ["403 POLL_CLOSED", "404 NOT_FOUND", "409 ALREADY_VOTED", "422 INVALID_OPTION"]
+      },
+      {
+        "name": "查询投票统计结果",
+        "method": "GET",
+        "path": "/api/v1/polls/{share_code}/results",
+        "auth_required": false,
+        "request_schema": {},
+        "response_schema": {
+          "share_code": "string",
+          "title": "string",
+          "total_votes": "integer",
+          "options": [{"id": "integer", "label": "string", "votes": "integer", "ratio": "float"}]
+        },
+        "error_codes": ["404 NOT_FOUND"]
+      }
+    ],
+    "flows": [
+      {
+        "name": "匿名投票与防刷校验流程",
+        "steps": [
+          "根据 share_code 查询 polls，未找到则返回 404 NOT_FOUND",
+          "校验 expires_at，若当前 UTC 时间晚于截止时间则返回 403 POLL_CLOSED",
+          "查询该 poll_id 下是否存在同一 voter_token 记录，存在则返回 409 ALREADY_VOTED",
+          "校验 option_ids 均属于当前 poll 且单选时长度为 1，否则返回 422 INVALID_OPTION",
+          "开启 SQLite 事务批量写入 ballots 并返回 201 Created"
+        ],
+        "exception_branches": ["数据库唯一约束冲突统一映射为 409 ALREADY_VOTED"]
+      }
+    ],
+    "smoke_scenarios": [
+      {
+        "name": "服务健康检查与前端首页可达",
+        "steps": [
+          {"method": "GET", "path": "/health", "expect_status": 200, "assert_json": {"status": "ok"}},
+          {"method": "GET", "path": "/", "expect_status": 200}
+        ]
+      },
+      {
+        "name": "创建投票 -> 匿名投票 -> 统计聚合完整闭环",
+        "steps": [
+          {"method": "POST", "path": "/api/v1/polls", "json": {"title": "周三聚餐选店", "options": ["火锅", "烧烤", "日料"]}, "expect_status": 201},
+          {"method": "POST", "path": "/api/v1/polls/{share_code}/vote", "json": {"voter_token": "dev-001", "option_ids": ["{option_0_id}"]}, "expect_status": 201},
+          {"method": "GET", "path": "/api/v1/polls/{share_code}/results", "expect_status": 200, "assert_json": {"total_votes": 1}}
+        ]
+      },
+      {
+        "name": "同设备重复投票幂等拦截",
+        "steps": [
+          {"method": "POST", "path": "/api/v1/polls/{share_code}/vote", "json": {"voter_token": "dev-001", "option_ids": ["{option_1_id}"]}, "expect_status": 409}
+        ]
+      }
+    ]
+  },
+  "plan": {
+    "plan_id": "PLAN-POLL-FIXTURE-1",
+    "revision": 1,
+    "tasks": [
+      {
+        "id": "T-BASE-1",
+        "title": "生成项目依赖清单与包初始化骨架",
+        "kind": "support",
+        "stage": "design",
+        "role": "backend",
+        "requirement_ids": ["R1"],
+        "module_ids": ["M0"],
+        "design_refs": ["D-STACK", "D-LAYOUT"],
+        "target_files": ["requirements.txt", "app/__init__.py", "app/routers/__init__.py"],
+        "test_files": [],
+        "depends_on": [],
+        "acceptance": ["依赖清单可正常 pip 安装"]
+      },
+      {
+        "id": "T-BASE-2",
+        "title": "生成 SQLite DDL 初始化、Pydantic 契约与 FastAPI 主入口",
+        "kind": "support",
+        "stage": "design",
+        "role": "backend",
+        "requirement_ids": ["R1"],
+        "module_ids": ["M0"],
+        "design_refs": ["D-DDL", "D-SCHEMAS"],
+        "target_files": ["app/db.py", "app/schemas.py", "app/main.py"],
+        "test_files": [],
+        "depends_on": [{"task_id": "T-BASE-1", "reason": "包结构就绪"}],
+        "acceptance": ["GET /health 返回 200 OK 且三张表创建成功"]
+      },
+      {
+        "id": "T-POLL-1",
+        "title": "实现投票创建与短码详情查询接口及服务",
+        "kind": "code",
+        "stage": "implement",
+        "role": "backend",
+        "requirement_ids": ["R2"],
+        "module_ids": ["M1"],
+        "design_refs": ["API-POST-POLLS", "API-GET-POLL"],
+        "target_files": ["app/services/poll_service.py", "app/routers/polls.py"],
+        "test_files": ["tests/test_polls.py"],
+        "depends_on": [{"task_id": "T-BASE-2", "reason": "依赖 db 与 schemas"}],
+        "acceptance": ["POST /api/v1/polls 返回 201 且异常参数返回 422"]
+      },
+      {
+        "id": "T-VOTE-1",
+        "title": "实现匿名投票提交、截止检查与防重幂等拦截",
+        "kind": "code",
+        "stage": "implement",
+        "role": "backend",
+        "requirement_ids": ["R3"],
+        "module_ids": ["M2"],
+        "design_refs": ["API-POST-VOTE", "FLOW-VOTE"],
+        "target_files": ["app/services/vote_service.py", "app/routers/votes.py"],
+        "test_files": ["tests/test_votes.py"],
+        "depends_on": [{"task_id": "T-BASE-2", "reason": "依赖 db 与 schemas"}],
+        "acceptance": ["重复投票返回 409，已截止返回 403，非法选项返回 422"]
+      },
+      {
+        "id": "T-RES-1",
+        "title": "实现实时统计聚合接口与原生 Web 单页前端",
+        "kind": "code",
+        "stage": "implement",
+        "role": "frontend",
+        "requirement_ids": ["R4"],
+        "module_ids": ["M3"],
+        "design_refs": ["API-GET-RESULTS", "UI-SPA"],
+        "target_files": ["app/routers/results.py", "static/index.html", "static/app.js"],
+        "test_files": ["tests/test_results.py"],
+        "depends_on": [{"task_id": "T-BASE-2", "reason": "依赖 db 与主入口静态挂载"}],
+        "acceptance": ["结果统计准确且首页静态资源返回 200"]
+      },
+      {
+        "id": "T-E2E-1",
+        "title": "编写并运行全链路闭环冒烟测试与集成回归",
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "requirement_ids": ["R1", "R2", "R3", "R4"],
+        "module_ids": ["M4"],
+        "design_refs": ["SMOKE-ALL"],
+        "target_files": [],
+        "test_files": ["tests/test_e2e_smoke.py"],
+        "depends_on": [
+          {"task_id": "T-POLL-1", "reason": "需先完成创建与查询"},
+          {"task_id": "T-VOTE-1", "reason": "需先完成匿名投票"},
+          {"task_id": "T-RES-1", "reason": "需先完成统计与前端"}
+        ],
+        "acceptance": ["python -m pytest -q 全量通过且 3 条 smoke_scenarios 验证成功"]
+      }
+    ],
+    "workstreams": [
+      {
+        "id": "WP1",
+        "layer": 0,
+        "title": "契约与 SQLite 数据基座",
+        "summary": "生成项目骨架、DDL 建表、Pydantic 模型与 FastAPI 主路由入口",
+        "task_ids": ["T-BASE-1", "T-BASE-2"]
+      },
+      {
+        "id": "WP2",
+        "layer": 1,
+        "title": "投票创建与详情查询模块",
+        "summary": "生成 8 位分享短码、2~10 选项校验与详情查询接口（独立文件无冲突）",
+        "task_ids": ["T-POLL-1"]
+      },
+      {
+        "id": "WP3",
+        "layer": 1,
+        "title": "匿名投票与防刷幂等模块",
+        "summary": "实现截止时间校验、选项归属校验与 voter_token 唯一防重提交",
+        "task_ids": ["T-VOTE-1"]
+      },
+      {
+        "id": "WP4",
+        "layer": 1,
+        "title": "实时结果统计与前端页面模块",
+        "summary": "实现票数/百分比聚合接口与原生 HTML/JS 单页操作台",
+        "task_ids": ["T-RES-1"]
+      },
+      {
+        "id": "WP5",
+        "layer": 2,
+        "title": "端到端联调与冒烟测试验收",
+        "summary": "Worktree 合并后在集成分支执行创建->投票->防重->统计完整闭环回归",
+        "task_ids": ["T-E2E-1"]
+      }
+    ]
+  }
+}

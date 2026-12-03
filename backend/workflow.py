@@ -67,6 +67,14 @@ def resolve_template(ref: Any) -> dict[str, Any] | None:
 
 
 def live_llm_env_ready() -> bool:
+    provider = os.environ.get("LLM_PROVIDER", "").strip().lower()
+    if provider == "opencode":
+        from .app.planner.providers import resolve_opencode_bin
+
+        opencode_base = os.environ.get("OPENCODE_BASE_URL", "").strip()
+        return bool(opencode_base or resolve_opencode_bin())
+    if provider not in ("", "deepseek", "openai", "http"):
+        return False
     return all(bool(os.environ.get(k, "").strip()) for k in ("PM_BASE_URL", "PM_API_KEY", "PM_MODEL"))
 
 

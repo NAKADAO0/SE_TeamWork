@@ -81,6 +81,8 @@ class AIDecision(BaseModel):
 class Synthesis(BaseModel):
     summary: str = Field(min_length=1)
     spec: dict[str, Any]
+    requirement_keywords: list[str] = Field(default_factory=list, max_length=24)
+    product_keywords: list[str] = Field(default_factory=list, max_length=24)
     assumptions: list[str] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list, max_length=5)
     disagreements: list[str] = Field(default_factory=list)
@@ -114,13 +116,56 @@ class DesignChapter(BaseModel):
     paragraphs: list[str] = Field(min_length=1)
 
 
+class TermItem(BaseModel):
+    term: str = Field(min_length=1)
+    definition: str = Field(min_length=1)
+
+
+class DesignIntro(BaseModel):
+    purpose: str = Field(min_length=1)
+    terms: list[TermItem] = Field(default_factory=list)
+
+
+class ModuleOverview(BaseModel):
+    scope: str = Field(min_length=1)
+    dependencies: list[str] = Field(default_factory=list)
+
+
+class DataField(BaseModel):
+    name: str = Field(min_length=1)
+    type: str = Field(min_length=1)
+    required: bool = True
+    description: str = Field(min_length=1)
+
+
+class DataEntity(BaseModel):
+    name: str = Field(min_length=1)
+    description: str = ""
+    fields: list[DataField] = Field(min_length=1)
+
+
+class InterfaceDesign(BaseModel):
+    name: str = Field(min_length=1)
+    path: str = Field(min_length=1)
+    input_params: list[str] = Field(default_factory=list)
+    output_result: str = Field(min_length=1)
+    error_codes: list[str] = Field(default_factory=list)
+
+
+class ProcessFlow(BaseModel):
+    name: str = Field(min_length=1)
+    steps: list[str] = Field(min_length=1)
+    exception_branches: list[str] = Field(default_factory=list)
+
+
 class DetailedDesign(BaseModel):
+    title: str = Field(min_length=1)
     summary: str = Field(min_length=1)
-    modules: list[DesignChapter] = Field(min_length=1)
-    interfaces: list[DesignChapter] = Field(min_length=1)
-    data: list[DesignChapter] = Field(min_length=1)
-    flows: list[DesignChapter] = Field(min_length=1)
-    verification: list[DesignChapter] = Field(min_length=1)
+    introduction: DesignIntro
+    overview: ModuleOverview
+    entities: list[DataEntity] = Field(min_length=1)
+    interfaces: list[InterfaceDesign] = Field(min_length=1)
+    flows: list[ProcessFlow] = Field(min_length=1)
 
 
 OUTPUTS = {"detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}

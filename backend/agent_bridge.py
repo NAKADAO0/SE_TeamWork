@@ -1,15 +1,14 @@
-"""Run confirmed Lab2 plans on the local Lab1 discussion engine."""
+"""Run confirmed plans directly on the built-in SE Studio execution engine."""
 from contextlib import closing
 import json
-import os
 import re
 from typing import Literal
-from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from urllib.parse import urlencode
 
 from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
+
+from .studio.executor import STUDIO_EXECUTOR
 
 
 class StartRun(BaseModel):
@@ -28,31 +27,8 @@ class ExecutionDecision(BaseModel):
     reason: str = Field(min_length=1, max_length=3000)
 
 
-class NoRedirect(HTTPRedirectHandler):
-    def redirect_request(self, *_args, **_kwargs):
-        return None
-
-
 def lab1_request(path, payload=None):
-    port = os.getenv("LAB1_PORT", "8051")
-    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
-        raise HTTPException(503, "Lab1 协作服务端口配置无效")
-    request = Request(f"http://127.0.0.1:{port}{path}",
-                      data=None if payload is None else json.dumps(payload).encode(),
-                      headers={"Content-Type": "application/json"})
-    try:
-        with build_opener(ProxyHandler({}), NoRedirect()).open(request, timeout=5) as response:
-            return json.load(response)
-    except HTTPError as exc:
-        if exc.code in {404, 409, 422}:
-            try:
-                detail = json.load(exc).get("detail")
-            except (ValueError, AttributeError):
-                detail = None
-            raise HTTPException(exc.code, detail if isinstance(detail, str) else "Lab1 无法执行此操作") from exc
-        raise HTTPException(502, "Lab1 协作服务返回异常") from exc
-    except (URLError, TimeoutError, ValueError) as exc:
-        raise HTTPException(503, "无法连接 Lab1 协作服务，请确认 Lab1 已启动") from exc
+    return STUDIO_EXECUTOR.dispatch(path, payload)
 
 
 def agent_router(store):

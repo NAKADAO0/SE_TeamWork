@@ -16,12 +16,12 @@ function artifactEvidence(value) {
 
 export function mountAgentExecution(root, onChange) {
   root.innerHTML = `
-    <p data-agent-scope>Lab1 按此修订的批次及依赖派发 Agent，生成待复核草稿。</p>
+    <p data-agent-scope>SE Studio 按此修订的批次及依赖派发 Agent，生成待复核草稿。</p>
     <p data-agent-state class="orch-run-status" role="status"></p>
     <p data-agent-error class="ws-message error" role="alert"></p>
     <div data-agent-start class="ws-actions">
       <button type="button" data-run="demo">启动规则演示</button>
-      <button type="button" data-run="live">启动 DeepSeek 执行</button>
+      <button type="button" data-run="live">启动实时模型执行</button>
     </div>
     <form class="orch-gate" data-agent-gate hidden>
       <h3>高风险批次审批</h3><p data-gate-tasks></p>
@@ -67,14 +67,14 @@ export function mountAgentExecution(root, onChange) {
     const total = run?.execution?.batches.length ?? 0;
     const batch = run?.execution?.batches[run.cursor] ?? [];
     const current = scope ? batch.filter((id) => scope.task_ids.includes(id)) : batch;
-    const mode = run?.mode === "live" ? "DeepSeek 实时" : "规则演示";
+    const mode = run?.mode === "live" ? "实时模型" : "规则演示";
     el("[data-agent-state]").textContent = run
       ? `${mode} · ${statusText[run.status] ?? run.status} · ${run.cursor} / ${total} 批已完成`
       : context ? "确认版已就绪，可以派发 Agent。" : "请先在「执行编排」确认当前计划。";
     el("[data-agent-error]").textContent = error || run?.error || "";
     el("[data-agent-scope]").textContent = scope
       ? "此处显示当前工作包的 Agent 产物和对话。从这里加入讨论会暂停项目当前批次，意见带工作包编号，恢复后交给 Agent。"
-      : "Lab1 按此修订的批次及依赖派发 Agent，生成待复核草稿。";
+      : "SE Studio 按此修订的批次及依赖派发 Agent，生成待复核草稿。";
     el("[data-agent-start]").hidden = Boolean(run && !terminal(run));
     for (const button of start) button.disabled = !context || loading;
     form.hidden = !run || terminal(run);

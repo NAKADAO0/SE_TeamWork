@@ -7,6 +7,10 @@
 import json
 import os
 import re
+import shutil
+import subprocess
+import tempfile
+import threading
 import urllib.error
 import urllib.request
 from typing import Protocol
@@ -90,7 +94,12 @@ class HttpProvider:
         self.max_tokens = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", 8192)
 
     @classmethod
-    def from_env(cls) -> "HttpProvider":
+    def from_env(cls) -> "Provider":
+        provider_name = os.environ.get("LLM_PROVIDER", "").strip().lower()
+        if provider_name == "opencode":
+            return OpenCodeProvider.from_env()
+        if provider_name not in ("", "deepseek", "openai", "http"):
+            raise ProviderError(f"不支持的 LLM_PROVIDER：{provider_name}（可选 deepseek 或 opencode）")
         base = os.environ.get("PM_BASE_URL", "")
         key = os.environ.get("PM_API_KEY", "")
         model = os.environ.get("PM_MODEL", "")
@@ -134,6 +143,220 @@ class HttpProvider:
         if not isinstance(content, str) or not content.strip():
             raise ProviderError("模型响应缺少 choices[0].message.content")
         return content
+
+
+def resolve_opencode_bin(bin_name: str | None = None) -> str | None:
+    """Resolve the local opencode executable path if installed."""
+    target = (bin_name or os.environ.get("OPENCODE_BIN", "") or "opencode").strip()
+    if not target:
+        return None
+    if os.path.isabs(target) and os.path.isfile(target):
+        return target
+    found = shutil.which(target)
+    if found:
+        return found
+    if os.name == "nt":
+        for suffix in (".cmd", ".exe"):
+            found = shutil.which(target + suffix)
+            if found:
+                return found
+        if target in ("opencode", "opencode.exe"):
+            local_app = os.environ.get("LOCALAPPDATA", "")
+            if local_app:
+                winget_link = os.path.join(local_app, "Microsoft", "WinGet", "Links", "opencode.exe")
+                if os.path.isfile(winget_link):
+                    return winget_link
+                packages_dir = os.path.join(local_app, "Microsoft", "WinGet", "Packages")
+                if os.path.isdir(packages_dir):
+                    for entry in os.listdir(packages_dir):
+                        if entry.startswith("Anomaly.OpenCode"):
+                            candidate = os.path.join(packages_dir, entry, "opencode.exe")
+                            if os.path.isfile(candidate):
+                                return candidate
+    return None
+
+
+def _format_messages_for_opencode(messages: list[dict]) -> str:
+    sections: list[str] = [
+        "[INSTRUCTION]\nAnswer directly based only on the messages below. Do not invoke any file, shell, or search tools."
+    ]
+    for msg in messages:
+        role = str(msg.get("role") or "user").strip().upper()
+        content = str(msg.get("content") or "").strip()
+        if content:
+            sections.append(f"[{role}]\n{content}")
+    return "\n\n".join(sections)
+
+
+def _extract_opencode_parts(parts: object) -> str:
+    if not isinstance(parts, list):
+        return ""
+    texts: list[str] = []
+    for part in parts:
+        if not isinstance(part, dict):
+            continue
+        if part.get("type") == "text" and isinstance(part.get("text"), str):
+            texts.append(part["text"])
+        elif isinstance(part.get("content"), str) and part.get("type") in (None, "text"):
+            texts.append(part["content"])
+    return "".join(texts).strip()
+
+
+def _extract_error_from_opencode_json(raw: str) -> str:
+    for line in reversed(raw.splitlines()):
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(event, dict) and event.get("type") == "error":
+            err = event.get("error")
+            if isinstance(err, dict) and isinstance(err.get("message"), str):
+                return err["message"]
+    return raw.strip()
+
+
+def _extract_text_from_opencode_json(raw: str) -> str:
+    """Extract assistant text from `opencode run --format json` NDJSON/JSON output."""
+    text = raw.strip()
+    if not text:
+        return ""
+    chunks: list[str] = []
+    parsed_any = False
+    for line in text.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        parsed_any = True
+        if not isinstance(event, dict):
+            continue
+        part = event.get("part")
+        if isinstance(part, dict) and part.get("type") == "text" and isinstance(part.get("text"), str):
+            chunks.append(part["text"])
+            continue
+        if event.get("type") == "text" and isinstance(event.get("text"), str):
+            chunks.append(event["text"])
+            continue
+        extracted = _extract_opencode_parts(event.get("parts"))
+        if extracted:
+            chunks.append(extracted)
+    if chunks:
+        return "".join(chunks).strip()
+    if parsed_any:
+        return ""
+    return text
+
+
+_OPENCODE_CLI_LOCK = threading.Lock()
+
+
+class OpenCodeProvider:
+    """本地 OpenCode 适配：支持 `opencode serve` HTTP 接口与 `opencode run` CLI。"""
+
+    name = "opencode"
+
+    def __init__(
+        self,
+        model: str = "",
+        base_url: str = "",
+        bin_path: str = "opencode",
+        timeout: int = 240,
+    ):
+        self.model = model.strip()
+        self.base_url = base_url.rstrip("/")
+        self.bin_path = bin_path.strip() or "opencode"
+        self.timeout = timeout
+
+    @classmethod
+    def from_env(cls) -> "OpenCodeProvider":
+        base_url = os.environ.get("OPENCODE_BASE_URL", "").strip()
+        model = (os.environ.get("OPENCODE_MODEL", "") or os.environ.get("PM_MODEL", "")).strip()
+        bin_path = os.environ.get("OPENCODE_BIN", "").strip() or "opencode"
+        timeout_raw = os.environ.get("OPENCODE_TIMEOUT", "").strip()
+        timeout = int(timeout_raw) if timeout_raw.isdigit() and int(timeout_raw) > 0 else 240
+        if not base_url and not resolve_opencode_bin(bin_path):
+            raise ProviderError("未找到本地 opencode 命令，请先安装 opencode 或设置 OPENCODE_BASE_URL / OPENCODE_BIN")
+        return cls(model=model, base_url=base_url, bin_path=bin_path, timeout=timeout)
+
+    def complete(self, messages: list[dict]) -> str:
+        prompt = _format_messages_for_opencode(messages)
+        if not prompt:
+            raise ProviderError("OpenCode 调用消息为空")
+        if self.base_url:
+            return self._complete_http(prompt)
+        return self._complete_cli(prompt)
+
+    def _request_json(self, path: str, payload: dict) -> dict:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        req = urllib.request.Request(
+            f"{self.base_url}{path}",
+            data=body,
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=self.timeout) as resp:
+                return json.loads(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as e:
+            raise ProviderError(f"OpenCode 服务返回 HTTP {e.code}") from e
+        except (urllib.error.URLError, TimeoutError, ValueError) as e:
+            raise ProviderError(f"OpenCode 服务调用失败：{e}") from e
+
+    def _complete_http(self, prompt: str) -> str:
+        session = self._request_json("/session", {})
+        session_id = session.get("id") if isinstance(session, dict) else None
+        if not session_id:
+            raise ProviderError("OpenCode 服务未返回有效的 session id")
+        payload: dict = {"parts": [{"type": "text", "text": prompt}]}
+        if self.model:
+            if "/" in self.model:
+                provider_id, model_id = self.model.split("/", 1)
+                payload["model"] = {"providerID": provider_id, "modelID": model_id}
+            else:
+                payload["model"] = self.model
+        response = self._request_json(f"/session/{session_id}/message", payload)
+        text = _extract_opencode_parts(response.get("parts") if isinstance(response, dict) else None)
+        if not text:
+            raise ProviderError("OpenCode 服务响应缺少文本内容")
+        return text
+
+    def _complete_cli(self, prompt: str) -> str:
+        executable = resolve_opencode_bin(self.bin_path)
+        if not executable:
+            raise ProviderError("未找到本地 opencode 命令，请先安装 opencode 或设置 OPENCODE_BIN")
+        cmd = [executable, "run", "--standalone", "--format", "json", "--archived"]
+        if self.model:
+            cmd.extend(["--model", self.model])
+        try:
+            with _OPENCODE_CLI_LOCK:
+                with tempfile.TemporaryDirectory(prefix="opencode-run-") as workdir:
+                    proc = subprocess.run(
+                        cmd,
+                        input=prompt,
+                        text=True,
+                        encoding="utf-8",
+                        capture_output=True,
+                        timeout=self.timeout,
+                        cwd=workdir,
+                        check=False,
+                    )
+        except subprocess.TimeoutExpired as e:
+            raise ProviderError(f"OpenCode CLI 调用超时（{self.timeout}s）") from e
+        except OSError as e:
+            raise ProviderError(f"OpenCode CLI 启动失败：{e}") from e
+        if proc.returncode != 0:
+            err = _extract_error_from_opencode_json(proc.stderr or proc.stdout or "")
+            raise ProviderError(f"OpenCode CLI 返回错误（exit {proc.returncode}）：{err[:240]}")
+        text = _extract_text_from_opencode_json(proc.stdout or "")
+        if not text:
+            raise ProviderError("OpenCode CLI 未返回文本内容")
+        return text
 
 
 def _slug(text: str) -> str:

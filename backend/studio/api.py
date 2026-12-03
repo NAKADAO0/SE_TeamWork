@@ -2,7 +2,7 @@
 import json
 from typing import Any, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
 from ..app.contracts.spec_intake import parse_spec_input
 from ..workflow import live_llm_env_ready, Config
@@ -11,6 +11,9 @@ from .adapter import PlanningAdapter
 from .prompts import STAGES, LABELS, ROLES
 from .roundtable import LAB1_TEAM, member
 from .stage_proposal import proposal_html, detailed_design_html
+from .documents import get_document, list_documents
+from .langgraph_engine import LANGGRAPH_ENGINE
+from .orchestration_dsl import build_orchestration_dsl
 from .runtime import work, reassess_stage
 from .requirements_handoff import answer_requests, artifacts as requirement_artifacts, populate_legacy
 from .convergence import budget, topic_key
@@ -54,6 +57,29 @@ class Command(BaseModel):
     config: Config | None = None
 
 
+class DslNodeUpdate(BaseModel):
+    node_id: str | None = Field(default=None, max_length=60)
+    config: dict[str, Any] | None = None
+    nodes: dict[str, dict[str, Any]] | None = None
+    positions: dict[str, dict[str, dict[str, float]]] | None = None
+    custom_nodes: list[dict[str, Any]] | None = None
+    custom_edges: list[dict[str, Any]] | None = None
+    collapsed_nodes: dict[str, bool] | None = None
+
+
+class OrchestrationHitlBody(BaseModel):
+    task_id: str = Field(min_length=1, max_length=80)
+    file_path: str = Field(default="", max_length=255)
+    line_number: int = Field(default=1, ge=1, le=50000)
+    comment: str = Field(default="", max_length=4000)
+    action: Literal["request_changes", "approve"] = "request_changes"
+    edited_code: str | None = Field(default=None, max_length=60000)
+
+
+class OrchestrationFanoutBody(BaseModel):
+    force: bool = False
+
+
 def definitions():
     stages = [("input", "用户输入"), ("requirements", LABELS["requirements"]), ("product", LABELS["product"]), ("detailed_design", "详细设计文档"), ("architecture", LABELS["architecture"]), ("planning", "任务规划"), ("confirmation", "计划确认"), ("execution", "编排执行"), ("delivery", "验证交付")]
     nodes = [dict(id="collaborate", label="独立提案与讨论", renderer="discussion"),
@@ -81,6 +107,10 @@ def studio_router(store, workflow, delivery):
     @router.post("/samples/wechat/load", status_code=201)
     def load_wechat_sample():
         return db.load_wechat_sample(store)
+
+    @router.post("/samples/xiaohongshu/load", status_code=201)
+    def load_xiaohongshu_sample():
+        return db.load_xiaohongshu_sample(store)
 
     @router.get("/definition")
     def definition():
@@ -145,6 +175,125 @@ def studio_router(store, workflow, delivery):
             raise HTTPException(404, "详细设计文档尚未生成")
         headers = {"Content-Disposition": f'attachment; filename="{rid}-detailed-design.html"'} if download else {}
         return HTMLResponse(detailed_design_html(state), headers=headers)
+
+    @router.get("/runs/{rid}/documents")
+    def read_documents(rid: str, sequence: int | None = Query(default=None, ge=1)):
+        state = db.read(store, rid, sequence)
+        return {"run_id": rid, "documents": list_documents(state, store)}
+
+    @router.get("/runs/{rid}/documents/{doc_id}", response_class=PlainTextResponse)
+    def read_document_markdown(
+        rid: str,
+        doc_id: str,
+        sequence: int | None = Query(default=None, ge=1),
+        download: bool = False,
+    ):
+        state = db.read(store, rid, sequence)
+        doc = get_document(state, doc_id, store)
+        headers = (
+            {"Content-Disposition": f'attachment; filename="{rid}-{doc["filename"]}"'}
+            if download
+            else {}
+        )
+        return PlainTextResponse(
+            doc["markdown"],
+            media_type="text/markdown; charset=utf-8",
+            headers=headers,
+        )
+
+    @router.get("/runs/{rid}/orchestration-dsl")
+    def read_orchestration_dsl(rid: str, sequence: int | None = Query(default=None, ge=1)):
+        state = db.read(store, rid, sequence)
+        return build_orchestration_dsl(state, store)
+
+    @router.put("/runs/{rid}/orchestration-dsl")
+    def update_orchestration_dsl(rid: str, body: DslNodeUpdate):
+        def mutate(state):
+            cfg = state.setdefault("orchestration_config", {})
+            if body.node_id and isinstance(body.config, dict):
+                cfg[body.node_id] = {**(cfg.get(body.node_id) or {}), **body.config}
+            if isinstance(body.nodes, dict):
+                for nid, ncfg in body.nodes.items():
+                    if isinstance(ncfg, dict):
+                        cfg[nid] = {**(cfg.get(nid) or {}), **ncfg}
+            if isinstance(body.positions, dict):
+                layout = state.setdefault("orchestration_layout", {})
+                for view_key, coords in body.positions.items():
+                    if isinstance(coords, dict):
+                        bucket = layout.setdefault(view_key, {})
+                        for nid, pos in coords.items():
+                            if isinstance(pos, dict) and "x" in pos and "y" in pos:
+                                bucket[nid] = {"x": float(pos["x"]), "y": float(pos["y"])}
+            if body.custom_nodes is not None:
+                state["orchestration_custom_nodes"] = body.custom_nodes
+            if body.custom_edges is not None:
+                state["orchestration_custom_edges"] = body.custom_edges
+            if isinstance(body.collapsed_nodes, dict):
+                collapsed = state.setdefault("orchestration_collapsed", {})
+                for nid, flag in body.collapsed_nodes.items():
+                    collapsed[nid] = bool(flag)
+
+        updated = db.change(
+            store,
+            rid,
+            "orchestration.dsl_updated",
+            {"node_id": body.node_id},
+            mutate,
+        )
+        return build_orchestration_dsl(updated, store)
+
+    @router.post("/runs/{rid}/orchestration-fanout")
+    def trigger_orchestration_fanout(rid: str, body: OrchestrationFanoutBody | None = None):
+        state = db.read(store, rid)
+        if not state.get("detailed_design") and not state.get("plan_ref"):
+            raise HTTPException(409, "请先完成详细设计文档或任务规划，再执行 L1 文档解析与动态扇出")
+        lg_result = LANGGRAPH_ENGINE.run_fanout(state, store)
+        updated = db.change(
+            store,
+            rid,
+            "orchestration.langgraph_fanout",
+            {
+                "engine": "langgraph",
+                "force": bool(body.force) if body else False,
+                "fanout_count": lg_result["fanout_count"],
+                "thread_id": lg_result["thread_id"],
+                "checkpoint_id": lg_result["checkpoint_id"],
+            },
+            lambda s: s.__setitem__("langgraph_fanout", lg_result),
+        )
+        return build_orchestration_dsl(updated, store)
+
+    @router.post("/runs/{rid}/orchestration-hitl")
+    def submit_orchestration_hitl(rid: str, body: OrchestrationHitlBody):
+        if body.action == "request_changes" and not body.comment.strip() and not (body.edited_code and body.edited_code.strip()):
+            raise HTTPException(422, "打回修改时请填写批注意见或在线编辑后的代码")
+
+        def mutate(state):
+            comments = state.setdefault("hitl_comments", [])
+            entry = {
+                "id": f"HITL-{len(comments) + 1:03d}",
+                "task_id": body.task_id,
+                "file_path": body.file_path,
+                "line_number": body.line_number,
+                "comment": body.comment.strip(),
+                "action": body.action,
+                "timestamp": db.now(),
+            }
+            comments.append(entry)
+            if body.edited_code is not None and body.edited_code.strip():
+                edits = state.setdefault("hitl_edits", {})
+                edits[body.task_id] = body.edited_code
+            lg_updated = LANGGRAPH_ENGINE.run_hitl_regenerate(state, store, entry, body.edited_code)
+            state["langgraph_fanout"] = lg_updated
+
+        updated = db.change(
+            store,
+            rid,
+            "orchestration.hitl_comment",
+            {"task_id": body.task_id, "action": body.action, "engine": "langgraph"},
+            mutate,
+        )
+        return build_orchestration_dsl(updated, store)
 
     @router.get("/runs/{rid}/proposals/{stage}", response_class=HTMLResponse)
     def read_proposal(rid: str, stage: Literal["requirements", "product"], version: int | None = Query(None, ge=1),
