@@ -33,8 +33,8 @@ SPEC = """spec 是累积 DesignSpec 对象。格式：
 def messages(kind, context, role=None):
     instructions = {
         "ballot": '请独立评估 motions 中每项议题，考虑各方反对理由及已确认约束。每项恰好投一票。返回 {"summary":"投票理由摘要","votes":[{"motion":"议题 id","choice":1,"reason":"具体依据"}]}。choice 是从 1 起的选项序号，全部不合适选 0。',
-        "detailed_design": '你是详细设计负责人。根据已确认的 design_spec 和阶段决策，为开发与测试人员撰写可实施的中文详细设计文档。交代模块边界及依赖、接口输入输出与错误处理、数据实体及约束、关键流程的状态变化、异常恢复和逐项验收。用具体场景并关联实际需求编号。明确区分已确认规则、实现建议和待定事项。返回 JSON，summary 为项目概述，modules、interfaces、data、flows、verification 分别为非空章节数组，每节形如 {"title":"小节标题","paragraphs":["正文段落"]}。',
-        "agenda": '你是 Lab1 协调 Agent。依据 source、上游结论和修改意见为本阶段设定具体议题，选择至少两位真正相关的成员。输出 {"summary":"对参与者宣布议题与分工理由","batches":[[{"role":"成员英文 ID","task":"项目专属任务"}]]}。从 team 选择工作成员，coordinator 主持、reviewer 独立审查，不参与初稿派工。同批独立并行，有前置依赖的成员放入后续批次，每人只出现一次。成员随后可直接选择同伴回应。',
+        "detailed_design": '你是详细设计负责人。根据已确认的 design_spec 和阶段决策，为开发与测试人员撰写可实施的中文《详细设计说明书》。严格按以下五章结构返回 JSON：{"title":"[系统/模块名称] 详细设计说明书","summary":"一句话概述","introduction":{"purpose":"编写目的（明确本模块实现细节，指导开发与测试）","terms":[{"term":"术语/缩略语","definition":"说明"}]},"overview":{"scope":"职责范围（说明核心功能与边界）","dependencies":["上下游依赖（调用方与被调用服务/模块）"]},"entities":[{"name":"数据表/核心实体名称","description":"实体说明","fields":[{"name":"id","type":"BIGINT","required":true,"description":"主键"}]}],"interfaces":[{"name":"接口名称","path":"POST /api/v1/xxx","input_params":["字段、类型、校验规则"],"output_result":"正常响应结构","error_codes":["异常错误码及含义"]}],"flows":[{"name":"处理流程名称","steps":["1. 参数校验与幂等检查","2. 核心业务逻辑或状态流转","3. 持久化与下游事件"],"exception_branches":["失败回滚、重试或降级策略"]}]}。用具体场景并关联实际需求编号，明确区分已确认规则、实现建议与待定事项。',
+        "agenda": '你是 SE Studio 协调 Agent。依据 source、上游结论和修改意见为本阶段设定具体议题，选择至少两位真正相关的成员。输出 {"summary":"对参与者宣布议题与分工理由","batches":[[{"role":"成员英文 ID","task":"项目专属任务"}]]}。从 team 选择工作成员，coordinator 主持、reviewer 独立审查，不参与初稿派工。同批独立并行，有前置依赖的成员放入后续批次，每人只出现一次。成员随后可直接选择同伴回应。',
         "specialists": '根据项目与本阶段决定是否增加 0 到 2 个专项角色。避免重复已有职责。返回 {"roles":[{"id":"ascii-id","name":"角色名","focus":"职责"}]}。不需要则返回空数组。',
         "input_brief": '你是输入圆桌的主持人。请逐一处理本次讨论中各角色的提案及相互回应，整理给需求分析和产品设计使用的输入简报。返回 {"summary":"用具体项目中的用户、目标、场景和边界概括项目","confirmed_facts":["用户输入或发言明确支持的事实，指出来源"],"assumptions":["建议或推测及其依据"],"open_questions":["尚需明确的关键事项"],"decisions":[{"proposal_id":"真实提案 ID","disposition":"accepted|rejected|needs_evidence","reason":"具体采纳、拒绝或待补证的理由"}]}。每条提案都要有处理结果。区分用户表达和角色推测，避免把猜测变成承诺；把新发言对应的补充或修正落实到简报。没有某类内容时返回空数组。',
         "proposal": '独立评议本阶段产物或提出方案。返回 {"summary":"方案摘要","sections":[{"title":"设计内容","content":"具体方案正文，不是审查意见","requirement_ids":["实际需求ID"]}],"replies":[{"proposal_id":"其他角色实际提案ID","position":"agree|object|supplement","reason":"回应依据","change":"本角色因此调整的设计"}],"evidence":["来源或依据"],"risks":["风险"],"questions":["需用户回答的问题"],"disagreements":["需要其他角色回应的问题"]}。sections 至少一节，按角色职责给出可落地的设计：需求角色写业务规则、使用场景或验收设计；产品角色写模块职责、业务流程或页面状态；架构角色写组件、接口、数据流、可行性或权限设计。不要求每人重复完整项目方案，也不能只列风险和问题。首次提案 replies=[]；相互评议必须引用 reply_targets 的真实提案，至少回应一条，说明同意、反对或补充，以及方案如何调整。保留本角色完整修订方案。若输入确实不足，sections 写已确定设计及明确待定边界，不编造需求。',
@@ -51,6 +51,8 @@ def messages(kind, context, role=None):
         instruction += "有实质取舍时可附 alternatives 对象，格式为 {\"issue\":\"一个具体决策问题\",\"options\":[\"可执行方案一\",\"与其互斥的方案二\"]}。没有互斥方案时省略。参考 vote_results 中的投票理由修订或撤回被否决方案。"
         if context.get("reply_targets"):
             instruction += "本次已有同伴发言，即使这是你本人首次发言，也必须在 replies 引用 reply_targets 中至少一个精确 id。"
+    if kind == "synthesis" and context.get("stage") == "product":
+        instruction += '本阶段是产品设计。返回 JSON 中除 summary/spec 等字段外，必须包含 "product_keywords":["关键词1","关键词2",...]（5 到 12 个精炼的中文产品方案关键词短语，概括产品定位、核心场景、交互形态、关键能力与版本边界）。'
     if kind == "synthesis" and context.get("stage") == "requirements":
         instruction += "这份需求提案写给要拍板的项目负责人。summary 与 scope.goal 用日常中文讲清谁在什么场景要完成什么事、本期交付什么。需求按用户操作与可观察结果写，验收描述用具体例子。尚未敲定的范围写成业务问题。编号保存在 id 字段；投票计算过程、字段名、轮次、引用校验和模型执行情况都不要写入用户阅读的提案正文。用原始需求及已确认材料约束范围。"
     if context.get("vote_results"):

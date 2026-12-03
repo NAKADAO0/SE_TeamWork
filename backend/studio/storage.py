@@ -57,6 +57,48 @@ def load_wechat_sample(store):
     return {"id": rid}
 
 
+def load_xiaohongshu_sample(store):
+    path = Path(__file__).resolve().parents[2] / "examples/xiaohongshu-mvp/workspace.json"
+    bundle = json.loads(path.read_text(encoding="utf-8"))
+    rid = "RUN-" + uuid4().hex[:12]
+    pid = "PLAN-" + uuid4().hex[:10].upper()
+    ts = now()
+
+    state = copy.deepcopy(bundle["state"])
+    plan_bundle = copy.deepcopy(bundle["plan"])
+    rev = int(plan_bundle.get("revision", 1))
+    state.update(id=rid, created_at=ts, updated_at=ts, plan_ref={"plan_id": pid, "revision": rev})
+    if isinstance(state.get("execution"), dict) and "plan_id" in state["execution"]:
+        state["execution"]["plan_id"] = pid
+    for item in state.get("executions") or []:
+        if item.get("node_id") == "plan" and isinstance(item.get("output"), dict):
+            item["output"]["plan_id"] = pid
+
+    plan_doc = plan_bundle["document"]
+    plan_doc["plan_id"] = pid
+    artifact_rows = []
+    for kind, art_body in (plan_bundle.get("artifacts") or {}).items():
+        if isinstance(art_body, dict) and "plan_id" in art_body:
+            art_body["plan_id"] = pid
+        artifact_rows.append((pid, rev, kind, json.dumps(art_body, ensure_ascii=False)))
+
+    state_json = json.dumps(state, ensure_ascii=False)
+    history = []
+    for event in copy.deepcopy(bundle["events"]):
+        event["run_id"] = rid
+        if isinstance(event.get("plan_ref"), dict):
+            event["plan_ref"] = {"plan_id": pid, "revision": rev}
+        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), state_json))
+
+    with transaction(store) as db:
+        db.execute("INSERT INTO plans VALUES (?,?)", (pid, rev))
+        db.execute("INSERT INTO revisions VALUES (?,?,?)", (pid, rev, json.dumps(plan_doc, ensure_ascii=False)))
+        db.executemany("INSERT INTO artifacts VALUES (?,?,?,?)", artifact_rows)
+        db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (rid, ts, state_json))
+        db.executemany("INSERT INTO studio_events VALUES (?,?,?,?)", history)
+    return {"id": rid}
+
+
 def read(store, rid, sequence=None):
     with closing(store.connect()) as db:
         if sequence is not None:

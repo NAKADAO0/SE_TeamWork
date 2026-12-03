@@ -166,7 +166,7 @@ function showIntakeProposal({ selectSpec = false } = {}) {
   const markup = proposalMarkup(packet);
   const preview = $("lab1-proposal");
   preview.hidden = !markup;
-  preview.innerHTML = markup ? `<summary>查看 Lab1 交接 Proposal</summary>${markup}` : "";
+  preview.innerHTML = markup ? `<summary>查看交接 Proposal</summary>${markup}` : "";
   if (packet && selectSpec) $("input-mode").value = "spec";
 }
 const stageLabel = (id) =>
@@ -403,17 +403,94 @@ function renderDetail() {
   if (selectedStage === "detailed_design") {
     const doc = viewed.detailed_design;
     const url = "/studio/runs/" + encodeURIComponent(viewed.id) + "/detailed-design";
-    $("detail-title").textContent = "详细设计文档";
-    $("details").innerHTML = doc ? `<p>${h(doc.summary)}</p>${!replaying ? `<a href="${url}" target="_blank" rel="noopener">打开全文</a> · <a href="${url}?download=true" download>下载 HTML</a>` : ""}
+    $("detail-title").textContent = doc?.title || "详细设计说明书";
+    if (!doc) {
+      $("details").innerHTML = "<p>产品设计确认后生成详细设计文档，供系统架构阶段使用。</p>";
+      return;
+    }
+    const actionLinks = !replaying ? `<p class="design-doc-links"><a href="${url}" target="_blank" rel="noopener">打开全文</a> · <a href="${url}?download=true" download>下载 HTML</a></p>` : "";
+    if (doc.introduction) {
+      const intro = doc.introduction;
+      const overview = doc.overview || {};
+      const termsHtml = (intro.terms || []).length
+        ? `<li><strong>术语定义</strong>：<ul>${intro.terms.map(t => `<li><code>${h(t.term)}</code>：${h(t.definition)}</li>`).join("")}</ul></li>`
+        : "";
+      const depsHtml = (overview.dependencies || []).length
+        ? `<li><strong>上下游依赖</strong>：<ul>${overview.dependencies.map(d => `<li>${h(d)}</li>`).join("")}</ul></li>`
+        : "";
+      const entitiesHtml = (doc.entities || []).map((entity, idx) => `
+        <div class="design-doc-block">
+          <h4>3.${idx + 1} ${h(entity.name)}</h4>
+          ${entity.description ? `<p>${h(entity.description)}</p>` : ""}
+          <table class="design-doc-table">
+            <thead><tr><th>字段名</th><th>类型</th><th>必填</th><th>说明</th></tr></thead>
+            <tbody>
+              ${(entity.fields || []).map(f => `
+                <tr>
+                  <td><code>${h(f.name)}</code></td>
+                  <td><code>${h(f.type)}</code></td>
+                  <td>${f.required !== false ? "是" : "否"}</td>
+                  <td>${h(f.description)}</td>
+                </tr>`).join("")}
+            </tbody>
+          </table>
+        </div>`).join("");
+      const interfacesHtml = (doc.interfaces || []).map(iface => `
+        <div class="design-doc-block">
+          <h4>${h(iface.name)}</h4>
+          <ul>
+            <li><strong>接口名称 / 路径</strong>：<code>${h(iface.path)}</code></li>
+            ${(iface.input_params || []).length ? `<li><strong>输入参数</strong>：<ul>${iface.input_params.map(p => `<li>${h(p)}</li>`).join("")}</ul></li>` : ""}
+            <li><strong>输出结果</strong>：${h(iface.output_result)}</li>
+            ${(iface.error_codes || []).length ? `<li><strong>异常错误码</strong>：<ul>${iface.error_codes.map(e => `<li>${h(e)}</li>`).join("")}</ul></li>` : ""}
+          </ul>
+        </div>`).join("");
+      const flowsHtml = (doc.flows || []).map(flow => `
+        <div class="design-doc-block">
+          <h4>${h(flow.name)}</h4>
+          <ol>${(flow.steps || []).map(s => `<li>${h(s)}</li>`).join("")}</ol>
+          ${(flow.exception_branches || []).length ? `<p><strong>异常分支</strong>：</p><ul>${flow.exception_branches.map(b => `<li>${h(b)}</li>`).join("")}</ul>` : ""}
+        </div>`).join("");
+      $("details").innerHTML = `
+        <p>${h(doc.summary)}</p>
+        ${actionLinks}
+        <section class="design-doc-block">
+          <h3>1. 引言</h3>
+          <ul>
+            <li><strong>编写目的</strong>：${h(intro.purpose)}</li>
+            ${termsHtml}
+          </ul>
+        </section>
+        <section class="design-doc-block">
+          <h3>2. 模块概述</h3>
+          <ul>
+            <li><strong>职责范围</strong>：${h(overview.scope || "")}</li>
+            ${depsHtml}
+          </ul>
+        </section>
+        <section class="design-doc-block">
+          <h3>3. 数据结构设计</h3>
+          ${entitiesHtml}
+        </section>
+        <section class="design-doc-block">
+          <h3>4. 接口设计</h3>
+          ${interfacesHtml}
+        </section>
+        <section class="design-doc-block">
+          <h3>5. 处理流程与核心逻辑</h3>
+          ${flowsHtml}
+        </section>`;
+      return;
+    }
+    $("details").innerHTML = `<p>${h(doc.summary)}</p>${actionLinks}
       ${[["modules","模块职责"],["interfaces","接口设计"],["data","数据设计"],["flows","关键流程与异常处理"],["verification","验收与验证"]].map(([key,label]) =>
-        `<h3>${label}</h3>${doc[key].map(ch => `<h4>${h(ch.title)}</h4>${ch.paragraphs.map(p => `<p>${h(p)}</p>`).join("")}`).join("")}`).join("")}` :
-      "<p>产品设计确认后生成详细设计文档，供系统架构阶段使用。</p>";
+        `<h3>${label}</h3>${doc[key].map(ch => `<h4>${h(ch.title)}</h4>${ch.paragraphs.map(p => `<p>${h(p)}</p>`).join("")}`).join("")}`).join("")}`;
     return;
   }
   if (selectedStage === "input") {
     const proposal = proposalMarkup(readLab1Packet(viewed.source));
     $("details").innerHTML = proposal
-      ? `${proposal}<details><summary>原始 Lab1 交接包</summary>${code(viewed.source)}</details>`
+      ? `${proposal}<details><summary>原始交接包</summary>${code(viewed.source)}</details>`
       : `<h3>原始输入</h3>${code(viewed.source)}`;
     return;
   }
@@ -828,19 +905,23 @@ $("source").addEventListener("input", () => showIntakeProposal());
 $("runs").onchange = () => {
   if ($("runs").value) openRun($("runs").value).catch((e) => notice(e.message));
 };
-$("load-wechat").onclick = async (event) => {
-  const button = event.currentTarget;
-  button.disabled = true;
-  try {
-    const sample = await api("/studio/samples/wechat/load", {});
-    await openRun(sample.id);
-    await refreshRuns();
-  } catch (error) {
-    notice(error.message);
-  } finally {
-    button.disabled = false;
-  }
-};
+function bindSampleLoader(buttonId, endpoint) {
+  $(buttonId).onclick = async (event) => {
+    const button = event.currentTarget;
+    button.disabled = true;
+    try {
+      const sample = await api(endpoint, {});
+      await openRun(sample.id);
+      await refreshRuns();
+    } catch (error) {
+      notice(error.message);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+bindSampleLoader("load-wechat", "/studio/samples/wechat/load");
+bindSampleLoader("load-xiaohongshu", "/studio/samples/xiaohongshu/load");
 $("new-run").onclick = () => {
   roundtable.update(null);
   executionWorkspace.update(null);
@@ -1154,6 +1235,26 @@ function renderIdleStages() {
     .join("");
   $("global-feedback").hidden = true;
 }
+const SIDEBAR_STORAGE_KEY = "se-studio-sidebar-collapsed";
+function setSidebarCollapsed(collapsed) {
+  document.body.classList.toggle("sidebar-collapsed", collapsed);
+  $("collapse-sidebar")?.setAttribute("aria-expanded", String(!collapsed));
+  $("expand-sidebar")?.setAttribute("aria-expanded", String(!collapsed));
+  try {
+    localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? "1" : "0");
+  } catch {
+    // Ignore storage failures in restricted browsing contexts.
+  }
+}
+try {
+  if (localStorage.getItem(SIDEBAR_STORAGE_KEY) === "1") {
+    setSidebarCollapsed(true);
+  }
+} catch {
+  // Ignore storage failures in restricted browsing contexts.
+}
+$("collapse-sidebar").onclick = () => setSidebarCollapsed(true);
+$("expand-sidebar").onclick = () => setSidebarCollapsed(false);
 $("toggle-stages").onclick = () => {
   const open = document.querySelector(".sidebar").classList.toggle("open");
   $("toggle-stages").setAttribute("aria-expanded", String(open));
@@ -1206,9 +1307,9 @@ if (!rid && handoffSource) {
   if (handoffSource.length <= $("source").maxLength && readLab1Packet(handoffSource)) {
     $("source").value = handoffSource;
     showIntakeProposal({ selectSpec: true });
-    notice("已载入 Lab1 交接包。核对 Proposal 和既有规格后，点击「创建运行」。");
+    notice("已载入交接包。核对 Proposal 和既有规格后，点击「创建运行」。");
   } else {
-    notice("无法载入 Lab1 交接包，请核对格式后通过「导入文件」重试。");
+    notice("无法载入交接包，请核对格式后通过「导入文件」重试。");
   }
 }
 

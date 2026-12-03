@@ -124,6 +124,13 @@ function resultMarkup(run, stage, info, artifact) {
       ${acceptance ? `<details><summary>逐项查看功能与验收条件</summary><ul>${acceptance}</ul></details>` : ""}
       ${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开完整提案 v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}</article>`;
   }
+  if (stage === "product") {
+    const keywords = proposal.product_keywords ?? artifact?.product_keywords ?? proposal.spec?.product_keywords ?? [];
+    const keywordsHtml = keywords.length
+      ? `<section class="rt-keywords"><h4>产品方案关键词</h4><div class="rt-keyword-list">${keywords.map(k => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></section>`
+      : "";
+    return `<p>${h(proposal.summary)}</p>${keywordsHtml}${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}`;
+  }
   return `<p>${h(proposal.summary)}</p>${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}`;
 }
 

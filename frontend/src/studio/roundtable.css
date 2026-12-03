@@ -23,3 +23,8 @@
 .rt-project-proposal li{margin:.4em 0}
 .rt-project-proposal details,.rt-project-proposal .rt-links{margin-block:1em}
 .rt-verdict{padding-block:8px}
+
+.rt-keywords{margin:10px 0 12px}
+.rt-keywords h4{margin:0 0 8px;font-size:.9rem;color:#204f40}
+.rt-keyword-list{display:flex;flex-wrap:wrap;gap:6px}
+.rt-keyword-chip{display:inline-flex;align-items:center;padding:3px 10px;border-radius:999px;background:#edf6f0;border:1px solid #c3ddd0;color:#184f43;font-size:12px;font-weight:500;line-height:1.45}

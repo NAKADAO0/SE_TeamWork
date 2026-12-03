@@ -158,8 +158,8 @@ def save_artifact(store, rid, synthesis, round_no):
                                       json.dumps(synthesis["spec"], ensure_ascii=False, indent=2).splitlines(),
                                       fromfile=f"v{version-1}", tofile=f"v{version}", lineterm=""))
         s["artifacts"].append(dict(id="ART-"+uuid4().hex[:10], stage_id=s["stage"], version=version, round=round_no,
-                                   spec=synthesis["spec"], summary=synthesis["summary"], assumptions=synthesis["assumptions"],
-                                   decisions=synthesis["decisions"], vote_results=synthesis.get("vote_results", []), diff=diff, created_at=db.now(), superseded=False))
+                                   spec=synthesis["spec"], summary=synthesis["summary"], product_keywords=synthesis.get("product_keywords", []),
+                                   assumptions=synthesis["assumptions"], decisions=synthesis["decisions"], vote_results=synthesis.get("vote_results", []), diff=diff, created_at=db.now(), superseded=False))
     db.change(store, rid, "artifact.created", {"round": round_no}, mutate)
 
 

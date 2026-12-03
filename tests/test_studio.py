@@ -629,4 +629,83 @@ class StudioTests(unittest.TestCase):
             provider.return_value.complete.return_value='{"passed":"yes"}'
             with self.assertRaisesRegex(Exception,'返回格式无效'):call_model('review',{})
 
+    def test_detailed_design_template_schema_and_html(self):
+        from backend.studio.models import DetailedDesign
+        from backend.studio.stage_proposal import detailed_design_html
+        sample = DetailedDesign.model_validate({
+            "title": "订单模块 详细设计说明书",
+            "summary": "明确订单创建与支付回调细节。",
+            "introduction": {
+                "purpose": "明确本模块的实现细节，指导开发与测试。",
+                "terms": [{"term": "MVP", "definition": "最小可行产品"}],
+            },
+            "overview": {
+                "scope": "负责订单生命周期管理。",
+                "dependencies": ["调用方：前端网关", "下游：支付服务"],
+            },
+            "entities": [{
+                "name": "3.1 核心实体 orders",
+                "description": "订单主表",
+                "fields": [
+                    {"name": "id", "type": "BIGINT", "required": True, "description": "主键"},
+                    {"name": "status", "type": "VARCHAR(32)", "required": True, "description": "状态枚举（INIT/SUCCESS/FAIL）"},
+                ],
+            }],
+            "interfaces": [{
+                "name": "创建订单",
+                "path": "POST /api/v1/orders",
+                "input_params": ["user_id BIGINT 必填"],
+                "output_result": "200 OK 返回 order_id",
+                "error_codes": ["409 DUPLICATE_ORDER 幂等冲突"],
+            }],
+            "flows": [{
+                "name": "下单处理流程",
+                "steps": ["参数校验与幂等检查", "持久化数据并触发下游事件"],
+                "exception_branches": ["超时触发补偿重试"],
+            }],
+        }).model_dump()
+        html = detailed_design_html({"spec": {"product": "订单系统"}, "detailed_design": sample})
+        for expected in ("1. 引言", "2. 模块概述", "3. 数据结构设计", "4. 接口设计", "5. 处理流程与核心逻辑", "<th>字段名</th>", "<code>BIGINT</code>", "POST /api/v1/orders"):
+            self.assertIn(expected, html)
+
+    def test_product_stage_outputs_keywords_and_renders_html(self):
+        from backend.studio.models import Synthesis
+        from backend.studio.stage_proposal import proposal_html
+        parsed = Synthesis.model_validate({
+            "summary": "产品方案摘要",
+            "spec": {"product": "小红书 MVP", "scope": {"goal": "种草社区"}},
+            "product_keywords": ["图文种草社区 MVP", "双列瀑布流发现页", "发布审核状态机"],
+        })
+        self.assertEqual(len(parsed.product_keywords), 3)
+        html = proposal_html(
+            {"id": "RUN-test", "executions": [], "review_history": []},
+            {
+                "stage_id": "product",
+                "version": 1,
+                "summary": parsed.summary,
+                "spec": parsed.spec,
+                "product_keywords": parsed.product_keywords,
+            },
+        )
+        self.assertIn("产品方案关键词", html)
+        self.assertIn("双列瀑布流发现页", html)
+
+    def test_load_xiaohongshu_sample_restores_all_stages(self):
+        loaded = self.client.post('/studio/samples/xiaohongshu/load')
+        self.assertEqual(loaded.status_code, 201)
+        rid = loaded.json()['id']
+        run = self.client.get(f'/studio/runs/{rid}')
+        self.assertEqual(run.status_code, 200)
+        body = run.json()
+        self.assertEqual(body['status'], 'complete')
+        self.assertTrue(body['detailed_design']['introduction'])
+        prod_art = next(a for a in body['artifacts'] if a['stage_id'] == 'product')
+        self.assertTrue(prod_art.get('product_keywords'))
+        pid = body['plan_ref']['plan_id']
+        rev = body['plan_ref']['revision']
+        self.assertEqual(self.client.get(f'/plans/{pid}?revision={rev}').status_code, 200)
+        review = self.client.get(f'/plans/{pid}/review?revision={rev}')
+        self.assertEqual(review.status_code, 200)
+        self.assertTrue(review.json()['downstream_ready'])
+
 if __name__=='__main__':unittest.main()

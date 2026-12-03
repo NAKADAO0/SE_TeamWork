@@ -74,6 +74,10 @@ def studio_router(store, workflow, delivery):
     def load_wechat_sample():
         return db.load_wechat_sample(store)
 
+    @router.post("/samples/xiaohongshu/load", status_code=201)
+    def load_xiaohongshu_sample():
+        return db.load_xiaohongshu_sample(store)
+
     @router.get("/definition")
     def definition():
         return definitions()
