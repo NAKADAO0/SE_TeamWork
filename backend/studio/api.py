@@ -12,13 +12,20 @@ from .prompts import STAGES, LABELS, ROLES
 from .roundtable import LAB1_TEAM, member
 from .stage_proposal import proposal_html, detailed_design_html
 from .runtime import work, reassess_stage
+from .requirements_handoff import answer_requests, artifacts as requirement_artifacts, populate_legacy
 from .convergence import budget, topic_key
+
+class InputAttachment(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    text: str = Field(min_length=1, max_length=60000)
+
 
 class NewRun(BaseModel):
     source: str = Field(min_length=1, max_length=60000)
     input_mode: Literal["requirements", "spec"] = "requirements"
     roundtable: bool = False
     coordinated: bool = True
+    attachments: list[InputAttachment] = Field(default_factory=list, max_length=5)
 
 
 class RoundtableMessage(BaseModel):
@@ -41,6 +48,7 @@ class Command(BaseModel):
     note: str = Field(default="", max_length=12000)
     target_stage: Literal["requirements", "product", "architecture"] | None = None
     spec: dict[str, Any] | None = None
+    delegate_input: bool = False
     acknowledge_provisional: bool = False
     answers: list[dict[str, str]] = Field(default_factory=list, max_length=5)
     config: Config | None = None
@@ -100,7 +108,8 @@ def studio_router(store, workflow, delivery):
         start_meeting = body.roundtable and body.coordinated
         if start_meeting and not live_llm_env_ready():
             raise HTTPException(503, "模型尚未配置，无法召开圆桌")
-        state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting)
+        state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting,
+                          input_attachments=[item.model_dump() for item in body.attachments])
         if start_meeting:
             background.add_task(work, store, state["id"], adapter)
         return state
@@ -226,6 +235,10 @@ def studio_router(store, workflow, delivery):
                     record_review(s, stage, "confirmed", body.note)
                     current["confirmed_with_open_issues"] = bool(human_decision)
                     current["confirmed"] = True
+                    if stage == "requirements":
+                        artifact = next((a for a in reversed(requirement_artifacts(s)) if not a.get("superseded")), None)
+                        if artifact:
+                            current["confirmed_version"] = artifact["version"]
                     current["confirmed_at"] = db.now()
                     current["confirmation_note"] = body.note
                     current["provisional_accepted"] = bool(current.get("provisional"))
@@ -254,6 +267,17 @@ def studio_router(store, workflow, delivery):
                 current["risk_accepted"] = dict(note=body.note, timestamp=db.now(), issues=current["review"]["issues"])
                 s["answers"].append(dict(stage_id=stage, text="用户明确接受风险："+body.note, timestamp=db.now()))
                 s.update(status="awaiting_confirmation")
+            elif action == "answer" and stage == "input":
+                info = s["stages"].get("input", {})
+                question = info.get("draft", {}).get("clarification")
+                if status != "needs_input" or not question:
+                    raise HTTPException(409, "当前没有等待回答的输入问题")
+                if body.delegate_input == bool(body.note.strip()):
+                    raise HTTPException(422, "请填写回答或选择让团队先提方案")
+                info.setdefault("resolutions", []).append(dict(
+                    question=question, text=body.note, delegated=body.delegate_input, timestamp=db.now()))
+                s.update(status="running", pause_requested=False, error=None, step_remaining=None)
+                launch = True
             elif action in ("answer", "replan", "extend_clarification"):
                 if status in ("running", "pausing", "confirming"):
                     raise HTTPException(409, "请先暂停，再修改运行")
@@ -277,10 +301,14 @@ def studio_router(store, workflow, delivery):
                     stage_budget["limit"]+=1
                 s.setdefault("stage_budgets",{})[target]=stage_budget
                 requests = previous.get("draft", {}).get("decision_requests") or [dict(id="Q"+str(index+1), question=question) for index,question in enumerate(previous.get("questions", []))]
+                if target == "requirements":
+                    requests = answer_requests(populate_legacy(s)) or requests
                 by_id = {request["id"]: request for request in requests}
                 if any(answer.get("question_id") not in by_id for answer in body.answers):
                     raise HTTPException(422, "回答引用了当前阶段不存在的问题，请刷新后重试")
                 question_context = [by_id[answer["question_id"]] for answer in body.answers]
+                if action == "answer" and not body.answers and len(requests) == 1:
+                    question_context = requests
                 s["answers"].append(dict(stage_id=target, text=body.note, choices=body.answers, questions=question_context, action=action, timestamp=db.now()))
                 if action=="answer":
                     chosen={answer["question_id"] for answer in body.answers}

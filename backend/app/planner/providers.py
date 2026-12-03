@@ -25,6 +25,17 @@ class Provider(Protocol):
     def complete(self, messages: list[dict]) -> str: ...
 
 
+def _env_int(name: str, default: int) -> int:
+    """读取正整数环境变量；缺省或非法时回退默认值。"""
+    raw = os.environ.get(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return default
+
+
 def _extract_payload(messages: list[dict]) -> dict:
     for m in messages:
         if m.get("role") == "user":
@@ -73,11 +84,14 @@ class HttpProvider:
 
     name = "live_llm"
 
-    def __init__(self, base_url: str, api_key: str, model: str, timeout: int = 120):
+    def __init__(self, base_url: str, api_key: str, model: str, timeout: int = 120,
+                 max_tokens: int | None = None):
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        # 显式声明输出上限：不传时由服务端默认值决定，长 JSON 容易被静默截断。
+        self.max_tokens = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", 8192)
 
     @classmethod
     def from_env(cls) -> "Provider":
@@ -92,13 +106,13 @@ class HttpProvider:
         missing = [n for n, v in (("PM_BASE_URL", base), ("PM_API_KEY", key), ("PM_MODEL", model)) if not v]
         if missing:
             raise ProviderError("缺少环境变量：" + "、".join(missing))
-        return cls(base, key, model)
+        return cls(base, key, model, timeout=_env_int("PM_TIMEOUT", 180))
 
     def complete(self, messages: list[dict]) -> str:
-        body = json.dumps(
-            {"model": self.model, "messages": messages, "temperature": 0.2},
-            ensure_ascii=False,
-        ).encode("utf-8")
+        payload = {"model": self.model, "messages": messages, "temperature": 0.2}
+        if self.max_tokens:
+            payload["max_tokens"] = self.max_tokens
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions",
             data=body,
@@ -117,9 +131,18 @@ class HttpProvider:
             raise ProviderError(f"模型调用失败：{e}") from e
 
         try:
-            return data["choices"][0]["message"]["content"]
+            choice = data["choices"][0]
         except (KeyError, IndexError, TypeError) as e:
-            raise ProviderError("模型响应缺少 choices[0].message.content") from e
+            raise ProviderError("模型响应缺少 choices[0]") from e
+        if choice.get("finish_reason") == "length":
+            # 被截断的 JSON 无法解析；必须报“截断”，不能含糊成“格式无效”。
+            raise ProviderError(
+                "模型输出被截断（finish_reason=length）：请提高 PM_MAX_TOKENS 或缩短单次产出"
+            )
+        content = (choice.get("message") or {}).get("content")
+        if not isinstance(content, str) or not content.strip():
+            raise ProviderError("模型响应缺少 choices[0].message.content")
+        return content
 
 
 def resolve_opencode_bin(bin_name: str | None = None) -> str | None:

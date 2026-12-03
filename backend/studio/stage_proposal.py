@@ -30,8 +30,29 @@ def proposal_html(state, artifact):
         section("阶段结论", [artifact["summary"], scope.get("goal")])
     section("纳入范围", scope.get("included", []))
     section("排除范围", scope.get("excluded", []))
+    handoff = artifact.get("requirements_handoff")
+    requirements = handoff["requirements"] if handoff else spec.get("requirements", [])
     section("需求与验收", [f"{r.get('id', '')} · {r.get('goal', '')}。验收：{r.get('acceptance', '')}"
-                       for r in spec.get("requirements", [])])
+                       for r in requirements])
+    if handoff:
+        groups = {heading: [] for heading in ("需要负责人决定", "团队可补写", "待复查", "已落实")}
+        for issue in handoff["open_issues"]:
+            heading = {"decision": "需要负责人决定", "team": "团队可补写", "review": "待复查"}[issue["owner"]]
+            refs = "、".join(issue["requirement_ids"]) or ("项目级" if issue["project_level"] else "待关联")
+            details = [issue["impact"],
+                       *(f"{o['label']} · {o['description']}" for o in issue["options"]),
+                       *(f"v{e['version']} {e['id']} · {e['text']}" for e in issue["evidence"])]
+            groups[heading].append((f"{refs} · {issue['question']}", details))
+        for item in handoff["implemented"]:
+            details = [item["review"], *(f"{c['requirement_id']} · {c['before']} → {c['after']}" for c in item["changes"])]
+            groups["已落实"].append((item["issue"]["question"], details))
+        for heading, questions in groups.items():
+            if questions:
+                items = []
+                for question, details in questions:
+                    body = "".join(f"<p>{escape(detail)}</p>" for detail in details if detail)
+                    items.append(f"<li><strong>{escape(question)}</strong>{body}</li>")
+                sections.append(f"<section><h2>{heading}</h2><ul>{''.join(items)}</ul></section>")
     if stage == "product":
         keywords = artifact.get("product_keywords") or spec.get("product_keywords") or []
         section("产品方案关键词", keywords)
