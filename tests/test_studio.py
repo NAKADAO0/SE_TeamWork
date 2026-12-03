@@ -63,6 +63,96 @@ class StudioTests(unittest.TestCase):
         response=self.client.post('/studio/runs/'+rid+'/commands',json={"action":action,"expected_sequence":self.read(rid)["sequence"],**extra})
         response.raise_for_status();return self.read(rid)
 
+    def test_saved_sample_handoff_reaches_product_request(self):
+        result = self.client.post("/studio/samples/wechat/load")
+        result.raise_for_status()
+        rid = result.json()["id"]
+        first, latest = self.read(rid)["artifacts"]
+        self.assertEqual((first["version"], latest["version"]), (1, 2))
+        snapshot = first["requirements_handoff"]
+        gap = next(issue for issue in snapshot["open_issues"] if "REQ-SCOPE-001" in issue["requirement_ids"])
+        rule = next(req for req in snapshot["requirements"] if req["id"] == "REQ-SCOPE-001")
+        document = self.client.get(f"/studio/runs/{rid}/proposals/requirements?version=1&download=true")
+        self.assertIn(rule["acceptance"], document.text)
+        self.assertIn(gap["question"], document.text)
+        decisions = [issue for issue in snapshot["open_issues"] if issue["owner"] == "decision"]
+        self.assertGreater(len(decisions), 1)
+        heading = "<h2>需要负责人决定</h2>"
+        self.assertEqual(document.text.count(heading), 1)
+        group = document.text.split(heading, 1)[1].split("</section>", 1)[0]
+        self.assertEqual(group.count("<li>"), len(decisions))
+
+        received = []
+        original = call_model
+        def capture(kind, context, role=None):
+            if kind == "proposal" and context["stage"] == "product":
+                output = model(kind, context, role)
+                with patch("backend.studio.runtime.HttpProvider.from_env") as provider:
+                    provider.return_value.complete.return_value = json.dumps(output)
+                    result = original(kind, context, role)
+                    request = provider.return_value.complete.call_args.args[0]
+                    received.append(json.loads(request[-1]["content"])["requirements_handoff"])
+                    return result
+            if kind == "agenda":
+                return dict(summary="设计议程", batches=[[dict(role="product", task="设计功能"),
+                                                             dict(role="tester", task="设计验证")]])
+            return model(kind, context, role)
+        self.mock.side_effect = capture
+        self.command(rid, "confirm")
+        self.assertTrue(received)
+        self.assertTrue(all(packet == latest["requirements_handoff"] for packet in received))
+
+    def test_non_chat_answer_requires_new_spec_and_independent_review(self):
+        spec = dict(product="实验室储物柜", requirements=[
+            dict(id="LOCKER-7", goal="归还钥匙后处理柜位", acceptance="归还后更新记录"),
+            dict(id="LOCKER-9", goal="查询空柜", acceptance="显示当前空柜数量"),
+        ])
+        revision = dict(id="LOCKER-7", goal="归还钥匙后立即释放柜位", acceptance="归还后空柜数量加一")
+        def locker_model(kind, context, role=None):
+            result = model(kind, context, role)
+            if kind == "input_brief":
+                return dict(summary="储物柜", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            if kind == "synthesis" and context["stage"] == "requirements":
+                result["spec"] = copy.deepcopy(spec)
+                if context["answers"]:
+                    result["spec"]["requirements"][0] = revision
+            if kind == "review" and context["stage"] == "requirements":
+                if context["answers"]:
+                    self.assertEqual(context["draft"]["spec"]["requirements"][0], revision)
+                    result["verified_answers"] = [dict(issue_id="review:RETURN", evidence="归还立即释放，空柜数加一")]
+                else:
+                    result.update(passed=False, issues=[dict(id="RETURN", severity="blocking", requires_user=True,
+                        message="归还流程缺少释放时点", question="归还钥匙时立即释放还是检查后释放？",
+                        requirement_ids=["LOCKER-7", "LOCKER-9"], impact="影响空柜数量的更新时间")])
+            return result
+
+        self.mock.side_effect = locker_model
+        rid = self.client.post("/studio/runs", json=dict(source="做一个实验室储物柜系统",
+                               roundtable=True, coordinated=False)).json()["id"]
+        self.command(rid, "start")
+        original = self.command(rid, "start")["artifacts"][-1]["requirements_handoff"]
+        self.assertEqual(original["open_issues"][0]["requirement_ids"], ["LOCKER-7", "LOCKER-9"])
+        url = f"/studio/runs/{rid}/proposals/requirements?version="
+        self.client.post(f"/studio/runs/{rid}/messages", json=dict(id="opinion", stage="requirements",
+                         text="我倾向立即释放")).raise_for_status()
+        self.assertEqual(self.read(rid)["artifacts"][-1]["requirements_handoff"], original)
+        state = self.command(rid, "answer", note="决定立即释放",
+                             answers=[dict(question_id="review:RETURN", free_text="立即释放")])
+        updated = state["artifacts"][-1]["requirements_handoff"]
+        self.assertEqual(updated["open_issues"], [])
+        self.assertEqual(updated["requirements"][0], revision)
+        self.assertEqual(len(updated["implemented"][0]["changes"]), 2)
+        self.assertIn("归还后空柜数量加一", self.client.get(url+"2").text)
+        old_document = self.client.get(url+"1").text
+        self.assertIn("归还钥匙时立即释放还是检查后释放？", old_document)
+        self.assertNotIn("已落实", old_document)
+        self.command(rid, "confirm")
+        self.command(rid, "start")
+        packets = [call.args[1]["requirements_handoff"] for call in self.mock.call_args_list
+                   if call.args[0] == "proposal" and call.args[1]["stage"] == "product"]
+        self.assertTrue(packets)
+        self.assertTrue(all(packet == updated for packet in packets))
+
     def test_three_human_gates_then_existing_planner_compile_confirm_export(self):
         rid=self.create()
         for stage,next_stage in [('requirements','product'),('product','architecture'),('architecture','planning')]:
@@ -97,9 +187,8 @@ class StudioTests(unittest.TestCase):
                     id="human-live", stage="requirements", text="讨论中补充：关注取消后的占用状态"
                 )).raise_for_status()
             if kind == "input_brief":
-                return dict(summary="确定会议室预约输入", confirmed_facts=["仅本校学生"], assumptions=[],
-                            open_questions=[], decisions=[dict(proposal_id=p["id"], disposition="accepted",
-                            reason="明确输入范围") for p in context["proposals"]])
+                return dict(summary="确定会议室预约输入", confirmed_facts=[dict(material_id="message:human-1", quote="本校学生")],
+                            assumptions=[], open_questions=[], clarification=None)
             return model(kind, context, role)
 
         self.mock.side_effect = roundtable_model
@@ -159,9 +248,6 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(stored["plan"]["proposal_handoff"], packet)
 
     def test_coordinator_opens_meeting_batches_replies_and_stops_at_proposal(self):
-        from threading import Barrier
-        together = Barrier(2)
-        peers = Barrier(3)
         def meeting(kind, context, role=None):
             if kind == "agenda":
                 return dict(summary="排查并发预约冲突", batches=[
@@ -171,13 +257,8 @@ class StudioTests(unittest.TestCase):
                 return dict(summary="比较备选", votes=[dict(motion=m["id"],choice=0 if not context.get("vote_results") else 2,
                             reason="检查并发预约与占用时刻") for m in context["motions"]])
             if kind == "input_brief":
-                return dict(summary="预约冲突规则", confirmed_facts=[], assumptions=[], open_questions=[],
-                            decisions=[dict(proposal_id=p["id"], disposition="accepted", reason="纳入")
-                                       for p in context["proposals"]])
-            if kind == "proposal" and context["stage"] == "input" and not context["discussion_round"]:
-                together.wait(timeout=5)
-            if kind == "proposal" and context["stage"] == "input" and len(context["previous_discussion"]) == 3:
-                peers.wait(timeout=5)
+                return dict(summary="预约冲突规则", confirmed_facts=[], assumptions=[],
+                            open_questions=[], clarification=None)
             value = model(kind, context, role)
             if kind == "proposal" and role["id"] == "product" and not context["discussion_round"]:
                 value["alternatives"] = dict(issue="占用时机", options=["审批后占用","提交即占用"])
@@ -191,19 +272,116 @@ class StudioTests(unittest.TestCase):
         state = self.read(rid)
         self.assertEqual((state["stage"], state["status"]), ("requirements", "awaiting_confirmation"), state.get("error"))
         self.assertEqual(state["executions"][0]["role"]["id"], "coordinator")
-        self.assertEqual(len(state["stages"]["input"]["roles"]), 3)
-        turns = [c.args[1] for c in self.mock.call_args_list if c.args[0]=="proposal" and c.args[1]["stage"]=="input"]
-        self.assertEqual([len(c["reply_targets"]) for c in turns[:3]], [0, 0, 2])
-        published = [e["role"]["id"] for e in state["executions"] if e["key"].startswith("input:1:v0:d1:") and "sections" in e["output"] and e["key"].count(":")==4]
-        self.assertEqual(published, ["product","requirements","tester"])
-        self.assertEqual(state["input_brief"]["vote_results"][0]["winner"],2)
-        self.assertEqual(state["input_brief"]["vote_results"][0]["counts"],[0,0,3])
-        self.assertTrue(any(e["output"].get("results", [{}])[0].get("outcome") == "全部否决" for e in state["executions"]))
-        self.assertTrue(any(":d2:" in p["id"] for p in turns[-1]["reply_targets"]))
-        self.assertTrue(turns[-1]["direct_question"])
+        intake_calls = [c.args[0] for c in self.mock.call_args_list if c.args[1]["stage"] == "input"]
+        self.assertEqual(intake_calls, ["input_brief"])
+        self.assertTrue(any(e["stage_id"] == "requirements" and ":d1:" in e["key"] for e in state["executions"]))
         state = self.command(rid, "confirm")
         self.assertEqual((state["stage"],state["status"]), ("product","awaiting_confirmation"),state.get("error"))
         self.assertEqual(self.client.get("/studio/runs/"+rid+"/proposals/product").status_code,200)
+
+    def test_intake_normal_entry_and_requirements_handoff(self):
+        group = "给班级做一个 Android 群聊应用，首版只支持文字消息。"
+        private = "做一个 Android 熟人私聊应用。"
+        clear_projects = (group, private, "为实验室记录设备校准日期，到期前提醒负责人。",
+                          "制作命令行工具，将目录中的观测数据转换成 CSV。")
+        wechat = "我要做微信。"
+        conflict = "首版必须支持班级群聊"
+        attachment = "首版只做一对一聊天"
+        received = []
+        fail_next = False
+        pause_run = None
+
+        def complete(conversation):
+            nonlocal fail_next, pause_run
+            context = json.loads(conversation[1]["content"])
+            self.assertNotIn("微信", conversation[0]["content"])
+            self.assertNotIn("Android", conversation[0]["content"])
+            materials = context["materials"]
+            source = materials[0]["text"]
+            resolutions = context["resolutions"]
+            if fail_next and resolutions:
+                fail_next = False
+                raise RuntimeError("模拟模型调用中断")
+            if pause_run:
+                self.command(pause_run, "pause")
+                pause_run = None
+            evidence = [dict(material_id="source", quote=source)]
+            brief = dict(summary=source, confirmed_facts=evidence, assumptions=[],
+                         open_questions=["梳理业务流程和验收条件"], clarification=None)
+            if source == wechat:
+                brief.update(confirmed_facts=[], summary="希望做微信类应用，首版方向待形成")
+                if resolutions:
+                    brief["assumptions"] = ["目标用户、平台和首版范围由团队提出候选"]
+                else:
+                    brief["clarification"] = dict(topic_key="first-use", question="第一版最希望谁用它完成哪件事？",
+                                                  impact="影响首版目标用户和核心场景", evidence=evidence)
+            if source == conflict:
+                if resolutions:
+                    brief.update(summary="首版以班级群聊为准",
+                                 confirmed_facts=[dict(material_id="answer:1", quote=resolutions[0]["text"])])
+                else:
+                    brief.update(summary="两份材料对首版聊天形态有冲突", confirmed_facts=[],
+                                 clarification=dict(topic_key="chat-scope", question="首版以哪条为准？",
+                                                    impact="决定首版采用群聊还是一对一聊天",
+                                                    evidence=evidence + [dict(material_id="attachment:1", quote=attachment)]))
+            return json.dumps(brief, ensure_ascii=False)
+
+        def meeting(kind, context, role=None):
+            if kind == "input_brief":
+                return call_model(kind, context, role)
+            self.assertEqual(context["stage"], "requirements")
+            received.append(context["input_brief"])
+            if kind == "agenda":
+                return dict(summary="讨论首版要求", batches=[
+                    [dict(role="product", task="梳理场景"), dict(role="requirements", task="梳理验收")]])
+            return model(kind, context, role)
+
+        self.mock.side_effect = meeting
+        with patch("backend.studio.runtime.HttpProvider.from_env") as provider:
+            provider.return_value.complete.side_effect = complete
+            for source in (*clear_projects, wechat, conflict):
+                with self.subTest(source=source):
+                    received.clear()
+                    options = dict(attachments=[dict(name="补充规格.md", text=attachment)]) if source == conflict else {}
+                    response = self.client.post("/studio/runs", json=dict(source=source, roundtable=True, **options))
+                    response.raise_for_status()
+                    rid = response.json()["id"]
+                    state = self.read(rid)
+                    if source in (wechat, conflict):
+                        self.assertEqual((state["stage"], state["status"]), ("input", "needs_input"), state.get("error"))
+                        self.assertEqual(received, [])
+                        waiting_sequence = state["sequence"]
+                        question = state["stages"]["input"]["draft"]["clarification"]
+                        if source == conflict:
+                            self.assertEqual([e["quote"] for e in question["evidence"]], [conflict, attachment])
+                            fail_next = True
+                            state = self.command(rid, "answer", note="以正文为准，首版必须支持班级群聊")
+                            self.assertEqual(state["status"], "failed")
+                            saved = self.read(rid)["stages"]["input"]["resolutions"]
+                            self.assertEqual(saved[0]["text"], "以正文为准，首版必须支持班级群聊")
+                            pause_run = rid
+                            self.assertEqual(self.command(rid, "resume")["status"], "paused")
+                            self.assertFalse(received)
+                            state = self.command(rid, "resume")
+                            self.assertEqual(state["input_brief"]["resolutions"], saved)
+                            self.assertEqual(state["input_brief"]["confirmed_facts"][0]["quote"], saved[0]["text"])
+                        else:
+                            state = self.command(rid, "answer", delegate_input=True)
+                            self.assertTrue(state["input_brief"]["resolutions"][0]["delegated"])
+                            self.assertEqual(state["input_brief"]["confirmed_facts"], [])
+                        route = "/studio/runs/" + rid
+                        replay = self.client.get(route, params=dict(sequence=waiting_sequence)).json()
+                        self.assertEqual(replay["stages"]["input"]["draft"]["clarification"], question)
+                        self.assertEqual(self.client.post(route + "/commands", json=dict(
+                            action="answer", expected_sequence=waiting_sequence, delegate_input=True)).status_code, 409)
+                    self.assertEqual((state["stage"], state["status"]), ("requirements", "awaiting_confirmation"), state.get("error"))
+                    self.assertTrue(received)
+                    self.assertTrue(all(packet == state["input_brief"] for packet in received))
+                    self.assertIsNone(state["input_brief"]["clarification"])
+                    if source in clear_projects:
+                        self.assertEqual(state["input_brief"]["confirmed_facts"], [dict(material_id="source", quote=source)])
+                    self.assertEqual(sum(e["stage_id"] == "requirements" and e["key"].endswith(":agenda")
+                                         for e in state["executions"]), 1)
 
     def test_resource_recompile_snapshot_lock_and_manual_execution_boundary(self):
         rid = self.create()
@@ -596,6 +774,28 @@ class StudioTests(unittest.TestCase):
             provider.return_value.complete.side_effect=['{}',json.dumps(valid)]
             self.assertEqual(call_model('review',{}),valid)
             self.assertEqual(provider.return_value.complete.call_count,2)
+
+    def test_requirements_route_team_details_without_hiding_real_constraints(self):
+        from backend.studio.runtime import route_requirement_details
+        source = "验收规范要求使用指定编号"
+        context = dict(source=source)
+        for kind, field in (("synthesis", "decision_requests"), ("review", "issues")):
+            entries = [
+                dict(question="交付哪个功能？", category="scope"),
+                dict(question="准备几条测试数据？", category="acceptance", team_detail="test_setup"),
+                dict(question="沿用草稿编号？", category="constraint", team_detail="document_maintenance",
+                     constraint_quote="草稿要求编号"),
+                dict(question="两项外部编号要求冲突，哪项优先？", category="constraint",
+                     team_detail="document_maintenance", constraint_quote=source),
+                dict(question="内部如何组织缓存？", category="constraint", team_detail="implementation_detail"),
+            ]
+            result = {field: entries, "questions": [entry["question"] for entry in entries]}
+            route_requirement_details(result, kind, context)
+            self.assertEqual([e["category"] for e in entries], ["scope", "ordinary", "ordinary", "constraint", "ordinary"])
+            if kind == "synthesis":
+                self.assertEqual(result["questions"], [entries[0]["question"], entries[3]["question"]])
+            else:
+                self.assertTrue(all(e["team_can_complete"] and not e["requires_user"] for e in entries[1:3]))
 
     def test_ordinary_details_do_not_open_human_answer_round(self):
         def ordinary(kind,context,role=None):

@@ -23,3 +23,21 @@
 .rt-project-proposal li{margin:.4em 0}
 .rt-project-proposal details,.rt-project-proposal .rt-links{margin-block:1em}
 .rt-verdict{padding-block:8px}
+
+.rt-material{white-space:pre-wrap;overflow-wrap:anywhere}
+.rt-intake-answer{margin-top:16px}
+.rt-intake-answer textarea{display:block;width:100%;margin:6px 0 10px}
+.rt-preview p{white-space:pre-wrap}
+
+.rt-project-proposal .rt-issue-group{margin-block:16px;overflow-wrap:anywhere}
+.rt-issue-group h4 span{font-size:.85em;font-weight:500;margin-inline-start:4px}
+.rt-issue-group[data-owner="decision"]{padding:12px;border:1px solid #e3c78e;border-radius:8px;background:#fffbf2;color:#573a17}
+.rt-project-proposal .rt-issue-group h4{margin:0 0 8px}
+.rt-project-proposal .rt-issue-group>ul{list-style:none;padding:0;margin:0}
+.rt-project-proposal .rt-issue-group>ul>li{margin:0;padding-block:8px}
+.rt-issue-group>ul>li+li{border-top:1px solid #d9e4dc}
+.rt-project-proposal .rt-issue-group details{margin:6px 0 0}
+.rt-issue-group summary{cursor:pointer;width:fit-content}
+.rt-project-proposal .rt-issue-options{margin-block:6px}
+.rt-issue-options li{list-style:disc}
+.rt-review .rt-decision-link{margin-block:8px}

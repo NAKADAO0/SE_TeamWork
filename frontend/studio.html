@@ -90,7 +90,7 @@
             <div>
               <h2>描述你要构建的项目</h2>
               <p>
-                提交项目后，协调 Agent 会按议题邀请成员。你可以加入讨论，并审核需求和产品设计提案。
+                协调 Agent 会整理你提交的材料。项目方向清楚后，会自动进入需求分析。
               </p>
             </div>
             <label
@@ -100,7 +100,7 @@
               </select></label
             >
           </div>
-          <section class="rt-intake-room" aria-label="输入圆桌席位" hidden></section>
+          <section class="rt-intake-room" aria-label="输入简报参与者" hidden></section>
           <div class="intake-editor">
             <label for="source">项目需求或设计说明书</label
             ><textarea
@@ -108,21 +108,26 @@
               rows="10"
               maxlength="60000"
               required
-              placeholder="例如：为学校设计一个场地预约系统。学生可以查看空闲时段、提交预约并取消预约，管理员负责管理场地。&#10;&#10;也可以写下目标用户、验收条件，以及明确不做的内容。"
+              placeholder="描述你想解决的问题或希望得到的结果。已有的目标、约束或设计规格也可以直接粘贴在这里。"
             ></textarea>
           </div>
           <details id="lab1-proposal" class="intake-editor" hidden></details>
           <div class="intake-footer">
             <label class="file-label"
-              >导入文件<input
+              >导入正文<input
                 id="file"
                 type="file"
                 accept=".txt,.md,.json" /></label
-            ><span class="file-hint">TXT、Markdown、JSON</span>
+            >
+            <label class="file-label">
+              添加补充材料
+              <input id="attachments" type="file" multiple accept=".txt,.md,.json" />
+            </label>
+            <span class="file-hint">TXT、Markdown、JSON</span>
             <div class="actions">
               <span id="connection">正在检查模型配置…</span
               ><button class="primary" type="submit">
-                提交项目并开会 <span aria-hidden="true">→</span>
+                提交项目 <span aria-hidden="true">→</span>
               </button>
             </div>
           </div>

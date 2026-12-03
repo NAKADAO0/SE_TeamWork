@@ -56,7 +56,13 @@ class DecisionOption(BaseModel):
     label: str = Field(min_length=1, max_length=200)
     description: str = Field(default="", max_length=1000)
 
-class DecisionRequest(BaseModel):
+class RequirementReference(BaseModel):
+    team_detail: Literal["test_setup", "document_maintenance", "implementation_detail"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    constraint_quote: str = Field(default="", exclude_if=lambda v: not v)
+    requirement_ids: list[str] = Field(default_factory=list)
+    project_level: bool = False
+
+class DecisionRequest(RequirementReference):
     id: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]{0,39}$")
     question: str = Field(min_length=1, max_length=2000)
     topic_key: str = Field(default="", max_length=120)
@@ -82,14 +88,23 @@ class Synthesis(BaseModel):
     decisions: list[Decision] = Field(default_factory=list)
     ai_decisions: list[AIDecision] = Field(default_factory=list, max_length=30)
 
-class Issue(BaseModel):
+class Issue(RequirementReference):
+    question: str = ""
+    impact: str = ""
+    options: list[DecisionOption] = Field(default_factory=list)
+    team_can_complete: bool = False
     category: Literal["ordinary", "scope", "acceptance", "constraint", "technical"] = "technical"
     id: str
     severity: Literal["blocking", "warning"]
     message: str
     requires_user: bool = False
 
+class VerifiedAnswer(BaseModel):
+    issue_id: str
+    evidence: str = Field(min_length=1)
+
 class Review(BaseModel):
+    verified_answers: list[VerifiedAnswer] | None = Field(default=None, exclude_if=lambda value: value is None)
     summary: str
     passed: bool
     issues: list[Issue] = Field(default_factory=list)
