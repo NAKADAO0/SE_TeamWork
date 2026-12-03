@@ -338,9 +338,142 @@ def smart_decompose(spec: dict[str, Any], template: dict[str, Any] | None = None
 
     return {
         "tasks": tasks,
+        "workstreams": _build_workstreams(tasks, spec),
         "assumptions": assumptions,
         "clarifications": [],
     }
+
+
+def _trim_text(text: str, limit: int, fallback: str) -> str:
+    cleaned = re.sub(r"\s+", " ", str(text or "")).strip() or fallback
+    if len(cleaned) <= limit:
+        return cleaned
+    return cleaned[: limit - 1].rstrip() + "…"
+
+
+def _build_workstreams(tasks: list[dict[str, Any]], spec: dict[str, Any]) -> list[dict[str, Any]]:
+    """按架构契约、核心业务能力与验证联调将小任务细粒度归组为 1–8 个工作包。"""
+    if not tasks:
+        return []
+    raw_product = spec.get("product")
+    product = raw_product.get("name", "") if isinstance(raw_product, dict) else str(raw_product or "项目")
+    if len(tasks) < 4:
+        return [{
+            "id": "WP1",
+            "title": _trim_text(f"{product} 开发与验证", 60, "核心开发工作包"),
+            "summary": "包含全部已拆解的开发与验证子任务。",
+            "task_ids": [t["id"] for t in tasks],
+        }]
+
+    req_by_id = {
+        str(r.get("id")): r
+        for r in (F.pick(spec, F.SPEC, "requirements") or [])
+        if isinstance(r, dict) and r.get("id")
+    }
+    mod_by_id = {
+        str(m.get("id")): m
+        for m in (F.pick(spec, F.SPEC, "modules") or [])
+        if isinstance(m, dict) and m.get("id")
+    }
+
+    support_tasks: list[dict[str, Any]] = []
+    verify_tasks: list[dict[str, Any]] = []
+    integrate_tasks: list[dict[str, Any]] = []
+    impl_tasks: list[dict[str, Any]] = []
+
+    for task in tasks:
+        kind = str(task.get("kind") or "")
+        stage = str(task.get("stage") or "")
+        if kind == "support" or stage == "design":
+            support_tasks.append(task)
+        elif kind == "integration" or stage == "integrate":
+            integrate_tasks.append(task)
+        elif kind == "verification" or stage == "verify":
+            verify_tasks.append(task)
+        else:
+            impl_tasks.append(task)
+
+    buckets: list[dict[str, Any]] = []
+    if support_tasks:
+        buckets.append({
+            "title": "接口契约与数据基座",
+            "summary": "统一接口字段、错误码顺序与数据实体一致性规范，为下游模块提供前置契约。",
+            "task_ids": [t["id"] for t in support_tasks],
+        })
+
+    # 将实现任务按需求能力拆分，超出配额时再按模块或均匀归并
+    impl_groups: dict[str, list[dict[str, Any]]] = {}
+    for task in impl_tasks:
+        rids = [str(r) for r in (task.get("requirement_ids") or []) if r]
+        mids = [str(m) for m in (task.get("module_ids") or []) if m]
+        key = rids[0] if rids else (mids[0] if mids else "CORE")
+        impl_groups.setdefault(key, []).append(task)
+
+    has_tail_group = bool(verify_tasks or integrate_tasks)
+    separate_integrate = len(integrate_tasks) >= 2 and bool(verify_tasks)
+    tail_slots = (2 if separate_integrate else 1) if has_tail_group else 0
+    max_impl_slots = max(1, 8 - len(buckets) - tail_slots)
+
+    grouped_entries: list[tuple[str, list[dict[str, Any]]]] = list(impl_groups.items())
+    if len(grouped_entries) > max_impl_slots:
+        by_module: dict[str, list[dict[str, Any]]] = {}
+        for _, grp_tasks in grouped_entries:
+            mids = [str(m) for m in (grp_tasks[0].get("module_ids") or []) if m]
+            mkey = mids[0] if mids else "GENERAL"
+            by_module.setdefault(mkey, []).extend(grp_tasks)
+        grouped_entries = list(by_module.items())
+
+    while len(grouped_entries) > max_impl_slots and len(grouped_entries) >= 2:
+        k1, t1 = grouped_entries.pop(-2)
+        k2, t2 = grouped_entries.pop(-1)
+        grouped_entries.append((f"{k1}+{k2}", t1 + t2))
+
+    for key, grp_tasks in grouped_entries:
+        req = req_by_id.get(key)
+        mod = mod_by_id.get(key)
+        if req:
+            title = _short_goal(str(req.get("goal") or key), 22)
+            summary = f"围绕 {key} 实现前后端接口、交互页面与核心业务规则（共 {len(grp_tasks)} 项）。"
+        elif mod:
+            title = _short_goal(str(mod.get("name") or mod.get("responsibility") or key), 22)
+            summary = _trim_text(mod.get("responsibility") or f"完成 {key} 模块实现任务。", 150, "完成模块实现。")
+        else:
+            title = _short_goal(str(grp_tasks[0].get("title") or "核心功能实现"), 22)
+            summary = f"协同完成 {len(grp_tasks)} 项核心业务能力实现任务。"
+        buckets.append({
+            "title": _trim_text(title, 60, "核心功能实现"),
+            "summary": _trim_text(summary, 160, "完成核心功能实现。"),
+            "task_ids": [t["id"] for t in grp_tasks],
+        })
+
+    if separate_integrate:
+        buckets.append({
+            "title": "核心功能测试验证",
+            "summary": f"针对各业务模块开展接口、状态机与异常分支验证（共 {len(verify_tasks)} 项）。",
+            "task_ids": [t["id"] for t in verify_tasks],
+        })
+        buckets.append({
+            "title": "端到端联调与整体验收",
+            "summary": "串联跨模块主干流程并汇总整体验收证据。",
+            "task_ids": [t["id"] for t in integrate_tasks],
+        })
+    elif verify_tasks or integrate_tasks:
+        tail = verify_tasks + integrate_tasks
+        buckets.append({
+            "title": "测试验证与端到端联调",
+            "summary": f"完成模块级功能验证与跨模块端到端整体验收（共 {len(tail)} 项）。",
+            "task_ids": [t["id"] for t in tail],
+        })
+
+    return [
+        {
+            "id": f"WP{idx}",
+            "title": _trim_text(item["title"], 60, f"工作包 {idx}"),
+            "summary": _trim_text(item["summary"], 160, "完成对应开发交付任务。"),
+            "task_ids": item["task_ids"],
+        }
+        for idx, item in enumerate(buckets, 1)
+    ]
 
 
 class StructuredRuleProvider:
@@ -417,6 +550,8 @@ def plan_with_provider(
         raise ProviderError("；".join(i.message for i in result.issues) or "模型调用失败")
 
     if mode == "offline_rule":
+        from .workstreams import validate_workstreams
+
         raw_plan = smart_decompose(spec, template)
         plan_body = envelope(
             raw_plan,
@@ -426,6 +561,8 @@ def plan_with_provider(
             "offline_rule",
             "rule",
         )
+        if raw_plan.get("workstreams"):
+            plan_body["workstreams"] = validate_workstreams(raw_plan["workstreams"], plan_body["tasks"])
         return {
             "status": "succeeded",
             "plan": plan_body,

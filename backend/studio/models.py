@@ -81,6 +81,7 @@ class AIDecision(BaseModel):
 class Synthesis(BaseModel):
     summary: str = Field(min_length=1)
     spec: dict[str, Any]
+    requirement_keywords: list[str] = Field(default_factory=list, max_length=24)
     product_keywords: list[str] = Field(default_factory=list, max_length=24)
     assumptions: list[str] = Field(default_factory=list)
     questions: list[str] = Field(default_factory=list, max_length=5)

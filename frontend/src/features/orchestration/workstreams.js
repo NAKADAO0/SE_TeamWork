@@ -21,6 +21,7 @@ export function makeWorkstreams(plan) {
   if (!groups) {
     const spec = plan?.normalized_spec ?? plan?.spec;
     const modules = new Map((Array.isArray(spec?.modules) ? spec.modules : []).map((module) => [module.id, module]));
+    const reqs = new Map((Array.isArray(spec?.requirements) ? spec.requirements : []).map((req) => [req.id, req]));
     const buckets = new Map();
     for (const task of tasks) {
       const module = (task.module_ids ?? []).map((id) => modules.get(id)).find(Boolean);
@@ -30,11 +31,28 @@ export function makeWorkstreams(plan) {
         const heading = module?.name || module?.responsibility?.split(/[：:；。]/)[0]?.slice(0, 22);
         const legacy = stageNames[phase] ?? ({ verification:"测试与验证", implementation:"功能实现", integration:"联调与验收" })[phase];
         const role = ({ backend:"服务与接口", frontend:"界面与交互", qa:"测试与验证" })[task.role];
-        buckets.set(key, { title: heading || legacy || role || "开发任务", summary: module?.responsibility ?? "", tasks:[] });
+        buckets.set(key, { key, heading, title: heading || legacy || role || "开发任务", summary: module?.responsibility ?? "", tasks:[] });
       }
       buckets.get(key).tasks.push(task);
     }
-    groups = [...buckets.values()].map((group, index) => ({ ...group, id:`H${index+1}`, task_ids:group.tasks.map((task)=>task.id) }));
+    const rawGroups = [];
+    for (const bucket of buckets.values()) {
+      const canSplitByReq = !bucket.heading && bucket.tasks.length > 4 && rawGroups.length < 7;
+      const reqIds = canSplitByReq ? [...new Set(bucket.tasks.map((t) => t.requirement_ids?.[0]).filter(Boolean))] : [];
+      if (canSplitByReq && reqIds.length > 1 && rawGroups.length + reqIds.length <= 8) {
+        for (const reqId of reqIds) {
+          const req = reqs.get(reqId);
+          const subTasks = bucket.tasks.filter((t) => (t.requirement_ids?.[0] || "") === reqId);
+          const title = req?.goal?.split(/[，,。；;\n]/)[0]?.slice(0, 22) || reqId;
+          rawGroups.push({ title, summary: req?.goal ?? "", tasks: subTasks });
+        }
+        const leftovers = bucket.tasks.filter((t) => !t.requirement_ids?.[0]);
+        if (leftovers.length) rawGroups.push({ title: bucket.title, summary: bucket.summary, tasks: leftovers });
+      } else {
+        rawGroups.push({ title: bucket.title, summary: bucket.summary, tasks: bucket.tasks });
+      }
+    }
+    groups = rawGroups.map((group, index) => ({ ...group, id:`H${index+1}`, task_ids:group.tasks.map((task)=>task.id) }));
   }
   const owner = new Map(groups.flatMap((group) => group.tasks.map((task) => [task.id, group.id])));
   const links = new Map();

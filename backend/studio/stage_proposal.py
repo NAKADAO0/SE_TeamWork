@@ -26,6 +26,8 @@ def proposal_html(state, artifact):
     scope = spec.get("scope", {})
     if stage == "requirements":
         section("项目目标", [scope.get("goal") or state.get("source")])
+        req_keywords = artifact.get("requirement_keywords") or spec.get("requirement_keywords") or []
+        section("需求分析关键词", req_keywords)
     else:
         section("阶段结论", [artifact["summary"], scope.get("goal")])
     section("纳入范围", scope.get("included", []))

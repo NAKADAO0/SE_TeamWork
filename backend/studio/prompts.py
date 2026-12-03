@@ -58,9 +58,9 @@ def messages(kind, context, role=None):
         if context.get("reply_targets"):
             instruction += "本次已有同伴发言，即使这是你本人首次发言，也必须在 replies 引用 reply_targets 中至少一个精确 id。"
     if kind == "synthesis" and context.get("stage") == "product":
-        instruction += '本阶段是产品设计。返回 JSON 中除 summary/spec 等字段外，必须包含 "product_keywords":["关键词1","关键词2",...]（5 到 12 个精炼的中文产品方案关键词短语，概括产品定位、核心场景、交互形态、关键能力与版本边界）。'
+        instruction += '本阶段是产品设计，圆桌讨论最终收束形成《概要设计说明书》。返回 JSON 中除 summary/spec 等字段外，必须包含 "product_keywords":["关键词1","关键词2",...]（5 到 12 个精炼的中文产品方案关键词短语，概括产品定位、核心场景、交互形态、关键能力与版本边界）。'
     if kind == "synthesis" and context.get("stage") == "requirements":
-        instruction += "这份需求提案写给要拍板的项目负责人。summary 与 scope.goal 用日常中文讲清谁在什么场景要完成什么事、本期交付什么。需求按用户操作与可观察结果写，验收描述用具体例子。尚未敲定的范围写成业务问题。编号保存在 id 字段；投票计算过程、字段名、轮次、引用校验和模型执行情况都不要写入用户阅读的提案正文。用原始需求及已确认材料约束范围。"
+        instruction += '这份需求提案写给要拍板的项目负责人，圆桌讨论最终收束形成《需求规格说明书》。summary 与 scope.goal 用日常中文讲清谁在什么场景要完成什么事、本期交付什么。需求按用户操作与可观察结果写，验收描述用具体例子。尚未敲定的范围写成业务问题。编号保存在 id 字段；投票计算过程、字段名、轮次、引用校验和模型执行情况都不要写入用户阅读的提案正文。用原始需求及已确认材料约束范围。返回 JSON 中除 summary/spec 等字段外，必须包含 "requirement_keywords":["关键词1","关键词2",...]（5 到 12 个精炼的中文核心需求关键词短语，概括核心用户、核心业务场景、关键功能模块、数据对象与硬性约束）。'
     if context.get("vote_results"):
         instruction += "counts[0] 是全部否决票，后续依次对应各选项。winner 是从 1 开始的选项号，2 对应第二项。将 vote_results 的胜出方案、反对理由和未决分歧反映到产物；平票、全部否决及未过半的事项不得写成已达成共识。"
     if kind == "synthesis":

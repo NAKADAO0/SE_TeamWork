@@ -1,76 +1,228 @@
+import { download } from "../shared/dom.js";
 import { createApi } from "../shared/api.js";
 import { mountAgentExecution } from "../features/orchestration/agentExecution.js";
 import { mountReview } from "../features/review/reviewPanel.js";
 import { makeWorkstreams } from "../features/orchestration/workstreams.js";
 import { mountLegacyGraph } from "./legacyGraph.js";
-import { mountLegacyPackages } from "./legacyPackages.js";
+import { documentTabsMarkup } from "./markdown.js";
+import { mountOrchestrationFlow } from "../../built/orchestration-flow.js?v=20261203-v12";
 
 export function mountExecutionWorkspace(root) {
-  root.innerHTML = `<div class="execution-toolbar"><div class="execution-switch" role="group" aria-label="执行视图"><button type="button" data-view="packages">项目工作包</button><button type="button" data-view="graph">任务图谱</button></div><span class="execution-summary" role="status"></span><div class="execution-launch"><button type="button" data-launch="demo">运行规则演示</button><button type="button" class="primary" data-launch="live">开始执行</button></div><button type="button" data-expand-execution aria-expanded="false">展开画布</button></div><p class="execution-feedback" role="alert" hidden></p><div class="legacy-packages-host"></div><div class="legacy-graph-host" hidden></div><section class="execution-agent" aria-label="Agent 执行控制"></section><section class="execution-review" aria-label="验证与交付"></section>`;
-  const el=s=>root.querySelector(s), api=createApi({mode:"http",base:""});
-  let context,run,view="packages",agentState={loading:false,error:""};
-  const agents=mountAgentExecution(el('.execution-agent'),(next,state)=>{run=next;agentState=state;if(context) draw();});
-  const review=mountReview(el('.execution-review'));
-  const scopeForTask=task=>makeWorkstreams(context.plan).groups.find(g=>g.task_ids.includes(task.id));
-  const graph=mountLegacyGraph(el('.legacy-graph-host'), task=>{if(context) agents.setScope(scopeForTask(task));});
-  const packages=mountLegacyPackages(el('.legacy-packages-host'),{
-    onSelect:group=>agents.setScope(group),
-    onTask:id=>{view="graph";draw();graph.select(id);},
-    onGraph:()=>{view="graph";draw();},
-    onDiscuss:()=>{
-      collapse();
-      if(!run){el('.execution-launch').scrollIntoView({behavior:"smooth",block:"center"});el('[data-launch="live"]').focus();return;}
-      el('.execution-agent').scrollIntoView({behavior:"smooth",block:"start"});el('#agent-note').focus();
-    },
+  root.innerHTML = `<div class="execution-toolbar"><div class="execution-switch" role="group" aria-label="编排双层视图"><button type="button" data-view="blueprint">L1 蓝图配置</button><button type="button" data-view="packages">L2 实例追踪</button></div><span class="execution-summary" role="status"></span><div class="execution-launch"><button type="button" data-launch="demo">运行规则演示</button><button type="button" class="primary" data-launch="live">开始执行</button></div><button type="button" data-export-dsl title="导出 Workflow as Code JSON DSL">导出 DSL</button><button type="button" data-fullscreen-canvas aria-pressed="false" hidden>全屏沉浸</button><button type="button" data-expand-execution aria-expanded="false">展开无边幕布</button></div><p class="execution-feedback" role="alert" hidden></p><div class="rf-mount-host"></div><div class="legacy-graph-host" hidden></div><section class="execution-agent" aria-label="Agent 执行控制"></section><section class="execution-review" aria-label="验证与交付"></section><section class="execution-delivery-docs" aria-label="验证交付说明书"></section>`;
+  const el = (s) => root.querySelector(s);
+  const api = createApi({ mode: "http", base: "" });
+  let context,
+    run,
+    view = "blueprint",
+    flowHandle = null,
+    agentState = { loading: false, error: "" };
+
+  const agents = mountAgentExecution(el(".execution-agent"), (next, state) => {
+    run = next;
+    agentState = state;
+    if (context) draw();
   });
-  function setExpanded(expanded) {
-    root.classList.toggle('execution-expanded',expanded);
-    document.body.classList.toggle('execution-canvas-open',expanded);
-    el('.legacy-packages-host').toggleAttribute('data-canvas-expanded',expanded);
-    el('[data-expand-execution]').setAttribute('aria-expanded',String(expanded));
-    el('[data-expand-execution]').textContent=expanded?'收起画布':'展开画布';
+  const review = mountReview(el(".execution-review"));
+  const scopeForTask = (task) =>
+    makeWorkstreams(context.plan).groups.find((g) => g.task_ids.includes(task.id));
+
+  const graph = mountLegacyGraph(el(".legacy-graph-host"), (task) => {
+    if (!context) return;
+    const found = scopeForTask(task);
+    agents.setScope(found ?? null);
+  });
+
+  function updateToolbarControls() {
+    const expanded = root.classList.contains("execution-expanded");
+    const delivery = context?.stage === "delivery";
+    const fsBtn = el("[data-fullscreen-canvas]");
+    if (fsBtn) {
+      const isFs = Boolean(document.fullscreenElement);
+      fsBtn.hidden = delivery || !expanded;
+      fsBtn.setAttribute("aria-pressed", String(isFs));
+      fsBtn.textContent = isFs ? "退出全屏" : "全屏沉浸";
+    }
+    const dslBtn = el("[data-export-dsl]");
+    if (dslBtn) dslBtn.hidden = delivery || !context?.dsl;
   }
-  function collapse(){setExpanded(false);}
-  document.addEventListener('keydown',e=>{if(e.key==='Escape')collapse();});
-  function draw(){
-    const {plan,execution,stage,readonly,confirmed}=context;
-    const delivery=stage==='delivery';
-    if(execution.compiled === false) view='packages';
-    el('.execution-switch').hidden=delivery;
-    el('[data-expand-execution]').hidden=delivery;
-    el('.legacy-packages-host').hidden=delivery || view!=='packages';
-    el('.legacy-graph-host').hidden=delivery || view!=='graph';
-    el('.execution-agent').hidden=delivery || readonly || !confirmed;
-    el('.execution-review').hidden=!delivery || readonly || !confirmed;
-    el('.execution-launch').hidden=delivery || readonly || !confirmed || Boolean(run&&run.status!=='done');
-    root.querySelectorAll('[data-launch]').forEach(b=>{b.disabled=el(`[data-run="${b.dataset.launch}"]`).disabled;});
-    root.querySelectorAll('[data-view]').forEach(b=>{
-      b.setAttribute('aria-pressed',String(b.dataset.view===view));
-      b.disabled=b.dataset.view==='graph' && execution.compiled===false;
+
+  function renderDeliveryDocs() {
+    const box = el(".execution-delivery-docs");
+    if (!box) return;
+    if (!context || context.stage !== "delivery") {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    const deliveryDocs = (context.documents ?? []).filter((d) => d.group === "delivery");
+    if (!deliveryDocs.length) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    box.innerHTML = documentTabsMarkup(deliveryDocs, {
+      runId: context.runId || "",
+      activeDocId: context.activeDocTab || "completion_report",
+      groupKey: "delivery",
+      heading: "验证交付说明书与评审表（Markdown）",
+      subtitle: "包含《项目完成情况说明书》《需求评审文档》《基础实验评审表》，支持预览、源码切换与下载 .md",
     });
-    const error=agentState.error || run?.error || '';
-    el('.execution-feedback').hidden=delivery || readonly || !error;
-    el('.execution-feedback').textContent=error;
-    el('.execution-summary').textContent=agentState.loading&&!readonly?'正在连接执行服务…':readonly?'历史只读 · 不加载当前执行状态，不提供执行操作。':!confirmed?'请先确认计划，再启动执行。':delivery?'提交开发产物与代码差异，完成自动审查和人工审核。':`${run?({running:'执行中',paused:'已暂停',failed:'执行失败',done:'批次已完成'}[run.status]??run.status):'计划已确认，尚未启动开发'}`;
-    if(!delivery){
-      if(view==='packages')packages.update(plan,execution,run);
-      else graph.update(plan,execution,run);
+  }
+
+  function renderReactFlow() {
+    const host = el(".rf-mount-host");
+    if (!host || !context || context.stage === "delivery" || view === "graph") return;
+    const props = {
+      view,
+      plan: context.plan,
+      execution: context.execution,
+      validation: context.validation,
+      dsl: context.dsl,
+      run,
+      runId: context.runId,
+      readonly: context.readonly,
+      expanded: root.classList.contains("execution-expanded"),
+      onDslUpdated: (nextDsl) => {
+        if (context) {
+          context.dsl = nextDsl;
+          context.onDslUpdated?.(nextDsl);
+          draw();
+        }
+      },
+      onSelectGroupScope: (group) => agents.setScope(group),
+      onChangeView: (nextView) => {
+        view = nextView;
+        draw();
+      },
+    };
+    if (!flowHandle) {
+      flowHandle = mountOrchestrationFlow(host, props);
+    } else {
+      flowHandle.update(props);
     }
   }
-  root.addEventListener('click',e=>{
-    const b=e.target.closest('button');if(!b||!context)return;
-    if(b.dataset.view){view=b.dataset.view;draw();}
-    if(b.dataset.launch){el(`[data-run="${b.dataset.launch}"]`).click();root.querySelectorAll('[data-launch]').forEach(b=>b.disabled=true);}
-    if(b.hasAttribute('data-expand-execution'))setExpanded(!root.classList.contains('execution-expanded'));
+
+  function setExpanded(expanded) {
+    root.classList.toggle("execution-expanded", expanded);
+    document.body.classList.toggle("execution-canvas-open", expanded);
+    if (!expanded && document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    }
+    el("[data-expand-execution]").setAttribute("aria-expanded", String(expanded));
+    el("[data-expand-execution]").textContent = expanded ? "收起幕布" : "展开无边幕布";
+    updateToolbarControls();
+    renderReactFlow();
+  }
+  function collapse() {
+    setExpanded(false);
+  }
+  document.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !document.fullscreenElement) collapse();
   });
-  return {update(next){
-    const key=next?`${next.plan.plan_id}:${next.plan.revision}:${next.readonly}`:null;
-    if(key!==context?.key){run=null;view='packages';packages.reset();graph.reset();}
-    context=next?{...next,key}:null;
-    root.hidden=!context;
-    if(!context||context.stage!=='execution')collapse();
-    agents.update(api,context?.confirmed&&!context.readonly?context.plan:null);
-    review.update(api,context?.confirmed&&!context.readonly&&context.stage==='delivery'?context.plan:null);
-    if(context)draw();
-  }};
+  document.addEventListener("fullscreenchange", () => {
+    updateToolbarControls();
+    renderReactFlow();
+  });
+
+  function draw() {
+    const { plan, execution, stage, readonly, confirmed } = context;
+    const delivery = stage === "delivery";
+    const fanoutState = context.dsl?.fanout_state;
+    const fanoutCompleted = Boolean(fanoutState?.completed);
+    const fanoutCount = fanoutState?.fanout_count ?? 0;
+    if (view === "graph") view = fanoutCompleted ? "packages" : "blueprint";
+    if (!fanoutCompleted && view === "packages") view = "blueprint";
+    el(".execution-switch").hidden = delivery;
+    el("[data-expand-execution]").hidden = delivery;
+    el(".rf-mount-host").hidden = delivery;
+    el(".legacy-graph-host").hidden = true;
+    el(".execution-agent").hidden = delivery || readonly || !confirmed;
+    el(".execution-review").hidden = !delivery || readonly || !confirmed;
+    el(".execution-launch").hidden = delivery || readonly || !confirmed || Boolean(run && run.status !== "done");
+    updateToolbarControls();
+    root.querySelectorAll("[data-launch]").forEach((b) => {
+      b.disabled = el(`[data-run="${b.dataset.launch}"]`).disabled;
+    });
+    root.querySelectorAll("[data-view]").forEach((b) => {
+      if (b.dataset.view === "packages") {
+        b.disabled = !fanoutCompleted;
+        b.textContent = fanoutCompleted ? `L2 实例追踪（${fanoutCount} 泳道）` : "L2 实例追踪（待扇出）";
+        b.title = fanoutCompleted
+          ? "切换至 L2 实例追踪泳道视图"
+          : "请先在 L1 蓝图解析详细设计文档并触发动态扇出";
+      } else if (b.dataset.view === "graph") {
+        b.disabled = execution.compiled === false;
+      }
+      b.setAttribute("aria-pressed", String(b.dataset.view === view));
+    });
+    const error = agentState.error || run?.error || "";
+    el(".execution-feedback").hidden = delivery || readonly || !error;
+    el(".execution-feedback").textContent = error;
+    el(".execution-summary").textContent =
+      agentState.loading && !readonly
+        ? "正在连接执行服务…"
+        : readonly
+          ? "历史只读 · 不加载当前执行状态，不提供执行操作。"
+          : !confirmed
+            ? "请先确认计划，再启动执行。"
+            : delivery
+              ? "提交开发产物与代码差异，完成自动审查、评审表交付与人工放行。"
+              : run
+                ? `LangGraph · ${{ running: "并行泳道执行中", paused: "已暂停", failed: "执行失败", done: "批次已完成" }[run.status] ?? run.status}`
+                : fanoutCompleted
+                  ? `LangGraph 已扇出 ${fanoutCount} 条泳道 · 支持 L1 蓝图 ↔ L2 实例追踪自由切换`
+                  : "LangGraph 状态机就绪 · 请先在 L1 蓝图解析详细设计文档并动态扇出业务泳道";
+    renderDeliveryDocs();
+    if (!delivery) {
+      if (view === "graph") graph.update(plan, execution, run);
+      else renderReactFlow();
+    }
+  }
+
+  root.addEventListener("click", (e) => {
+    if (e.target.closest("[data-fullscreen-canvas]") && context) {
+      if (document.fullscreenElement) {
+        document.exitFullscreen().catch(() => {});
+      } else {
+        root.requestFullscreen?.().catch(() => {});
+      }
+      return;
+    }
+
+    if (e.target.closest("[data-export-dsl]") && context?.dsl) {
+      download(`${context.runId || "workflow"}-orchestration-dsl.json`, JSON.stringify(context.dsl, null, 2));
+      return;
+    }
+
+    const b = e.target.closest(".execution-toolbar button");
+    if (!b || !context) return;
+    if (b.dataset.view) {
+      if (b.dataset.view === "packages" && !context.dsl?.fanout_state?.completed) return;
+      view = b.dataset.view;
+      draw();
+    }
+    if (b.dataset.launch) {
+      el(`[data-run="${b.dataset.launch}"]`).click();
+      root.querySelectorAll("[data-launch]").forEach((btn) => (btn.disabled = true));
+    }
+    if (b.hasAttribute("data-expand-execution")) setExpanded(!root.classList.contains("execution-expanded"));
+  });
+
+  return {
+    update(next) {
+      const key = next ? `${next.plan.plan_id}:${next.plan.revision}:${next.readonly}` : null;
+      if (key !== context?.key) {
+        run = null;
+        view = "blueprint";
+        graph.reset();
+      }
+      context = next ? { ...next, key } : null;
+      root.hidden = !context;
+      if (!context || context.stage !== "execution") collapse();
+      agents.update(api, context?.confirmed && !context.readonly ? context.plan : null);
+      review.update(api, context?.confirmed && !context.readonly && context.stage === "delivery" ? context.plan : null);
+      if (context) draw();
+    },
+  };
 }

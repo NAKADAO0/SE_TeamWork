@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 from ..app.planner.models import ProviderError
 from ..app.planner.providers import HttpProvider
+from .langgraph_engine import LANGGRAPH_ENGINE
 
 
 def _now_iso() -> str:
@@ -60,6 +61,8 @@ class StudioExecutor:
         run_id = uuid4().hex[:14]
         state = {
             "id": run_id,
+            "engine": "langgraph",
+            "langgraph_checkpoints": [],
             "mode": mode,
             "status": "done" if not batches else "running",
             "cursor": 0,
@@ -71,7 +74,7 @@ class StudioExecutor:
             "messages": [
                 {
                     "actor": "system",
-                    "text": f"SE Studio 执行引擎已启动（{'实时模型' if mode == 'live' else '规则演示'}模式，共 {len(batches)} 个批次）。",
+                    "text": f"SE Studio LangGraph 执行引擎已启动（{'实时模型' if mode == 'live' else '规则演示'}模式，共 {len(batches)} 个批次）。",
                 }
             ],
             "execution": {
@@ -232,10 +235,16 @@ class StudioExecutor:
                 time.sleep(self._batch_delay)
 
             try:
-                batch_outputs = [
-                    (tid, self._execute_task(mode, tid, nodes.get(tid) or {}, human_notes))
-                    for tid in batch
-                ]
+                batch_res = LANGGRAPH_ENGINE.execute_batch(
+                    run_id,
+                    cursor,
+                    batch,
+                    nodes,
+                    mode,
+                    human_notes,
+                    self._execute_task,
+                )
+                batch_outputs = batch_res["outputs"]
             except ProviderError as exc:
                 with self._lock:
                     state = self._runs.get(run_id)
@@ -250,6 +259,13 @@ class StudioExecutor:
                 state = self._runs.get(run_id)
                 if not state or state["status"] != "running":
                     return
+                state.setdefault("langgraph_checkpoints", []).append(
+                    {
+                        "batch": cursor + 1,
+                        "thread_id": batch_res["thread_id"],
+                        "checkpoint_id": batch_res["checkpoint_id"],
+                    }
+                )
                 for tid, (result_entry, contents) in batch_outputs:
                     state["results"][tid] = result_entry
                     for idx, content in enumerate(contents):

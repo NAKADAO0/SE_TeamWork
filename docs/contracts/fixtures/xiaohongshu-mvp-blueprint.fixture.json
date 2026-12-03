@@ -1,0 +1,2095 @@
+{
+  "fixture_version": "1.0",
+  "name": "小红书图文种草社区 MVP",
+  "description": "基于 examples/xiaohongshu-mvp/workspace.json 升级的标准联调蓝图 Fixture：保留完整 17 个任务与 7 条分层工作包，并补全 target_stack、repo_layout、db_ddl、api_contracts、smoke_scenarios 与互斥文件绑定。",
+  "spec": {
+    "schema_version": "1.0",
+    "spec_id": "SPEC-XHSMVP01",
+    "product": "小红书图文种草社区 MVP",
+    "scope": {
+      "goal": "打造面向中文用户的图文种草社区 MVP，打通「浏览发现流 → 发布图文笔记 → 审核上架 → 点赞/收藏/评论互动 → 关键词搜索」核心闭环。",
+      "included": [
+        "账号登录与 JWT 鉴权（未登录可浏览公开笔记，写操作拦截返回 401）",
+        "图文笔记草稿、对象存储预签名直传与媒体就绪门禁",
+        "笔记发布审核状态机（draft → pending → published / rejected / deleted）",
+        "双列瀑布流发现页（时间窗桶 + 热度游标分页）与关键词搜索",
+        "点赞、收藏（唯一键幂等）与评论互动，以及 DB 基准 + Redis 增量对账计数"
+      ],
+      "excluded": [
+        "电商商城与交易支付闭环",
+        "直播带货与短视频剪辑特效",
+        "商业广告投放与千人千面深度学习推荐模型",
+        "关注流（纳入 v0.2.0 切片）"
+      ]
+    },
+    "requirements": [
+      {
+        "id": "REQ-ACC-01",
+        "goal": "用户手机号/验证码登录与写操作鉴权保护",
+        "acceptance": "未登录用户可访问公开 Feed 与笔记详情；调用发布/点赞/收藏/评论接口返回 401 且不写入业务表。",
+        "priority": "P0"
+      },
+      {
+        "id": "REQ-PUB-01",
+        "goal": "图文笔记创建草稿、预签名直传图片与提交审核发布",
+        "acceptance": "标题/正文非空且至少 1 张 ready 图片方可发布；媒体未就绪返回 409 MEDIA_NOT_READY；重复调用 publish 幂等返回 200。",
+        "priority": "P0"
+      },
+      {
+        "id": "REQ-CMP-01",
+        "goal": "内容敏感词拦截、机审回调状态流转与 pending 落地页隔离",
+        "acceptance": "非作者访问 pending/rejected 笔记统一返回 404；作者访问 pending 详情返回 200 并展示「审核中」且不渲染互动组件。",
+        "priority": "P0"
+      },
+      {
+        "id": "REQ-INT-01",
+        "goal": "公开笔记的点赞、收藏幂等操作与评论列表查询",
+        "acceptance": "重复点赞/收藏仅生效一次；写后 5 秒内计数收敛，定时对账后与关系表完全一致；评论长度默认上限 1000 字。",
+        "priority": "P0"
+      },
+      {
+        "id": "REQ-FEED-01",
+        "goal": "双列瀑布流发现页游标分页与标题/标签关键词搜索",
+        "acceptance": "连续翻页无重复笔记；仅展示 published 状态笔记；搜索支持按关键词与标签筛选并按时间窗热度排序。",
+        "priority": "P0"
+      }
+    ],
+    "modules": [
+      {
+        "id": "MOD-AUTH",
+        "requirement_ids": [
+          "REQ-ACC-01"
+        ],
+        "responsibility": "账号登录、Token 签发与网关统一鉴权"
+      },
+      {
+        "id": "MOD-NOTE",
+        "requirement_ids": [
+          "REQ-PUB-01"
+        ],
+        "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
+      },
+      {
+        "id": "MOD-MODERATION",
+        "requirement_ids": [
+          "REQ-CMP-01"
+        ],
+        "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
+      },
+      {
+        "id": "MOD-INTERACTION",
+        "requirement_ids": [
+          "REQ-INT-01"
+        ],
+        "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
+      },
+      {
+        "id": "MOD-FEED",
+        "requirement_ids": [
+          "REQ-FEED-01"
+        ],
+        "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
+      }
+    ],
+    "design_items": [
+      {
+        "id": "P-01",
+        "kind": "page",
+        "description": "首页双列瀑布流发现页：封面图、标题、作者信息、点赞数及顶部搜索栏"
+      },
+      {
+        "id": "P-02",
+        "kind": "page",
+        "description": "笔记详情页：多图横滑轮播、正文、话题标签、评论区与底部互动栏"
+      },
+      {
+        "id": "P-03",
+        "kind": "page",
+        "description": "笔记发布页：最多 9 张图预签名上传进度条、草稿保存与发布提交"
+      },
+      {
+        "id": "P-04",
+        "kind": "page",
+        "description": "pending 审核中落地页：仅作者可见，展示审核状态条且隐藏互动操作"
+      }
+    ],
+    "constraints": [
+      {
+        "id": "CON-01",
+        "category": "stack",
+        "detail": "默认采用模块化单体 + PostgreSQL + Redis + 对象存储/CDN，保持 REST/JSON 端无关契约"
+      },
+      {
+        "id": "CON-02",
+        "category": "security",
+        "detail": "统一错误码判定顺序：401 → 404 → 409 → 422，非作者访问不可见资源一律 404 不泄露存在性"
+      },
+      {
+        "id": "CON-03",
+        "category": "other",
+        "detail": "单条笔记最多 9 图、单图 10MB、评论 1000 字均作为可配置默认参数"
+      }
+    ],
+    "assumptions": [
+      "首版 v0.1.0 聚焦 Web / 移动端通用 REST 后端与响应式前端，不绑定原生端私有能力",
+      "关注流作为可裁剪包纳入 v0.2.0，通过配置开关隔离"
+    ]
+  },
+  "detailed_design": {
+    "title": "小红书图文种草社区 MVP 详细设计说明书",
+    "summary": "明确小红书图文种草社区核心模块的数据实体、REST 接口契约、发布审核与互动计数处理流程及异常处理策略，指导研发与测试落地。",
+    "introduction": {
+      "purpose": "明确本系统核心模块的实现细节、数据表字段约束、接口契约与状态流转逻辑，直接指导前后端开发联调与测试验收。",
+      "terms": [
+        {
+          "term": "MVP",
+          "definition": "Minimum Viable Product，最小可行产品，首版聚焦图文种草核心闭环。"
+        },
+        {
+          "term": "BFF",
+          "definition": "Backend For Frontend，服务于多端（App/Web/小程序）的统一接口接入层。"
+        },
+        {
+          "term": "OSS",
+          "definition": "Object Storage Service，图片/视频等静态媒体对象存储与 CDN 分发服务。"
+        },
+        {
+          "term": "pending / published / rejected",
+          "definition": "笔记审核状态机：待机审、公开可见、审核驳回。"
+        }
+      ]
+    },
+    "overview": {
+      "scope": "覆盖账号登录与 JWT 鉴权（MOD-AUTH）、图文草稿与发布审核（MOD-NOTE / MOD-MODERATION）、双列瀑布流发现与搜索（MOD-FEED）、点赞收藏评论与计数对账（MOD-INTERACTION）五大核心模块；首版排除电商交易、直播带货与商业广告。",
+      "dependencies": [
+        "上游调用方：移动端 App / Web 端 / 小程序通过 HTTPS REST/JSON 访问统一网关层（BFF）",
+        "基础数据依赖：PostgreSQL（主库事务存储）、Redis（增量计数缓存与幂等锁）",
+        "外部服务依赖：对象存储（预签名直传与媒体回调）、内容安全机审适配服务（异步审核结果回写）"
+      ]
+    },
+    "entities": [
+      {
+        "name": "数据表：note（图文笔记主表）",
+        "description": "存储笔记主体、审核状态及冗余互动基准计数，支持软删除。",
+        "fields": [
+          {
+            "name": "id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "主键，全局唯一笔记 ID"
+          },
+          {
+            "name": "author_id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "作者用户 ID，关联 user.id"
+          },
+          {
+            "name": "title",
+            "type": "VARCHAR(120)",
+            "required": true,
+            "description": "笔记标题（非空，最长 120 字符）"
+          },
+          {
+            "name": "body",
+            "type": "TEXT",
+            "required": true,
+            "description": "笔记正文内容"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR(32)",
+            "required": true,
+            "description": "状态枚举（draft / pending / published / rejected / deleted）"
+          },
+          {
+            "name": "like_count",
+            "type": "INT",
+            "required": true,
+            "description": "点赞基准数（默认 0，定时对账更新）"
+          },
+          {
+            "name": "collect_count",
+            "type": "INT",
+            "required": true,
+            "description": "收藏基准数（默认 0，定时对账更新）"
+          },
+          {
+            "name": "published_at",
+            "type": "TIMESTAMP",
+            "required": false,
+            "description": "审核通过公开时间"
+          }
+        ]
+      },
+      {
+        "name": "数据表：note_media（笔记媒体附件表）",
+        "description": "维护笔记关联的图片资源与直传就绪门禁，建 (note_id, sort_order) 唯一索引。",
+        "fields": [
+          {
+            "name": "id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "主键"
+          },
+          {
+            "name": "note_id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "所属笔记 ID"
+          },
+          {
+            "name": "sort_order",
+            "type": "SMALLINT",
+            "required": true,
+            "description": "图片排序序号（0~8，默认上限 9 张）"
+          },
+          {
+            "name": "object_key",
+            "type": "VARCHAR(255)",
+            "required": true,
+            "description": "对象存储文件 Key"
+          },
+          {
+            "name": "status",
+            "type": "VARCHAR(32)",
+            "required": true,
+            "description": "媒体状态枚举（pending / ready / failed）"
+          }
+        ]
+      },
+      {
+        "name": "数据表：note_interaction（互动关系与评论记录）",
+        "description": "含点赞/收藏唯一关系表（(user_id, note_id) 联合唯一索引）与评论表。",
+        "fields": [
+          {
+            "name": "id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "主键"
+          },
+          {
+            "name": "note_id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "目标笔记 ID"
+          },
+          {
+            "name": "user_id",
+            "type": "BIGINT",
+            "required": true,
+            "description": "互动用户 ID"
+          },
+          {
+            "name": "action_type",
+            "type": "VARCHAR(32)",
+            "required": true,
+            "description": "互动类型（like / collect / comment）"
+          },
+          {
+            "name": "content",
+            "type": "VARCHAR(1000)",
+            "required": false,
+            "description": "评论正文（仅 comment 类型必填，默认上限 1000 字）"
+          }
+        ]
+      }
+    ],
+    "interfaces": [
+      {
+        "name": "提交笔记发布审核",
+        "path": "POST /api/v1/notes/{id}/publish",
+        "input_params": [
+          "Header: Authorization: Bearer <jwt_token>（必填，未登录返回 401）",
+          "Path: id (BIGINT，必填，笔记 ID，非作者或不存在返回 404)",
+          "Body: idempotency_key (VARCHAR(64)，可选，用于客户端重试幂等控制)"
+        ],
+        "output_result": "HTTP 200 JSON：{\"note_id\": 1001, \"status\": \"pending\", \"moderation_id\": \"MOD-8821\"}（重复发布同状态幂等返回 200）",
+        "error_codes": [
+          "401 UNAUTHORIZED：未登录或 Token 失效",
+          "404 NOTE_NOT_FOUND：笔记不存在或非作者本人操作",
+          "409 MEDIA_NOT_READY：存在未就绪图片（附未就绪 sort_order 列表）",
+          "409 INVALID_NOTE_STATUS：已删除或不可发布状态冲突",
+          "422 VALIDATION_ERROR：标题/正文为空或超过配置长度限制"
+        ]
+      },
+      {
+        "name": "双列瀑布流发现页查询",
+        "path": "GET /api/v1/feed",
+        "input_params": [
+          "Query: cursor (STRING，可选，时间窗桶 + 窗内热度游标)",
+          "Query: limit (INT，可选，默认 20，范围 1~50)",
+          "Query: keyword (STRING，可选，标题或话题关键词筛选)"
+        ],
+        "output_result": "HTTP 200 JSON：{\"items\": [{\"id\": 1001, \"title\": \"...\", \"cover_url\": \"...\", \"like_count\": 128}], \"next_cursor\": \"...\", \"has_more\": true}",
+        "error_codes": [
+          "422 INVALID_CURSOR：游标格式非法或 limit 超出允许范围"
+        ]
+      },
+      {
+        "name": "笔记点赞 / 收藏幂等写接口",
+        "path": "POST /api/v1/notes/{id}/likes",
+        "input_params": [
+          "Header: Authorization: Bearer <jwt_token>（必填）",
+          "Path: id (BIGINT，必填，仅允许对 published 公开笔记互动)"
+        ],
+        "output_result": "HTTP 200 JSON：{\"note_id\": 1001, \"liked\": true, \"like_count\": 129}",
+        "error_codes": [
+          "401 UNAUTHORIZED：未登录写拦截",
+          "404 NOTE_NOT_FOUND：非作者访问非公开笔记或笔记不存在",
+          "409 NOTE_NOT_INTERACTABLE：作者对自身 pending/rejected 笔记发起互动"
+        ]
+      }
+    ],
+    "flows": [
+      {
+        "name": "流程 1：图文笔记发布与异步审核流转",
+        "steps": [
+          "1. 参数校验与幂等检查：验证 JWT 登录态与笔记归属权（401/404），校验标题/正文非空，若已处于 pending/published 则幂等返回当前状态。",
+          "2. 媒体门禁与状态流转：查询 note_media 确认至少 1 张且全部关联图片为 ready（未就绪返回 409 MEDIA_NOT_READY），执行敏感词同步预检后将 note.status 更新为 pending。",
+          "3. 持久化并触发下游事件：写入 moderation_record 初始记录，投递异步机审任务；客户端跳转作者专属「审核中」落地页，机审回调后更新为 published 或 rejected。"
+        ],
+        "exception_branches": [
+          "敏感词命中直接置为 rejected 并返回明确违规原因，支持作者编辑后重提。",
+          "异步机审超时或上游回调异常时保留 pending 状态，由补偿任务按指数退避重试最多 3 次。"
+        ]
+      },
+      {
+        "name": "流程 2：并发点赞计数与定时对账逻辑",
+        "steps": [
+          "1. 鉴权与状态检查：按 401 → 404 → 409 顺序校验用户登录态与笔记 published 状态。",
+          "2. 幂等落库与增量累加：通过 note_like(user_id, note_id) 唯一键写入关系表（冲突则幂等跳过），写入成功后对 Redis Hash 增量字段 +1。",
+          "3. 读时合并与异步对账：读取详情/列表时合并 DB 基准与 Redis 增量；后台任务每 30 秒按「先写 DB、再扣减增量」顺序落库，并定时与关系表全量校准。"
+        ],
+        "exception_branches": [
+          "Redis 不可用时自动开启降级开关，直接走关系表聚合查询与同步写库保证计数强一致。"
+        ]
+      }
+    ],
+    "target_stack": {
+      "language": "python3.12",
+      "backend": "fastapi",
+      "database": "sqlite",
+      "frontend": "vanilla-web",
+      "install_command": "pip install -r requirements.txt",
+      "test_command": "python -m pytest -q",
+      "start_command": "uvicorn app.main:app --host 127.0.0.1 --port {port}"
+    },
+    "repo_layout": [
+      {
+        "path": "requirements.txt",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "Python 运行与测试依赖清单"
+      },
+      {
+        "path": "app/__init__.py",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "应用包初始化"
+      },
+      {
+        "path": "app/db.py",
+        "role": "contract",
+        "owner_module": "M0",
+        "responsibility": "SQLite 连接与全量 DDL 初始化"
+      },
+      {
+        "path": "app/schemas.py",
+        "role": "contract",
+        "owner_module": "M0",
+        "responsibility": "统一 Pydantic 模型、错误码与鉴权依赖定义"
+      },
+      {
+        "path": "app/main.py",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "FastAPI 主入口、/health 与各模块路由/静态前端自动装配"
+      },
+      {
+        "path": "app/routers/__init__.py",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "路由包初始化"
+      },
+      {
+        "path": "app/services/__init__.py",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "服务包初始化"
+      },
+      {
+        "path": "static/index.html",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "社区单页应用主容器与模块脚本挂载槽位"
+      },
+      {
+        "path": "app/services/auth_service.py",
+        "role": "backend",
+        "owner_module": "MOD-AUTH",
+        "responsibility": "手机号验证码签发、校验与 Token 会话管理"
+      },
+      {
+        "path": "app/routers/auth.py",
+        "role": "backend",
+        "owner_module": "MOD-AUTH",
+        "responsibility": "POST /api/v1/auth/sms-code 与 /login 路由"
+      },
+      {
+        "path": "static/modules/auth.js",
+        "role": "frontend",
+        "owner_module": "MOD-AUTH",
+        "responsibility": "登录弹窗、验证码倒计时与全局 Token 注入"
+      },
+      {
+        "path": "app/services/note_service.py",
+        "role": "backend",
+        "owner_module": "MOD-NOTE",
+        "responsibility": "笔记草稿创建、9图媒体直传签名与发布状态机"
+      },
+      {
+        "path": "app/routers/notes.py",
+        "role": "backend",
+        "owner_module": "MOD-NOTE",
+        "responsibility": "POST /api/v1/notes、媒体上传与详情隔离查询路由"
+      },
+      {
+        "path": "static/modules/publish.js",
+        "role": "frontend",
+        "owner_module": "MOD-NOTE",
+        "responsibility": "图文笔记编辑、多图上传与发布提交流程 UI"
+      },
+      {
+        "path": "app/services/moderation_service.py",
+        "role": "backend",
+        "owner_module": "MOD-MODERATION",
+        "responsibility": "敏感词过滤、机审状态流转与审核日志写入"
+      },
+      {
+        "path": "app/routers/moderation.py",
+        "role": "backend",
+        "owner_module": "MOD-MODERATION",
+        "responsibility": "机审回调 POST /api/v1/moderation/callback 与审核状态查询"
+      },
+      {
+        "path": "static/modules/moderation_badge.js",
+        "role": "frontend",
+        "owner_module": "MOD-MODERATION",
+        "responsibility": "pending 审核隔离提示页与拦截错误展示组件"
+      },
+      {
+        "path": "app/services/interaction_service.py",
+        "role": "backend",
+        "owner_module": "MOD-INTERACTION",
+        "responsibility": "点赞/收藏唯一键幂等写路径、计数同步与评论查询"
+      },
+      {
+        "path": "app/routers/interactions.py",
+        "role": "backend",
+        "owner_module": "MOD-INTERACTION",
+        "responsibility": "POST /likes、/collections 与评论读写路由"
+      },
+      {
+        "path": "static/modules/interaction.js",
+        "role": "frontend",
+        "owner_module": "MOD-INTERACTION",
+        "responsibility": "点赞收藏防抖交互、计数同步与评论列表抽屉"
+      },
+      {
+        "path": "app/services/feed_service.py",
+        "role": "backend",
+        "owner_module": "MOD-FEED",
+        "responsibility": "双列瀑布流时间窗热度游标分页与标题/标签检索"
+      },
+      {
+        "path": "app/routers/feed.py",
+        "role": "backend",
+        "owner_module": "MOD-FEED",
+        "responsibility": "GET /api/v1/feed 与 /api/v1/notes/search 路由"
+      },
+      {
+        "path": "static/modules/feed.js",
+        "role": "frontend",
+        "owner_module": "MOD-FEED",
+        "responsibility": "双列瀑布流瀑布布局渲染、搜索框与触底游标加载"
+      },
+      {
+        "path": "tests/test_auth.py",
+        "role": "test",
+        "owner_module": "MOD-AUTH",
+        "responsibility": "登录鉴权与未授权 401 拦截单元测试"
+      },
+      {
+        "path": "tests/test_notes_publish.py",
+        "role": "test",
+        "owner_module": "MOD-NOTE",
+        "responsibility": "草稿创建、媒体门禁 422 与发布状态机单元测试"
+      },
+      {
+        "path": "tests/test_moderation.py",
+        "role": "test",
+        "owner_module": "MOD-MODERATION",
+        "responsibility": "敏感词拦截、机审回调与 pending 隔离 404 测试"
+      },
+      {
+        "path": "tests/test_interactions.py",
+        "role": "test",
+        "owner_module": "MOD-INTERACTION",
+        "responsibility": "点赞收藏重复幂等与计数一致单元测试"
+      },
+      {
+        "path": "tests/test_feed.py",
+        "role": "test",
+        "owner_module": "MOD-FEED",
+        "responsibility": "瀑布流游标分页不重复不漏项与搜索单元测试"
+      },
+      {
+        "path": "tests/test_xhs_e2e_smoke.py",
+        "role": "test",
+        "owner_module": "QA",
+        "responsibility": "全链路种草社区端到端冒烟回归测试"
+      }
+    ],
+    "db_ddl": [
+      {
+        "table": "users",
+        "sql": "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, phone TEXT NOT NULL UNIQUE, nickname TEXT NOT NULL, token TEXT UNIQUE, created_at TEXT NOT NULL);",
+        "indexes": [
+          "CREATE UNIQUE INDEX IF NOT EXISTS idx_users_phone ON users(phone);"
+        ]
+      },
+      {
+        "table": "notes",
+        "sql": "CREATE TABLE IF NOT EXISTS notes (id INTEGER PRIMARY KEY AUTOINCREMENT, author_id INTEGER NOT NULL REFERENCES users(id), title TEXT NOT NULL, content TEXT NOT NULL, tags_json TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'draft', like_count INTEGER NOT NULL DEFAULT 0, collect_count INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
+        "indexes": [
+          "CREATE INDEX IF NOT EXISTS idx_notes_status_created ON notes(status, created_at DESC, id DESC);"
+        ]
+      },
+      {
+        "table": "note_media",
+        "sql": "CREATE TABLE IF NOT EXISTS note_media (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, object_key TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending', sort_order INTEGER NOT NULL DEFAULT 0);",
+        "indexes": [
+          "CREATE INDEX IF NOT EXISTS idx_media_note ON note_media(note_id);"
+        ]
+      },
+      {
+        "table": "note_interactions",
+        "sql": "CREATE TABLE IF NOT EXISTS note_interactions (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, action_type TEXT NOT NULL, created_at TEXT NOT NULL, UNIQUE(note_id, user_id, action_type));",
+        "indexes": [
+          "CREATE INDEX IF NOT EXISTS idx_inter_note ON note_interactions(note_id, action_type);"
+        ]
+      },
+      {
+        "table": "note_comments",
+        "sql": "CREATE TABLE IF NOT EXISTS note_comments (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE, body TEXT NOT NULL, created_at TEXT NOT NULL);",
+        "indexes": [
+          "CREATE INDEX IF NOT EXISTS idx_comments_note ON note_comments(note_id, id DESC);"
+        ]
+      },
+      {
+        "table": "moderation_logs",
+        "sql": "CREATE TABLE IF NOT EXISTS moderation_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, note_id INTEGER NOT NULL REFERENCES notes(id) ON DELETE CASCADE, stage TEXT NOT NULL, decision TEXT NOT NULL, reason TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL);",
+        "indexes": [
+          "CREATE INDEX IF NOT EXISTS idx_mod_note ON moderation_logs(note_id);"
+        ]
+      }
+    ],
+    "api_contracts": [
+      {
+        "name": "健康检查",
+        "method": "GET",
+        "path": "/health",
+        "auth_required": false,
+        "request_schema": {},
+        "response_schema": {
+          "status": "string"
+        },
+        "error_codes": []
+      },
+      {
+        "name": "手机号验证码登录",
+        "method": "POST",
+        "path": "/api/v1/auth/login",
+        "auth_required": false,
+        "request_schema": {
+          "phone": "string",
+          "code": "string"
+        },
+        "response_schema": {
+          "token": "string",
+          "user_id": "integer",
+          "nickname": "string"
+        },
+        "error_codes": [
+          "401 INVALID_CODE",
+          "422 VALIDATION_ERROR"
+        ]
+      },
+      {
+        "name": "创建图文笔记草稿",
+        "method": "POST",
+        "path": "/api/v1/notes",
+        "auth_required": true,
+        "request_schema": {
+          "title": "string",
+          "content": "string",
+          "tags": "string[]",
+          "media_keys": "string[] (1..9)"
+        },
+        "response_schema": {
+          "note_id": "integer",
+          "status": "string"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "422 MEDIA_LIMIT_OR_EMPTY"
+        ]
+      },
+      {
+        "name": "提交笔记发布审核",
+        "method": "POST",
+        "path": "/api/v1/notes/{id}/publish",
+        "auth_required": true,
+        "request_schema": {},
+        "response_schema": {
+          "note_id": "integer",
+          "status": "string (pending|published|rejected)"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "404 NOTE_NOT_FOUND",
+          "409 INVALID_STATE_OR_MEDIA_UNREADY",
+          "422 SENSITIVE_WORD_BLOCKED"
+        ]
+      },
+      {
+        "name": "查询单篇笔记详情",
+        "method": "GET",
+        "path": "/api/v1/notes/{id}",
+        "auth_required": false,
+        "request_schema": {},
+        "response_schema": {
+          "id": "integer",
+          "title": "string",
+          "status": "string",
+          "like_count": "integer",
+          "collect_count": "integer"
+        },
+        "error_codes": [
+          "404 NOTE_NOT_FOUND_OR_ISOLATED"
+        ]
+      },
+      {
+        "name": "机审异步回调状态流转",
+        "method": "POST",
+        "path": "/api/v1/moderation/callback",
+        "auth_required": false,
+        "request_schema": {
+          "note_id": "integer",
+          "decision": "approved|rejected",
+          "reason": "string"
+        },
+        "response_schema": {
+          "note_id": "integer",
+          "status": "string"
+        },
+        "error_codes": [
+          "404 NOTE_NOT_FOUND",
+          "409 STATE_CONFLICT"
+        ]
+      },
+      {
+        "name": "点赞或收藏幂等写接口",
+        "method": "POST",
+        "path": "/api/v1/notes/{id}/likes",
+        "auth_required": true,
+        "request_schema": {
+          "active": "boolean"
+        },
+        "response_schema": {
+          "note_id": "integer",
+          "liked": "boolean",
+          "like_count": "integer"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "404 NOTE_NOT_FOUND",
+          "409 NOTE_NOT_PUBLISHED"
+        ]
+      },
+      {
+        "name": "发表与查询评论",
+        "method": "POST",
+        "path": "/api/v1/notes/{id}/comments",
+        "auth_required": true,
+        "request_schema": {
+          "body": "string (1..500)"
+        },
+        "response_schema": {
+          "comment_id": "integer",
+          "body": "string"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "404 NOTE_NOT_FOUND",
+          "422 EMPTY_OR_SENSITIVE"
+        ]
+      },
+      {
+        "name": "双列瀑布流发现页查询",
+        "method": "GET",
+        "path": "/api/v1/feed",
+        "auth_required": false,
+        "request_schema": {
+          "cursor": "string | null",
+          "limit": "integer (default 10)",
+          "q": "string | null"
+        },
+        "response_schema": {
+          "items": "object[]",
+          "next_cursor": "string | null",
+          "has_more": "boolean"
+        },
+        "error_codes": [
+          "422 INVALID_CURSOR"
+        ]
+      }
+    ],
+    "smoke_scenarios": [
+      {
+        "name": "健康检查与首页静态资源",
+        "steps": [
+          {
+            "method": "GET",
+            "path": "/health",
+            "expect_status": 200,
+            "assert_json": {
+              "status": "ok"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "/",
+            "expect_status": 200
+          }
+        ]
+      },
+      {
+        "name": "未登录写操作 401 与 pending 笔记隔离 404",
+        "steps": [
+          {
+            "method": "POST",
+            "path": "/api/v1/notes",
+            "json": {
+              "title": "t"
+            },
+            "expect_status": 401
+          }
+        ]
+      },
+      {
+        "name": "登录->创建->发布审核通过->瀑布流展示->幂等点赞完整闭环",
+        "steps": [
+          {
+            "method": "POST",
+            "path": "/api/v1/auth/login",
+            "json": {
+              "phone": "13800138000",
+              "code": "123456"
+            },
+            "expect_status": 200
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/feed",
+            "expect_status": 200
+          }
+        ]
+      }
+    ]
+  },
+  "plan": {
+    "plan_id": "PLAN-XHS-FIXTURE-1",
+    "revision": 1,
+    "tasks": [
+      {
+        "id": "T-CONTRACT",
+        "title": "定义 小红书图文种草社区 MVP 接口契约与数据模型",
+        "description": "统一接口字段、错误码与数据一致性规则，供前后端并行实现与验证对照。",
+        "requirement_ids": [
+          "REQ-ACC-01",
+          "REQ-PUB-01",
+          "REQ-CMP-01",
+          "REQ-INT-01",
+          "REQ-FEED-01"
+        ],
+        "module_ids": [
+          "MOD-AUTH",
+          "MOD-NOTE",
+          "MOD-MODERATION",
+          "MOD-INTERACTION",
+          "MOD-FEED"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "support",
+        "stage": "design",
+        "role": "backend",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-CONTRACT",
+            "type": "design_contract",
+            "description": "小红书图文种草社区 MVP 接口契约与数据规则基线"
+          }
+        ],
+        "acceptance": [
+          "全部接口入参、出参与错误码定义写入契约",
+          "数据实体与一致性约束可供下游实现直接消费"
+        ],
+        "depends_on": [],
+        "priority": 0,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "梳理规格接口与数据实体契约"
+        },
+        "target_files": [
+          "requirements.txt",
+          "app/__init__.py",
+          "app/db.py",
+          "app/schemas.py",
+          "app/main.py",
+          "app/routers/__init__.py",
+          "app/services/__init__.py",
+          "static/index.html"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-ACC-01-API",
+        "title": "实现用户手机号/验证码登录与写操作…接口",
+        "description": "完成需求 REQ-ACC-01「用户手机号/验证码登录与写操作鉴权保护」对应的业务接口、数据持久化与异常处理。",
+        "requirement_ids": [
+          "REQ-ACC-01"
+        ],
+        "module_ids": [
+          "MOD-AUTH"
+        ],
+        "design_refs": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "backend",
+        "inputs": [
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-ACC-01-API",
+            "type": "implementation",
+            "description": "用户手机号/验证码登录与写操作鉴权保护 的服务端接口实现"
+          }
+        ],
+        "acceptance": [
+          "未登录用户可访问公开 Feed 与笔记详情",
+          "调用发布/点赞/收藏/评论接口返回 401 且不写入业务表。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "依据已冻结的接口契约与数据规则实现"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 8,
+          "unit": "人时",
+          "basis": "依据需求 REQ-ACC-01 业务规则与接口复杂度"
+        },
+        "target_files": [
+          "app/services/auth_service.py",
+          "app/routers/auth.py"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-ACC-01-UI",
+        "title": "开发用户手机号/验证码登录与写操作…界面",
+        "description": "实现需求 REQ-ACC-01「用户手机号/验证码登录与写操作鉴权保护」对应的页面视图、表单校验、加载与异常提示。",
+        "requirement_ids": [
+          "REQ-ACC-01"
+        ],
+        "module_ids": [],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "frontend",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-ACC-01-UI",
+            "type": "implementation",
+            "description": "用户手机号/验证码登录与写操作鉴权保护 的前端页面实现"
+          }
+        ],
+        "acceptance": [
+          "未登录用户可访问公开 Feed 与笔记详情（界面状态与错误提示可操作）"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "按契约字段并行开发前端交互与状态"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 6,
+          "unit": "人时",
+          "basis": "依据需求 REQ-ACC-01 交互视图与状态处理"
+        },
+        "target_files": [
+          "static/modules/auth.js"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-ACC-01-VERIFY",
+        "title": "验证用户手机号/验证码登录与写操作…",
+        "description": "对照需求 REQ-ACC-01「用户手机号/验证码登录与写操作鉴权保护」的验收条件验证正常路径、权限与失败处理。",
+        "requirement_ids": [
+          "REQ-ACC-01"
+        ],
+        "module_ids": [
+          "MOD-AUTH"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-ACC-01-API/O-REQ-ACC-01-API",
+            "type": "implementation"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-ACC-01-UI/O-REQ-ACC-01-UI",
+            "type": "implementation"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-ACC-01-VERIFY",
+            "type": "verification_report",
+            "description": "需求 REQ-ACC-01 验收测试报告"
+          }
+        ],
+        "acceptance": [
+          "未登录用户可访问公开 Feed 与笔记详情",
+          "调用发布/点赞/收藏/评论接口返回 401 且不写入业务表。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-REQ-ACC-01-API",
+            "reason": "需要可调用的服务端接口实现"
+          },
+          {
+            "task_id": "T-REQ-ACC-01-UI",
+            "reason": "需要可操作的前端界面实现"
+          }
+        ],
+        "priority": 2,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "覆盖需求 REQ-ACC-01 正常与边界测试"
+        },
+        "target_files": [],
+        "test_files": [
+          "tests/test_auth.py"
+        ]
+      },
+      {
+        "id": "T-REQ-PUB-01-API",
+        "title": "实现图文笔记创建草稿、预签名直传图…接口",
+        "description": "完成需求 REQ-PUB-01「图文笔记创建草稿、预签名直传图片与提交审核发布」对应的业务接口、数据持久化与异常处理。",
+        "requirement_ids": [
+          "REQ-PUB-01"
+        ],
+        "module_ids": [
+          "MOD-NOTE"
+        ],
+        "design_refs": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "backend",
+        "inputs": [
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-PUB-01-API",
+            "type": "implementation",
+            "description": "图文笔记创建草稿、预签名直传图片与提交审核发布 的服务端接口实现"
+          }
+        ],
+        "acceptance": [
+          "标题/正文非空且至少 1 张 ready 图片方可发布",
+          "媒体未就绪返回 409 MEDIA_NOT_READY",
+          "重复调用 publish 幂等返回 200。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "依据已冻结的接口契约与数据规则实现"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 8,
+          "unit": "人时",
+          "basis": "依据需求 REQ-PUB-01 业务规则与接口复杂度"
+        },
+        "target_files": [
+          "app/services/note_service.py",
+          "app/routers/notes.py"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-PUB-01-UI",
+        "title": "开发图文笔记创建草稿、预签名直传图…界面",
+        "description": "实现需求 REQ-PUB-01「图文笔记创建草稿、预签名直传图片与提交审核发布」对应的页面视图、表单校验、加载与异常提示。",
+        "requirement_ids": [
+          "REQ-PUB-01"
+        ],
+        "module_ids": [],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "frontend",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-PUB-01-UI",
+            "type": "implementation",
+            "description": "图文笔记创建草稿、预签名直传图片与提交审核发布 的前端页面实现"
+          }
+        ],
+        "acceptance": [
+          "标题/正文非空且至少 1 张 ready 图片方可发布（界面状态与错误提示可操作）"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "按契约字段并行开发前端交互与状态"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 6,
+          "unit": "人时",
+          "basis": "依据需求 REQ-PUB-01 交互视图与状态处理"
+        },
+        "target_files": [
+          "static/modules/publish.js"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-PUB-01-VERIFY",
+        "title": "验证图文笔记创建草稿、预签名直传图…",
+        "description": "对照需求 REQ-PUB-01「图文笔记创建草稿、预签名直传图片与提交审核发布」的验收条件验证正常路径、权限与失败处理。",
+        "requirement_ids": [
+          "REQ-PUB-01"
+        ],
+        "module_ids": [
+          "MOD-NOTE"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-PUB-01-API/O-REQ-PUB-01-API",
+            "type": "implementation"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-PUB-01-UI/O-REQ-PUB-01-UI",
+            "type": "implementation"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-PUB-01-VERIFY",
+            "type": "verification_report",
+            "description": "需求 REQ-PUB-01 验收测试报告"
+          }
+        ],
+        "acceptance": [
+          "标题/正文非空且至少 1 张 ready 图片方可发布",
+          "媒体未就绪返回 409 MEDIA_NOT_READY",
+          "重复调用 publish 幂等返回 200。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-REQ-PUB-01-API",
+            "reason": "需要可调用的服务端接口实现"
+          },
+          {
+            "task_id": "T-REQ-PUB-01-UI",
+            "reason": "需要可操作的前端界面实现"
+          }
+        ],
+        "priority": 2,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "覆盖需求 REQ-PUB-01 正常与边界测试"
+        },
+        "target_files": [],
+        "test_files": [
+          "tests/test_notes_publish.py"
+        ]
+      },
+      {
+        "id": "T-REQ-CMP-01-API",
+        "title": "实现内容敏感词拦截、机审回调状态流…接口",
+        "description": "完成需求 REQ-CMP-01「内容敏感词拦截、机审回调状态流转与 pending 落地页隔离」对应的业务接口、数据持久化与异常处理。",
+        "requirement_ids": [
+          "REQ-CMP-01"
+        ],
+        "module_ids": [
+          "MOD-MODERATION"
+        ],
+        "design_refs": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "backend",
+        "inputs": [
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-CMP-01-API",
+            "type": "implementation",
+            "description": "内容敏感词拦截、机审回调状态流转与 pending 落地页隔离 的服务端接口实现"
+          }
+        ],
+        "acceptance": [
+          "非作者访问 pending/rejected 笔记统一返回 404",
+          "作者访问 pending 详情返回 200 并展示「审核中」且不渲染互动组件。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "依据已冻结的接口契约与数据规则实现"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 8,
+          "unit": "人时",
+          "basis": "依据需求 REQ-CMP-01 业务规则与接口复杂度"
+        },
+        "target_files": [
+          "app/services/moderation_service.py",
+          "app/routers/moderation.py"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-CMP-01-UI",
+        "title": "开发内容敏感词拦截、机审回调状态流…界面",
+        "description": "实现需求 REQ-CMP-01「内容敏感词拦截、机审回调状态流转与 pending 落地页隔离」对应的页面视图、表单校验、加载与异常提示。",
+        "requirement_ids": [
+          "REQ-CMP-01"
+        ],
+        "module_ids": [],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "frontend",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-CMP-01-UI",
+            "type": "implementation",
+            "description": "内容敏感词拦截、机审回调状态流转与 pending 落地页隔离 的前端页面实现"
+          }
+        ],
+        "acceptance": [
+          "非作者访问 pending/rejected 笔记统一返回 404（界面状态与错误提示可操作）"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "按契约字段并行开发前端交互与状态"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 6,
+          "unit": "人时",
+          "basis": "依据需求 REQ-CMP-01 交互视图与状态处理"
+        },
+        "target_files": [
+          "static/modules/moderation_badge.js"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-CMP-01-VERIFY",
+        "title": "验证内容敏感词拦截、机审回调状态流…",
+        "description": "对照需求 REQ-CMP-01「内容敏感词拦截、机审回调状态流转与 pending 落地页隔离」的验收条件验证正常路径、权限与失败处理。",
+        "requirement_ids": [
+          "REQ-CMP-01"
+        ],
+        "module_ids": [
+          "MOD-MODERATION"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-CMP-01-API/O-REQ-CMP-01-API",
+            "type": "implementation"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-CMP-01-UI/O-REQ-CMP-01-UI",
+            "type": "implementation"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-CMP-01-VERIFY",
+            "type": "verification_report",
+            "description": "需求 REQ-CMP-01 验收测试报告"
+          }
+        ],
+        "acceptance": [
+          "非作者访问 pending/rejected 笔记统一返回 404",
+          "作者访问 pending 详情返回 200 并展示「审核中」且不渲染互动组件。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-REQ-CMP-01-API",
+            "reason": "需要可调用的服务端接口实现"
+          },
+          {
+            "task_id": "T-REQ-CMP-01-UI",
+            "reason": "需要可操作的前端界面实现"
+          }
+        ],
+        "priority": 2,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "覆盖需求 REQ-CMP-01 正常与边界测试"
+        },
+        "target_files": [],
+        "test_files": [
+          "tests/test_moderation.py"
+        ]
+      },
+      {
+        "id": "T-REQ-INT-01-API",
+        "title": "实现公开笔记的点赞、收藏幂等操作与…接口",
+        "description": "完成需求 REQ-INT-01「公开笔记的点赞、收藏幂等操作与评论列表查询」对应的业务接口、数据持久化与异常处理。",
+        "requirement_ids": [
+          "REQ-INT-01"
+        ],
+        "module_ids": [
+          "MOD-INTERACTION"
+        ],
+        "design_refs": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "backend",
+        "inputs": [
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-INT-01-API",
+            "type": "implementation",
+            "description": "公开笔记的点赞、收藏幂等操作与评论列表查询 的服务端接口实现"
+          }
+        ],
+        "acceptance": [
+          "重复点赞/收藏仅生效一次",
+          "写后 5 秒内计数收敛，定时对账后与关系表完全一致",
+          "评论长度默认上限 1000 字。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "依据已冻结的接口契约与数据规则实现"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 8,
+          "unit": "人时",
+          "basis": "依据需求 REQ-INT-01 业务规则与接口复杂度"
+        },
+        "target_files": [
+          "app/services/interaction_service.py",
+          "app/routers/interactions.py"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-INT-01-UI",
+        "title": "开发公开笔记的点赞、收藏幂等操作与…界面",
+        "description": "实现需求 REQ-INT-01「公开笔记的点赞、收藏幂等操作与评论列表查询」对应的页面视图、表单校验、加载与异常提示。",
+        "requirement_ids": [
+          "REQ-INT-01"
+        ],
+        "module_ids": [],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "frontend",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-INT-01-UI",
+            "type": "implementation",
+            "description": "公开笔记的点赞、收藏幂等操作与评论列表查询 的前端页面实现"
+          }
+        ],
+        "acceptance": [
+          "重复点赞/收藏仅生效一次（界面状态与错误提示可操作）"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "按契约字段并行开发前端交互与状态"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 6,
+          "unit": "人时",
+          "basis": "依据需求 REQ-INT-01 交互视图与状态处理"
+        },
+        "target_files": [
+          "static/modules/interaction.js"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-INT-01-VERIFY",
+        "title": "验证公开笔记的点赞、收藏幂等操作与…",
+        "description": "对照需求 REQ-INT-01「公开笔记的点赞、收藏幂等操作与评论列表查询」的验收条件验证正常路径、权限与失败处理。",
+        "requirement_ids": [
+          "REQ-INT-01"
+        ],
+        "module_ids": [
+          "MOD-INTERACTION"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-INT-01-API/O-REQ-INT-01-API",
+            "type": "implementation"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-INT-01-UI/O-REQ-INT-01-UI",
+            "type": "implementation"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-INT-01-VERIFY",
+            "type": "verification_report",
+            "description": "需求 REQ-INT-01 验收测试报告"
+          }
+        ],
+        "acceptance": [
+          "重复点赞/收藏仅生效一次",
+          "写后 5 秒内计数收敛，定时对账后与关系表完全一致",
+          "评论长度默认上限 1000 字。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-REQ-INT-01-API",
+            "reason": "需要可调用的服务端接口实现"
+          },
+          {
+            "task_id": "T-REQ-INT-01-UI",
+            "reason": "需要可操作的前端界面实现"
+          }
+        ],
+        "priority": 2,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "覆盖需求 REQ-INT-01 正常与边界测试"
+        },
+        "target_files": [],
+        "test_files": [
+          "tests/test_interactions.py"
+        ]
+      },
+      {
+        "id": "T-REQ-FEED-01-API",
+        "title": "实现双列瀑布流发现页游标分页与标题…接口",
+        "description": "完成需求 REQ-FEED-01「双列瀑布流发现页游标分页与标题/标签关键词搜索」对应的业务接口、数据持久化与异常处理。",
+        "requirement_ids": [
+          "REQ-FEED-01"
+        ],
+        "module_ids": [
+          "MOD-FEED"
+        ],
+        "design_refs": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "backend",
+        "inputs": [
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-FEED-01-API",
+            "type": "implementation",
+            "description": "双列瀑布流发现页游标分页与标题/标签关键词搜索 的服务端接口实现"
+          }
+        ],
+        "acceptance": [
+          "连续翻页无重复笔记",
+          "仅展示 published 状态笔记",
+          "搜索支持按关键词与标签筛选并按时间窗热度排序。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "依据已冻结的接口契约与数据规则实现"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 8,
+          "unit": "人时",
+          "basis": "依据需求 REQ-FEED-01 业务规则与接口复杂度"
+        },
+        "target_files": [
+          "app/services/feed_service.py",
+          "app/routers/feed.py"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-FEED-01-UI",
+        "title": "开发双列瀑布流发现页游标分页与标题…界面",
+        "description": "实现需求 REQ-FEED-01「双列瀑布流发现页游标分页与标题/标签关键词搜索」对应的页面视图、表单校验、加载与异常提示。",
+        "requirement_ids": [
+          "REQ-FEED-01"
+        ],
+        "module_ids": [],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "frontend",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-CONTRACT/O-CONTRACT",
+            "type": "design_contract"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-FEED-01-UI",
+            "type": "implementation",
+            "description": "双列瀑布流发现页游标分页与标题/标签关键词搜索 的前端页面实现"
+          }
+        ],
+        "acceptance": [
+          "连续翻页无重复笔记（界面状态与错误提示可操作）"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "按契约字段并行开发前端交互与状态"
+          }
+        ],
+        "priority": 1,
+        "estimated_effort": {
+          "value": 6,
+          "unit": "人时",
+          "basis": "依据需求 REQ-FEED-01 交互视图与状态处理"
+        },
+        "target_files": [
+          "static/modules/feed.js"
+        ],
+        "test_files": []
+      },
+      {
+        "id": "T-REQ-FEED-01-VERIFY",
+        "title": "验证双列瀑布流发现页游标分页与标题…",
+        "description": "对照需求 REQ-FEED-01「双列瀑布流发现页游标分页与标题/标签关键词搜索」的验收条件验证正常路径、权限与失败处理。",
+        "requirement_ids": [
+          "REQ-FEED-01"
+        ],
+        "module_ids": [
+          "MOD-FEED"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "inputs": [
+          {
+            "source": "design",
+            "ref": "P-01",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-02",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-03",
+            "type": "design_contract"
+          },
+          {
+            "source": "design",
+            "ref": "P-04",
+            "type": "design_contract"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-FEED-01-API/O-REQ-FEED-01-API",
+            "type": "implementation"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-FEED-01-UI/O-REQ-FEED-01-UI",
+            "type": "implementation"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-REQ-FEED-01-VERIFY",
+            "type": "verification_report",
+            "description": "需求 REQ-FEED-01 验收测试报告"
+          }
+        ],
+        "acceptance": [
+          "连续翻页无重复笔记",
+          "仅展示 published 状态笔记",
+          "搜索支持按关键词与标签筛选并按时间窗热度排序。"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-REQ-FEED-01-API",
+            "reason": "需要可调用的服务端接口实现"
+          },
+          {
+            "task_id": "T-REQ-FEED-01-UI",
+            "reason": "需要可操作的前端界面实现"
+          }
+        ],
+        "priority": 2,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "覆盖需求 REQ-FEED-01 正常与边界测试"
+        },
+        "target_files": [],
+        "test_files": [
+          "tests/test_feed.py"
+        ]
+      },
+      {
+        "id": "T-E2E",
+        "title": "端到端联调与 小红书图文种草社区 MVP 整体验收",
+        "description": "串联 小红书图文种草社区 MVP 全部核心业务链路，验证跨模块数据一致性与交付质量。",
+        "requirement_ids": [
+          "REQ-ACC-01",
+          "REQ-PUB-01",
+          "REQ-CMP-01",
+          "REQ-INT-01",
+          "REQ-FEED-01"
+        ],
+        "module_ids": [
+          "MOD-AUTH",
+          "MOD-NOTE",
+          "MOD-MODERATION",
+          "MOD-INTERACTION",
+          "MOD-FEED"
+        ],
+        "design_refs": [
+          "P-01",
+          "P-02",
+          "P-03",
+          "P-04"
+        ],
+        "kind": "integration",
+        "stage": "integrate",
+        "role": "qa",
+        "inputs": [
+          {
+            "source": "task_output",
+            "ref": "T-REQ-ACC-01-VERIFY/O-REQ-ACC-01-VERIFY",
+            "type": "verification_report"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-PUB-01-VERIFY/O-REQ-PUB-01-VERIFY",
+            "type": "verification_report"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-CMP-01-VERIFY/O-REQ-CMP-01-VERIFY",
+            "type": "verification_report"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-INT-01-VERIFY/O-REQ-INT-01-VERIFY",
+            "type": "verification_report"
+          },
+          {
+            "source": "task_output",
+            "ref": "T-REQ-FEED-01-VERIFY/O-REQ-FEED-01-VERIFY",
+            "type": "verification_report"
+          }
+        ],
+        "outputs": [
+          {
+            "id": "O-E2E",
+            "type": "integration_report",
+            "description": "小红书图文种草社区 MVP 端到端集成验收报告"
+          }
+        ],
+        "acceptance": [
+          "串联 5 项需求的完整端到端流程全部通过并保留测试记录"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-REQ-ACC-01-VERIFY",
+            "reason": "依赖各模块验证报告全部通过"
+          },
+          {
+            "task_id": "T-REQ-PUB-01-VERIFY",
+            "reason": "依赖各模块验证报告全部通过"
+          },
+          {
+            "task_id": "T-REQ-CMP-01-VERIFY",
+            "reason": "依赖各模块验证报告全部通过"
+          },
+          {
+            "task_id": "T-REQ-INT-01-VERIFY",
+            "reason": "依赖各模块验证报告全部通过"
+          },
+          {
+            "task_id": "T-REQ-FEED-01-VERIFY",
+            "reason": "依赖各模块验证报告全部通过"
+          }
+        ],
+        "priority": 3,
+        "estimated_effort": {
+          "value": 4,
+          "unit": "人时",
+          "basis": "端到端联调与回归验收"
+        },
+        "target_files": [],
+        "test_files": [
+          "tests/test_xhs_e2e_smoke.py"
+        ]
+      }
+    ],
+    "workstreams": [
+      {
+        "id": "WP1",
+        "title": "接口契约与数据基座",
+        "summary": "统一接口字段、错误码顺序与数据实体一致性规范，为下游模块提供前置契约。",
+        "task_ids": [
+          "T-CONTRACT"
+        ],
+        "layer": 0
+      },
+      {
+        "id": "WP2",
+        "title": "用户手机号/验证码登录与写操作鉴权保护",
+        "summary": "围绕 REQ-ACC-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+        "task_ids": [
+          "T-REQ-ACC-01-API",
+          "T-REQ-ACC-01-UI"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP3",
+        "title": "图文笔记创建草稿、预签名直传图片与提交审核…",
+        "summary": "围绕 REQ-PUB-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+        "task_ids": [
+          "T-REQ-PUB-01-API",
+          "T-REQ-PUB-01-UI"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP4",
+        "title": "内容敏感词拦截、机审回调状态流转与 pen…",
+        "summary": "围绕 REQ-CMP-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+        "task_ids": [
+          "T-REQ-CMP-01-API",
+          "T-REQ-CMP-01-UI"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP5",
+        "title": "公开笔记的点赞、收藏幂等操作与评论列表查询",
+        "summary": "围绕 REQ-INT-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+        "task_ids": [
+          "T-REQ-INT-01-API",
+          "T-REQ-INT-01-UI"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP6",
+        "title": "双列瀑布流发现页游标分页与标题/标签关键词…",
+        "summary": "围绕 REQ-FEED-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+        "task_ids": [
+          "T-REQ-FEED-01-API",
+          "T-REQ-FEED-01-UI"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP7",
+        "title": "测试验证与端到端联调",
+        "summary": "完成模块级功能验证与跨模块端到端整体验收（共 6 项）。",
+        "task_ids": [
+          "T-REQ-ACC-01-VERIFY",
+          "T-REQ-PUB-01-VERIFY",
+          "T-REQ-CMP-01-VERIFY",
+          "T-REQ-INT-01-VERIFY",
+          "T-REQ-FEED-01-VERIFY",
+          "T-E2E"
+        ],
+        "layer": 2
+      }
+    ]
+  }
+}

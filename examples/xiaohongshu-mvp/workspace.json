@@ -7,8 +7,8 @@
     "status": "complete",
     "stage": "confirmation",
     "sequence": 12,
-    "created_at": "2026-12-03T03:40:43.575478+00:00",
-    "updated_at": "2026-12-03T03:40:43.575478+00:00",
+    "created_at": "2026-12-03T07:54:36.170290+00:00",
+    "updated_at": "2026-12-03T07:54:36.170290+00:00",
     "spec": {
       "schema_version": "1.0",
       "spec_id": "SPEC-XHSMVP01",
@@ -64,22 +64,37 @@
       "modules": [
         {
           "id": "MOD-AUTH",
+          "requirement_ids": [
+            "REQ-ACC-01"
+          ],
           "responsibility": "账号登录、Token 签发与网关统一鉴权"
         },
         {
           "id": "MOD-NOTE",
+          "requirement_ids": [
+            "REQ-PUB-01"
+          ],
           "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
         },
         {
           "id": "MOD-MODERATION",
+          "requirement_ids": [
+            "REQ-CMP-01"
+          ],
           "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
         },
         {
           "id": "MOD-INTERACTION",
+          "requirement_ids": [
+            "REQ-INT-01"
+          ],
           "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
         },
         {
           "id": "MOD-FEED",
+          "requirement_ids": [
+            "REQ-FEED-01"
+          ],
           "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
         }
       ],
@@ -382,7 +397,7 @@
         "sender": "human",
         "speaker": "你",
         "text": "为我设计一个小红书软件",
-        "timestamp": "2026-12-03T03:40:43.575478+00:00"
+        "timestamp": "2026-12-03T07:54:36.170290+00:00"
       }
     ],
     "review_history": [
@@ -391,21 +406,21 @@
         "action": "confirmed",
         "note": "确认 P0 需求范围与验收标准",
         "version": 1,
-        "timestamp": "2026-12-03T03:40:43.575478+00:00"
+        "timestamp": "2026-12-03T07:54:36.170290+00:00"
       },
       {
         "stage": "product",
         "action": "confirmed",
         "note": "确认核心页面流与 pending 审核态设计",
         "version": 1,
-        "timestamp": "2026-12-03T03:40:43.575478+00:00"
+        "timestamp": "2026-12-03T07:54:36.170290+00:00"
       }
     ],
     "stages": {
       "requirements": {
         "epoch": 1,
         "confirmed": true,
-        "confirmed_at": "2026-12-03T03:40:43.575478+00:00",
+        "confirmed_at": "2026-12-03T07:54:36.170290+00:00",
         "confirmation_note": "确认 P0 需求范围与验收标准",
         "draft": {
           "summary": "需求分析已收敛：确立 5 项 P0 核心需求与可验证验收标准。",
@@ -464,22 +479,37 @@
             "modules": [
               {
                 "id": "MOD-AUTH",
+                "requirement_ids": [
+                  "REQ-ACC-01"
+                ],
                 "responsibility": "账号登录、Token 签发与网关统一鉴权"
               },
               {
                 "id": "MOD-NOTE",
+                "requirement_ids": [
+                  "REQ-PUB-01"
+                ],
                 "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
               },
               {
                 "id": "MOD-MODERATION",
+                "requirement_ids": [
+                  "REQ-CMP-01"
+                ],
                 "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
               },
               {
                 "id": "MOD-INTERACTION",
+                "requirement_ids": [
+                  "REQ-INT-01"
+                ],
                 "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
               },
               {
                 "id": "MOD-FEED",
+                "requirement_ids": [
+                  "REQ-FEED-01"
+                ],
                 "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
               }
             ],
@@ -546,7 +576,18 @@
           "questions": [],
           "disagreements": [],
           "decision_requests": [],
-          "vote_results": []
+          "vote_results": [],
+          "requirement_keywords": [
+            "双列瀑布流发现",
+            "图文笔记发布",
+            "手机号验证码登录",
+            "点赞收藏评论互动",
+            "关键词搜索与标签",
+            "个人主页与草稿箱",
+            "内容安全审核",
+            "首屏加载 < 1.5s",
+            "MVP 核心闭环"
+          ]
         },
         "review": {
           "passed": true,
@@ -607,7 +648,7 @@
       "product": {
         "epoch": 1,
         "confirmed": true,
-        "confirmed_at": "2026-12-03T03:40:43.575478+00:00",
+        "confirmed_at": "2026-12-03T07:54:36.170290+00:00",
         "confirmation_note": "确认核心页面流与 pending 审核态设计",
         "draft": {
           "summary": "产品设计已收敛：完成四大核心页面流、发布审核落地页与 v0.1/v0.2 切片边界。",
@@ -666,22 +707,37 @@
             "modules": [
               {
                 "id": "MOD-AUTH",
+                "requirement_ids": [
+                  "REQ-ACC-01"
+                ],
                 "responsibility": "账号登录、Token 签发与网关统一鉴权"
               },
               {
                 "id": "MOD-NOTE",
+                "requirement_ids": [
+                  "REQ-PUB-01"
+                ],
                 "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
               },
               {
                 "id": "MOD-MODERATION",
+                "requirement_ids": [
+                  "REQ-CMP-01"
+                ],
                 "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
               },
               {
                 "id": "MOD-INTERACTION",
+                "requirement_ids": [
+                  "REQ-INT-01"
+                ],
                 "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
               },
               {
                 "id": "MOD-FEED",
+                "requirement_ids": [
+                  "REQ-FEED-01"
+                ],
                 "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
               }
             ],
@@ -821,7 +877,7 @@
       "architecture": {
         "epoch": 1,
         "confirmed": true,
-        "confirmed_at": "2026-12-03T03:40:43.575478+00:00",
+        "confirmed_at": "2026-12-03T07:54:36.170290+00:00",
         "confirmation_note": "确认模块化单体与核心数据契约",
         "draft": {
           "summary": "系统架构已收敛：确定模块化单体、核心数据模型、错误码顺序与高并发计数策略。",
@@ -880,22 +936,37 @@
             "modules": [
               {
                 "id": "MOD-AUTH",
+                "requirement_ids": [
+                  "REQ-ACC-01"
+                ],
                 "responsibility": "账号登录、Token 签发与网关统一鉴权"
               },
               {
                 "id": "MOD-NOTE",
+                "requirement_ids": [
+                  "REQ-PUB-01"
+                ],
                 "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
               },
               {
                 "id": "MOD-MODERATION",
+                "requirement_ids": [
+                  "REQ-CMP-01"
+                ],
                 "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
               },
               {
                 "id": "MOD-INTERACTION",
+                "requirement_ids": [
+                  "REQ-INT-01"
+                ],
                 "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
               },
               {
                 "id": "MOD-FEED",
+                "requirement_ids": [
+                  "REQ-FEED-01"
+                ],
                 "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
               }
             ],
@@ -1023,7 +1094,7 @@
     },
     "executions": [
       {
-        "id": "NX-27fe93907ce8",
+        "id": "NX-5a7373b827de",
         "key": "requirements:1:v0:d0:product",
         "stage_id": "requirements",
         "node_id": "collaborate",
@@ -1033,8 +1104,8 @@
           "focus": "明确目标人群、产品范围和排除项"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "id": "requirements:1:v0:d0:product",
           "role": {
@@ -1060,7 +1131,7 @@
         }
       },
       {
-        "id": "NX-24c468aa6596",
+        "id": "NX-50cc85caa6af",
         "key": "requirements:1:v0:d0:requirements",
         "stage_id": "requirements",
         "node_id": "collaborate",
@@ -1070,8 +1141,8 @@
           "focus": "提炼需求来源、业务规则和验收条件"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "id": "requirements:1:v0:d0:requirements",
           "role": {
@@ -1097,7 +1168,7 @@
         }
       },
       {
-        "id": "NX-892ced1a528b",
+        "id": "NX-4e5f512e041d",
         "key": "requirements:1:v0:generate",
         "stage_id": "requirements",
         "node_id": "generate",
@@ -1107,8 +1178,8 @@
           "focus": "主持议题、安排并行与接力任务并收束提案"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "summary": "需求分析已收敛：确立 5 项 P0 核心需求与可验证验收标准。",
           "spec": {
@@ -1166,22 +1237,37 @@
             "modules": [
               {
                 "id": "MOD-AUTH",
+                "requirement_ids": [
+                  "REQ-ACC-01"
+                ],
                 "responsibility": "账号登录、Token 签发与网关统一鉴权"
               },
               {
                 "id": "MOD-NOTE",
+                "requirement_ids": [
+                  "REQ-PUB-01"
+                ],
                 "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
               },
               {
                 "id": "MOD-MODERATION",
+                "requirement_ids": [
+                  "REQ-CMP-01"
+                ],
                 "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
               },
               {
                 "id": "MOD-INTERACTION",
+                "requirement_ids": [
+                  "REQ-INT-01"
+                ],
                 "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
               },
               {
                 "id": "MOD-FEED",
+                "requirement_ids": [
+                  "REQ-FEED-01"
+                ],
                 "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
               }
             ],
@@ -1248,11 +1334,22 @@
           "questions": [],
           "disagreements": [],
           "decision_requests": [],
-          "vote_results": []
+          "vote_results": [],
+          "requirement_keywords": [
+            "双列瀑布流发现",
+            "图文笔记发布",
+            "手机号验证码登录",
+            "点赞收藏评论互动",
+            "关键词搜索与标签",
+            "个人主页与草稿箱",
+            "内容安全审核",
+            "首屏加载 < 1.5s",
+            "MVP 核心闭环"
+          ]
         }
       },
       {
-        "id": "NX-27701579b8e0",
+        "id": "NX-4084fba293d4",
         "key": "requirements:1:v0:review",
         "stage_id": "requirements",
         "node_id": "review",
@@ -1262,8 +1359,8 @@
           "focus": "独立复核结论、证据和阻断项"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "passed": true,
           "summary": "requirements 阶段审查通过，无阻断项。",
@@ -1271,7 +1368,7 @@
         }
       },
       {
-        "id": "NX-79c282cdefed",
+        "id": "NX-4dae44e14527",
         "key": "product:1:v0:d0:product",
         "stage_id": "product",
         "node_id": "collaborate",
@@ -1281,8 +1378,8 @@
           "focus": "明确目标人群、产品范围和排除项"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "id": "product:1:v0:d0:product",
           "role": {
@@ -1308,7 +1405,7 @@
         }
       },
       {
-        "id": "NX-a4eb4822fd6f",
+        "id": "NX-93be8d4dc69b",
         "key": "product:1:v0:d0:tester",
         "stage_id": "product",
         "node_id": "collaborate",
@@ -1318,8 +1415,8 @@
           "focus": "检查验收条件、异常场景和证据"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "id": "product:1:v0:d0:tester",
           "role": {
@@ -1345,7 +1442,7 @@
         }
       },
       {
-        "id": "NX-07ba163b6868",
+        "id": "NX-7d42e4ad8824",
         "key": "product:1:v0:generate",
         "stage_id": "product",
         "node_id": "generate",
@@ -1355,8 +1452,8 @@
           "focus": "主持议题、安排并行与接力任务并收束提案"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "summary": "产品设计已收敛：完成四大核心页面流、发布审核落地页与 v0.1/v0.2 切片边界。",
           "spec": {
@@ -1414,22 +1511,37 @@
             "modules": [
               {
                 "id": "MOD-AUTH",
+                "requirement_ids": [
+                  "REQ-ACC-01"
+                ],
                 "responsibility": "账号登录、Token 签发与网关统一鉴权"
               },
               {
                 "id": "MOD-NOTE",
+                "requirement_ids": [
+                  "REQ-PUB-01"
+                ],
                 "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
               },
               {
                 "id": "MOD-MODERATION",
+                "requirement_ids": [
+                  "REQ-CMP-01"
+                ],
                 "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
               },
               {
                 "id": "MOD-INTERACTION",
+                "requirement_ids": [
+                  "REQ-INT-01"
+                ],
                 "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
               },
               {
                 "id": "MOD-FEED",
+                "requirement_ids": [
+                  "REQ-FEED-01"
+                ],
                 "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
               }
             ],
@@ -1512,7 +1624,7 @@
         }
       },
       {
-        "id": "NX-3cd16e2bf091",
+        "id": "NX-8140c2a06de5",
         "key": "product:1:v0:review",
         "stage_id": "product",
         "node_id": "review",
@@ -1522,8 +1634,8 @@
           "focus": "独立复核结论、证据和阻断项"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "passed": true,
           "summary": "product 阶段审查通过，无阻断项。",
@@ -1531,7 +1643,7 @@
         }
       },
       {
-        "id": "NX-6821decbaed0",
+        "id": "NX-b5cbcc0336e3",
         "key": "architecture:1:v0:d0:architect",
         "stage_id": "architecture",
         "node_id": "collaborate",
@@ -1541,8 +1653,8 @@
           "focus": "设计模块、数据约束与接口"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "id": "architecture:1:v0:d0:architect",
           "role": {
@@ -1568,7 +1680,7 @@
         }
       },
       {
-        "id": "NX-bd2b0dad9cbe",
+        "id": "NX-8f02f6b875b1",
         "key": "architecture:1:v0:d0:developer",
         "stage_id": "architecture",
         "node_id": "collaborate",
@@ -1578,8 +1690,8 @@
           "focus": "说明实现边界、技术风险与可行条件"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "id": "architecture:1:v0:d0:developer",
           "role": {
@@ -1605,7 +1717,7 @@
         }
       },
       {
-        "id": "NX-be3ae417cd93",
+        "id": "NX-4fcbdc50995a",
         "key": "architecture:1:v0:generate",
         "stage_id": "architecture",
         "node_id": "generate",
@@ -1615,8 +1727,8 @@
           "focus": "主持议题、安排并行与接力任务并收束提案"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "summary": "系统架构已收敛：确定模块化单体、核心数据模型、错误码顺序与高并发计数策略。",
           "spec": {
@@ -1674,22 +1786,37 @@
             "modules": [
               {
                 "id": "MOD-AUTH",
+                "requirement_ids": [
+                  "REQ-ACC-01"
+                ],
                 "responsibility": "账号登录、Token 签发与网关统一鉴权"
               },
               {
                 "id": "MOD-NOTE",
+                "requirement_ids": [
+                  "REQ-PUB-01"
+                ],
                 "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
               },
               {
                 "id": "MOD-MODERATION",
+                "requirement_ids": [
+                  "REQ-CMP-01"
+                ],
                 "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
               },
               {
                 "id": "MOD-INTERACTION",
+                "requirement_ids": [
+                  "REQ-INT-01"
+                ],
                 "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
               },
               {
                 "id": "MOD-FEED",
+                "requirement_ids": [
+                  "REQ-FEED-01"
+                ],
                 "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
               }
             ],
@@ -1760,7 +1887,7 @@
         }
       },
       {
-        "id": "NX-4790da4f88c7",
+        "id": "NX-dbd59742899c",
         "key": "architecture:1:v0:review",
         "stage_id": "architecture",
         "node_id": "review",
@@ -1770,8 +1897,8 @@
           "focus": "独立复核结论、证据和阻断项"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "passed": true,
           "summary": "architecture 阶段审查通过，无阻断项。",
@@ -1779,7 +1906,7 @@
         }
       },
       {
-        "id": "NX-335d6c369b3b",
+        "id": "NX-4498b99ee8d4",
         "key": "detailed_design:1",
         "stage_id": "detailed_design",
         "node_id": "write_design",
@@ -1789,8 +1916,8 @@
           "focus": "设计模块、数据约束与接口"
         },
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "title": "小红书图文种草社区 MVP 详细设计说明书",
           "summary": "明确小红书图文种草社区核心模块的数据实体、REST 接口契约、发布审核与互动计数处理流程及异常处理策略，指导研发与测试落地。",
@@ -2025,49 +2152,49 @@
         }
       },
       {
-        "id": "NX-3bcd56c185b5",
+        "id": "NX-9fe37eb2e0d6",
         "key": "planning:1:spec",
         "stage_id": "planning",
         "node_id": "spec_adapter",
         "role": null,
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
-          "spec_id": "SPEC-2DB43B3814",
+          "spec_id": "SPEC-6AA62C2648",
           "version": 1
         }
       },
       {
-        "id": "NX-9e266cf102bc",
+        "id": "NX-c6769a4cce74",
         "key": "planning:1:plan",
         "stage_id": "planning",
         "node_id": "plan",
         "role": null,
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
-          "plan_id": "PLAN-60605B125C",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1
         }
       },
       {
-        "id": "NX-58978bc620d6",
+        "id": "NX-c748275d1e23",
         "key": "planning:1:validate",
         "stage_id": "confirmation",
         "node_id": "validate",
         "role": null,
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
-          "validation_ref": "e081364ed7244d8ea757e908a95421d1",
-          "report_digest": "983cbf68bb7310048da1f5a6a7c5b6214dd49ce43f42df8adbb34a9ba9ea702f",
-          "plan_id": "PLAN-60605B125C",
+          "validation_ref": "ac23288400714a72a63346f07766ca87",
+          "report_digest": "6b210d40d7a40c92c8dcca368104d876ec7fc2645de93ae0ee80b1c0f3dec93e",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1,
           "plan_ref": {
-            "plan_id": "PLAN-60605B125C",
+            "plan_id": "PLAN-E56E3BEC44",
             "revision": 1
           },
           "errors": [],
@@ -2193,24 +2320,24 @@
         }
       },
       {
-        "id": "NX-48e59ee20a5b",
+        "id": "NX-d174c7073925",
         "key": "planning:1:compile",
         "stage_id": "confirmation",
         "node_id": "compile",
         "role": null,
         "status": "succeeded",
-        "started_at": "2026-12-03T03:40:43.575478+00:00",
-        "ended_at": "2026-12-03T03:40:43.575478+00:00",
+        "started_at": "2026-12-03T07:54:36.170290+00:00",
+        "ended_at": "2026-12-03T07:54:36.170290+00:00",
         "output": {
           "compiled": true,
-          "execution_plan_id": "EXE-a43cfa7af65c",
-          "plan_id": "PLAN-60605B125C",
+          "execution_plan_id": "EXE-1bc037b7e8b4",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1,
           "plan_ref": {
-            "plan_id": "PLAN-60605B125C",
+            "plan_id": "PLAN-E56E3BEC44",
             "revision": 1,
-            "execution_plan_id": "EXE-a43cfa7af65c",
-            "digest": "f56c7a14fd2f3bb98298a5ae41cf449c2b1947fcfcba4442fdd293072edd0afe"
+            "execution_plan_id": "EXE-1bc037b7e8b4",
+            "digest": "900a010f3026246602801fe67c52dd7e7daf91fdd8ba46273ab36a2301259263"
           },
           "config": {
             "max_concurrency": 2,
@@ -3204,12 +3331,12 @@
           "blocked": [],
           "schema_execution_plan": {
             "schema_version": "1.0",
-            "execution_plan_id": "EXE-a43cfa7af65c",
+            "execution_plan_id": "EXE-1bc037b7e8b4",
             "plan_ref": {
-              "plan_id": "PLAN-60605B125C",
+              "plan_id": "PLAN-E56E3BEC44",
               "revision": 1
             },
-            "spec_digest": "da8ac37ac657de3f99ebc4e5a91d62fec995168f31f5a3cd3ea1f0364d17e428",
+            "spec_digest": "9515a13e6dc50352c269e6dcbf9c26d0cfc13e9b1ed73c17b571d3badaefd1c1",
             "template_digest": "d8cc410a848afc2ba4a0853263d91d4ded28417a170636315848984fd1ada1ff",
             "config_digest": "db1e3b8fc5a91d19a377738594a77c922f4a7411fc41749708f02b003b33eaef",
             "nodes": [
@@ -3576,12 +3703,12 @@
               }
             ],
             "validation_ref": {
-              "plan_id": "PLAN-60605B125C",
+              "plan_id": "PLAN-E56E3BEC44",
               "revision": 1,
-              "report_digest": "559911e01fab6288895b05a8046105132a05399f7dc0cf649f52e2143c07ffa8"
+              "report_digest": "80d18511ea48e47d74e4108b45daf47a0266e584d0c6f7f1424f9b39db6ba8b9"
             }
           },
-          "validation_ref": "e081364ed7244d8ea757e908a95421d1"
+          "validation_ref": "ac23288400714a72a63346f07766ca87"
         }
       }
     ],
@@ -3646,22 +3773,37 @@
           "modules": [
             {
               "id": "MOD-AUTH",
+              "requirement_ids": [
+                "REQ-ACC-01"
+              ],
               "responsibility": "账号登录、Token 签发与网关统一鉴权"
             },
             {
               "id": "MOD-NOTE",
+              "requirement_ids": [
+                "REQ-PUB-01"
+              ],
               "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
             },
             {
               "id": "MOD-MODERATION",
+              "requirement_ids": [
+                "REQ-CMP-01"
+              ],
               "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
             },
             {
               "id": "MOD-INTERACTION",
+              "requirement_ids": [
+                "REQ-INT-01"
+              ],
               "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
             },
             {
               "id": "MOD-FEED",
+              "requirement_ids": [
+                "REQ-FEED-01"
+              ],
               "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
             }
           ],
@@ -3710,6 +3852,17 @@
           ]
         },
         "summary": "需求分析已收敛：确立 5 项 P0 核心需求与可验证验收标准。",
+        "requirement_keywords": [
+          "双列瀑布流发现",
+          "图文笔记发布",
+          "手机号验证码登录",
+          "点赞收藏评论互动",
+          "关键词搜索与标签",
+          "个人主页与草稿箱",
+          "内容安全审核",
+          "首屏加载 < 1.5s",
+          "MVP 核心闭环"
+        ],
         "assumptions": [
           "首版 v0.1.0 聚焦 Web / 移动端通用 REST 后端与响应式前端，不绑定原生端私有能力",
           "关注流作为可裁剪包纳入 v0.2.0，通过配置开关隔离"
@@ -3728,7 +3881,7 @@
         ],
         "vote_results": [],
         "diff": [],
-        "created_at": "2026-12-03T03:40:43.575478+00:00",
+        "created_at": "2026-12-03T07:54:36.170290+00:00",
         "superseded": false
       },
       {
@@ -3791,22 +3944,37 @@
           "modules": [
             {
               "id": "MOD-AUTH",
+              "requirement_ids": [
+                "REQ-ACC-01"
+              ],
               "responsibility": "账号登录、Token 签发与网关统一鉴权"
             },
             {
               "id": "MOD-NOTE",
+              "requirement_ids": [
+                "REQ-PUB-01"
+              ],
               "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
             },
             {
               "id": "MOD-MODERATION",
+              "requirement_ids": [
+                "REQ-CMP-01"
+              ],
               "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
             },
             {
               "id": "MOD-INTERACTION",
+              "requirement_ids": [
+                "REQ-INT-01"
+              ],
               "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
             },
             {
               "id": "MOD-FEED",
+              "requirement_ids": [
+                "REQ-FEED-01"
+              ],
               "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
             }
           ],
@@ -3885,7 +4053,7 @@
         ],
         "vote_results": [],
         "diff": [],
-        "created_at": "2026-12-03T03:40:43.575478+00:00",
+        "created_at": "2026-12-03T07:54:36.170290+00:00",
         "superseded": false
       },
       {
@@ -3948,22 +4116,37 @@
           "modules": [
             {
               "id": "MOD-AUTH",
+              "requirement_ids": [
+                "REQ-ACC-01"
+              ],
               "responsibility": "账号登录、Token 签发与网关统一鉴权"
             },
             {
               "id": "MOD-NOTE",
+              "requirement_ids": [
+                "REQ-PUB-01"
+              ],
               "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
             },
             {
               "id": "MOD-MODERATION",
+              "requirement_ids": [
+                "REQ-CMP-01"
+              ],
               "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
             },
             {
               "id": "MOD-INTERACTION",
+              "requirement_ids": [
+                "REQ-INT-01"
+              ],
               "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
             },
             {
               "id": "MOD-FEED",
+              "requirement_ids": [
+                "REQ-FEED-01"
+              ],
               "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
             }
           ],
@@ -4030,23 +4213,23 @@
         ],
         "vote_results": [],
         "diff": [],
-        "created_at": "2026-12-03T03:40:43.575478+00:00",
+        "created_at": "2026-12-03T07:54:36.170290+00:00",
         "superseded": false
       }
     ],
     "feedback": [],
     "answers": [],
     "plan_ref": {
-      "plan_id": "PLAN-60605B125C",
+      "plan_id": "PLAN-E56E3BEC44",
       "revision": 1
     },
     "validation": {
-      "validation_ref": "e081364ed7244d8ea757e908a95421d1",
-      "report_digest": "983cbf68bb7310048da1f5a6a7c5b6214dd49ce43f42df8adbb34a9ba9ea702f",
-      "plan_id": "PLAN-60605B125C",
+      "validation_ref": "ac23288400714a72a63346f07766ca87",
+      "report_digest": "6b210d40d7a40c92c8dcca368104d876ec7fc2645de93ae0ee80b1c0f3dec93e",
+      "plan_id": "PLAN-E56E3BEC44",
       "revision": 1,
       "plan_ref": {
-        "plan_id": "PLAN-60605B125C",
+        "plan_id": "PLAN-E56E3BEC44",
         "revision": 1
       },
       "errors": [],
@@ -4172,14 +4355,14 @@
     },
     "execution": {
       "compiled": true,
-      "execution_plan_id": "EXE-a43cfa7af65c",
-      "plan_id": "PLAN-60605B125C",
+      "execution_plan_id": "EXE-1bc037b7e8b4",
+      "plan_id": "PLAN-E56E3BEC44",
       "revision": 1,
       "plan_ref": {
-        "plan_id": "PLAN-60605B125C",
+        "plan_id": "PLAN-E56E3BEC44",
         "revision": 1,
-        "execution_plan_id": "EXE-a43cfa7af65c",
-        "digest": "f56c7a14fd2f3bb98298a5ae41cf449c2b1947fcfcba4442fdd293072edd0afe"
+        "execution_plan_id": "EXE-1bc037b7e8b4",
+        "digest": "900a010f3026246602801fe67c52dd7e7daf91fdd8ba46273ab36a2301259263"
       },
       "config": {
         "max_concurrency": 2,
@@ -5173,12 +5356,12 @@
       "blocked": [],
       "schema_execution_plan": {
         "schema_version": "1.0",
-        "execution_plan_id": "EXE-a43cfa7af65c",
+        "execution_plan_id": "EXE-1bc037b7e8b4",
         "plan_ref": {
-          "plan_id": "PLAN-60605B125C",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1
         },
-        "spec_digest": "da8ac37ac657de3f99ebc4e5a91d62fec995168f31f5a3cd3ea1f0364d17e428",
+        "spec_digest": "9515a13e6dc50352c269e6dcbf9c26d0cfc13e9b1ed73c17b571d3badaefd1c1",
         "template_digest": "d8cc410a848afc2ba4a0853263d91d4ded28417a170636315848984fd1ada1ff",
         "config_digest": "db1e3b8fc5a91d19a377738594a77c922f4a7411fc41749708f02b003b33eaef",
         "nodes": [
@@ -5545,129 +5728,165 @@
           }
         ],
         "validation_ref": {
-          "plan_id": "PLAN-60605B125C",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1,
-          "report_digest": "559911e01fab6288895b05a8046105132a05399f7dc0cf649f52e2143c07ffa8"
+          "report_digest": "80d18511ea48e47d74e4108b45daf47a0266e584d0c6f7f1424f9b39db6ba8b9"
         }
       },
-      "validation_ref": "e081364ed7244d8ea757e908a95421d1"
+      "validation_ref": "ac23288400714a72a63346f07766ca87"
     },
     "error": null,
     "pause_requested": false,
-    "planning_epoch": 1
+    "planning_epoch": 1,
+    "orchestration_layout": {
+      "blueprint": {
+        "BP-FANOUT": {
+          "x": 698.0,
+          "y": 45.0
+        }
+      },
+      "swimlanes": {
+        "WP3": {
+          "x": 1200.0,
+          "y": 180.0
+        },
+        "WP4": {
+          "x": 375.0,
+          "y": 358.0
+        },
+        "WP5": {
+          "x": 851.0,
+          "y": 361.0
+        },
+        "WP6": {
+          "x": 550.0,
+          "y": 580.0
+        },
+        "WP7": {
+          "x": 1246.0,
+          "y": 485.0
+        }
+      }
+    },
+    "orchestration_config": {},
+    "orchestration_custom_nodes": [],
+    "orchestration_custom_edges": [],
+    "orchestration_collapsed": {
+      "BP-FANOUT": true
+    }
   },
   "events": [
     {
-      "event_id": "7e5b5fff438c414383c5193f2cb3cf4a",
+      "event_id": "b8cd0c4a97a44f69b0eed7d0e723f5fc",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 1,
       "type": "run.created",
       "stage_id": "input",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "input_mode": "requirements"
     },
     {
-      "event_id": "5a1c96cb48ac48759ba28915fd198407",
+      "event_id": "274e07d8b36a4e75b00ac64ed52d5722",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 2,
       "type": "input_brief.created",
       "stage_id": "input",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "summary": "原始需求「为我设计一个小红书软件」已收敛为「小红书图文种草社区 MVP」，首版聚焦图文浏览、发布审核、点赞收藏评论与搜索核心闭环。"
     },
     {
-      "event_id": "df869740224148e09191d28cb16bdd0f",
+      "event_id": "b90a6a69d2194e2899260f9045c6e0bc",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 3,
       "type": "artifact.created",
       "stage_id": "requirements",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "round": 1
     },
     {
-      "event_id": "d492903b104e4cd383432565754faae3",
+      "event_id": "7a74377baf0a433c97918bdce0ce960a",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 4,
       "type": "command.confirm",
       "stage_id": "requirements",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "action": "confirm",
       "note": "确认需求分析"
     },
     {
-      "event_id": "899702ccfcb34b068f2d7f312e24ef07",
+      "event_id": "2944ab66e25c42f5aca1b50bf879a70c",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 5,
       "type": "artifact.created",
       "stage_id": "product",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "round": 1
     },
     {
-      "event_id": "b83c98c8acf640a782e5f1b47baf717f",
+      "event_id": "69c2e88fa51e459ab29b5a6966661006",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 6,
       "type": "command.confirm",
       "stage_id": "product",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "action": "confirm",
       "note": "确认产品设计"
     },
     {
-      "event_id": "e92edffa58ce4a418f4b790b26623517",
+      "event_id": "c93369c41b204512b6c3e61023c6704e",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 7,
       "type": "detailed_design.created",
       "stage_id": "detailed_design",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00"
+      "timestamp": "2026-12-03T07:54:36.170290+00:00"
     },
     {
-      "event_id": "f740391c0404437e9e10d1e27548ee6f",
+      "event_id": "429f845d29014412b1d38e100e7ebb04",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 8,
       "type": "artifact.created",
       "stage_id": "architecture",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "round": 1
     },
     {
-      "event_id": "03393f561251433abad34084ca04085c",
+      "event_id": "4e3693f61834458c88bfcc96a9283a11",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 9,
       "type": "command.confirm",
       "stage_id": "architecture",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "action": "confirm",
       "note": "确认系统架构"
     },
     {
-      "event_id": "de92d432d20f45caa4ef3fd17fd1a3a0",
+      "event_id": "9a6fbf4e0d01421fa4b97fc2aad2105d",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 10,
       "type": "plan.created",
       "stage_id": "planning",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "plan_ref": {
-        "plan_id": "PLAN-60605B125C",
+        "plan_id": "PLAN-E56E3BEC44",
         "revision": 1
       }
     },
     {
-      "event_id": "1caa8d2dfa0a4c4688e93df47ff9ab23",
+      "event_id": "b77dafd2f1084256a8649745c78099e8",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 11,
       "type": "interaction.requested",
       "stage_id": "confirmation",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "reason": "执行计划已编排，等待确认"
     },
     {
-      "event_id": "3c71c4b9045843689f19628c42caba78",
+      "event_id": "95fb0de155064cc4b3a91354e491577e",
       "run_id": "RUN-xhsdemo00001",
       "sequence": 12,
       "type": "command.confirm",
       "stage_id": "confirmation",
-      "timestamp": "2026-12-03T03:40:43.575478+00:00",
+      "timestamp": "2026-12-03T07:54:36.170290+00:00",
       "action": "confirm",
       "note": "确认执行计划并进入编排执行与验证交付"
     }
@@ -5676,10 +5895,10 @@
     "revision": 1,
     "document": {
       "schema_version": "1.0",
-      "plan_id": "PLAN-60605B125C",
+      "plan_id": "PLAN-E56E3BEC44",
       "revision": 1,
       "spec_ref": {
-        "spec_id": "SPEC-2DB43B3814",
+        "spec_id": "SPEC-6AA62C2648",
         "version": 1
       },
       "template_ref": {
@@ -5775,7 +5994,9 @@
           "requirement_ids": [
             "REQ-ACC-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-AUTH"
+          ],
           "design_refs": [],
           "kind": "implementation",
           "stage": "implement",
@@ -5885,7 +6106,9 @@
           "requirement_ids": [
             "REQ-ACC-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-AUTH"
+          ],
           "design_refs": [
             "P-01",
             "P-02",
@@ -5962,7 +6185,9 @@
           "requirement_ids": [
             "REQ-PUB-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-NOTE"
+          ],
           "design_refs": [],
           "kind": "implementation",
           "stage": "implement",
@@ -6073,7 +6298,9 @@
           "requirement_ids": [
             "REQ-PUB-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-NOTE"
+          ],
           "design_refs": [
             "P-01",
             "P-02",
@@ -6151,7 +6378,9 @@
           "requirement_ids": [
             "REQ-CMP-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-MODERATION"
+          ],
           "design_refs": [],
           "kind": "implementation",
           "stage": "implement",
@@ -6261,7 +6490,9 @@
           "requirement_ids": [
             "REQ-CMP-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-MODERATION"
+          ],
           "design_refs": [
             "P-01",
             "P-02",
@@ -6338,7 +6569,9 @@
           "requirement_ids": [
             "REQ-INT-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-INTERACTION"
+          ],
           "design_refs": [],
           "kind": "implementation",
           "stage": "implement",
@@ -6449,7 +6682,9 @@
           "requirement_ids": [
             "REQ-INT-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-INTERACTION"
+          ],
           "design_refs": [
             "P-01",
             "P-02",
@@ -6527,7 +6762,9 @@
           "requirement_ids": [
             "REQ-FEED-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-FEED"
+          ],
           "design_refs": [],
           "kind": "implementation",
           "stage": "implement",
@@ -6638,7 +6875,9 @@
           "requirement_ids": [
             "REQ-FEED-01"
           ],
-          "module_ids": [],
+          "module_ids": [
+            "MOD-FEED"
+          ],
           "design_refs": [
             "P-01",
             "P-02",
@@ -6809,6 +7048,74 @@
         "遵循规格约束：单条笔记最多 9 图、单图 10MB、评论 1000 字均作为可配置默认参数"
       ],
       "clarifications": [],
+      "workstreams": [
+        {
+          "id": "WP1",
+          "title": "接口契约与数据基座",
+          "summary": "统一接口字段、错误码顺序与数据实体一致性规范，为下游模块提供前置契约。",
+          "task_ids": [
+            "T-CONTRACT"
+          ]
+        },
+        {
+          "id": "WP2",
+          "title": "用户手机号/验证码登录与写操作鉴权保护",
+          "summary": "围绕 REQ-ACC-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+          "task_ids": [
+            "T-REQ-ACC-01-API",
+            "T-REQ-ACC-01-UI"
+          ]
+        },
+        {
+          "id": "WP3",
+          "title": "图文笔记创建草稿、预签名直传图片与提交审核…",
+          "summary": "围绕 REQ-PUB-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+          "task_ids": [
+            "T-REQ-PUB-01-API",
+            "T-REQ-PUB-01-UI"
+          ]
+        },
+        {
+          "id": "WP4",
+          "title": "内容敏感词拦截、机审回调状态流转与 pen…",
+          "summary": "围绕 REQ-CMP-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+          "task_ids": [
+            "T-REQ-CMP-01-API",
+            "T-REQ-CMP-01-UI"
+          ]
+        },
+        {
+          "id": "WP5",
+          "title": "公开笔记的点赞、收藏幂等操作与评论列表查询",
+          "summary": "围绕 REQ-INT-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+          "task_ids": [
+            "T-REQ-INT-01-API",
+            "T-REQ-INT-01-UI"
+          ]
+        },
+        {
+          "id": "WP6",
+          "title": "双列瀑布流发现页游标分页与标题/标签关键词…",
+          "summary": "围绕 REQ-FEED-01 实现前后端接口、交互页面与核心业务规则（共 2 项）。",
+          "task_ids": [
+            "T-REQ-FEED-01-API",
+            "T-REQ-FEED-01-UI"
+          ]
+        },
+        {
+          "id": "WP7",
+          "title": "测试验证与端到端联调",
+          "summary": "完成模块级功能验证与跨模块端到端整体验收（共 6 项）。",
+          "task_ids": [
+            "T-REQ-ACC-01-VERIFY",
+            "T-REQ-PUB-01-VERIFY",
+            "T-REQ-CMP-01-VERIFY",
+            "T-REQ-INT-01-VERIFY",
+            "T-REQ-FEED-01-VERIFY",
+            "T-E2E"
+          ]
+        }
+      ],
       "spec": {
         "schema_version": "1.0",
         "spec_id": "SPEC-XHSMVP01",
@@ -6864,22 +7171,37 @@
         "modules": [
           {
             "id": "MOD-AUTH",
+            "requirement_ids": [
+              "REQ-ACC-01"
+            ],
             "responsibility": "账号登录、Token 签发与网关统一鉴权"
           },
           {
             "id": "MOD-NOTE",
+            "requirement_ids": [
+              "REQ-PUB-01"
+            ],
             "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询"
           },
           {
             "id": "MOD-MODERATION",
+            "requirement_ids": [
+              "REQ-CMP-01"
+            ],
             "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写"
           },
           {
             "id": "MOD-INTERACTION",
+            "requirement_ids": [
+              "REQ-INT-01"
+            ],
             "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账"
           },
           {
             "id": "MOD-FEED",
+            "requirement_ids": [
+              "REQ-FEED-01"
+            ],
             "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索"
           }
         ],
@@ -6929,7 +7251,7 @@
       },
       "normalized_spec": {
         "schema_version": "1.0",
-        "spec_id": "SPEC-2DB43B3814",
+        "spec_id": "SPEC-6AA62C2648",
         "version": 1,
         "product": "小红书图文种草社区 MVP",
         "scope": {
@@ -6979,27 +7301,37 @@
           {
             "id": "MOD-AUTH",
             "responsibility": "账号登录、Token 签发与网关统一鉴权",
-            "requirement_ids": []
+            "requirement_ids": [
+              "REQ-ACC-01"
+            ]
           },
           {
             "id": "MOD-NOTE",
             "responsibility": "笔记草稿、媒体状态门禁、发布状态机与详情查询",
-            "requirement_ids": []
+            "requirement_ids": [
+              "REQ-PUB-01"
+            ]
           },
           {
             "id": "MOD-MODERATION",
             "responsibility": "敏感词同步过滤、异步机审适配与审核结果回写",
-            "requirement_ids": []
+            "requirement_ids": [
+              "REQ-CMP-01"
+            ]
           },
           {
             "id": "MOD-INTERACTION",
             "responsibility": "点赞/收藏幂等写路径、评论管理与 Redis 计数对账",
-            "requirement_ids": []
+            "requirement_ids": [
+              "REQ-INT-01"
+            ]
           },
           {
             "id": "MOD-FEED",
             "responsibility": "双列瀑布流时间窗游标分页与关键词/标签搜索",
-            "requirement_ids": []
+            "requirement_ids": [
+              "REQ-FEED-01"
+            ]
           }
         ],
         "design_items": [
@@ -7121,18 +7453,18 @@
     "artifacts": {
       "confirmation": {
         "revision": 1,
-        "execution_plan_id": "EXE-a43cfa7af65c"
+        "execution_plan_id": "EXE-1bc037b7e8b4"
       },
       "execution": {
         "compiled": true,
-        "execution_plan_id": "EXE-a43cfa7af65c",
-        "plan_id": "PLAN-60605B125C",
+        "execution_plan_id": "EXE-1bc037b7e8b4",
+        "plan_id": "PLAN-E56E3BEC44",
         "revision": 1,
         "plan_ref": {
-          "plan_id": "PLAN-60605B125C",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1,
-          "execution_plan_id": "EXE-a43cfa7af65c",
-          "digest": "f56c7a14fd2f3bb98298a5ae41cf449c2b1947fcfcba4442fdd293072edd0afe"
+          "execution_plan_id": "EXE-1bc037b7e8b4",
+          "digest": "900a010f3026246602801fe67c52dd7e7daf91fdd8ba46273ab36a2301259263"
         },
         "config": {
           "max_concurrency": 2,
@@ -8126,12 +8458,12 @@
         "blocked": [],
         "schema_execution_plan": {
           "schema_version": "1.0",
-          "execution_plan_id": "EXE-a43cfa7af65c",
+          "execution_plan_id": "EXE-1bc037b7e8b4",
           "plan_ref": {
-            "plan_id": "PLAN-60605B125C",
+            "plan_id": "PLAN-E56E3BEC44",
             "revision": 1
           },
-          "spec_digest": "da8ac37ac657de3f99ebc4e5a91d62fec995168f31f5a3cd3ea1f0364d17e428",
+          "spec_digest": "9515a13e6dc50352c269e6dcbf9c26d0cfc13e9b1ed73c17b571d3badaefd1c1",
           "template_digest": "d8cc410a848afc2ba4a0853263d91d4ded28417a170636315848984fd1ada1ff",
           "config_digest": "db1e3b8fc5a91d19a377738594a77c922f4a7411fc41749708f02b003b33eaef",
           "nodes": [
@@ -8498,33 +8830,33 @@
             }
           ],
           "validation_ref": {
-            "plan_id": "PLAN-60605B125C",
+            "plan_id": "PLAN-E56E3BEC44",
             "revision": 1,
-            "report_digest": "559911e01fab6288895b05a8046105132a05399f7dc0cf649f52e2143c07ffa8"
+            "report_digest": "80d18511ea48e47d74e4108b45daf47a0266e584d0c6f7f1424f9b39db6ba8b9"
           }
         },
-        "validation_ref": "e081364ed7244d8ea757e908a95421d1"
+        "validation_ref": "ac23288400714a72a63346f07766ca87"
       },
       "review_gates": {
-        "plan_id": "PLAN-60605B125C",
+        "plan_id": "PLAN-E56E3BEC44",
         "revision": 1,
         "mode": "demo",
         "policy": "lab2-review@1",
         "rework_count": 0,
         "current": {
           "round": 1,
-          "commit_sha": "3126f6c53f040c8713b60475cb4e9a96eb70fc79",
-          "execution_plan_id": "EXE-a43cfa7af65c",
+          "commit_sha": "597ec04d25f0e5a368bdd7aacfcdf9529a594e97",
+          "execution_plan_id": "EXE-1bc037b7e8b4",
           "change_ref": "feat/xiaohongshu-mvp@v0.1.0",
           "author": "开发 Agent",
-          "submitted_at": "2026-12-03T03:40:43.762634+00:00",
+          "submitted_at": "2026-12-03T07:54:36.351949+00:00",
           "status": "approved",
           "automatic_decision": "passed",
           "decision": {
             "reviewer": "项目负责人",
             "decision": "approve",
             "reason": "小红书图文种草社区 MVP 核心链路与边界验收证据齐全，批准 v0.1.0 放行发布。",
-            "decided_at": "2026-12-03T03:40:43.823116+00:00"
+            "decided_at": "2026-12-03T07:54:36.419300+00:00"
           },
           "mode": "demo",
           "diff": null,
@@ -8536,7 +8868,7 @@
                 "outcome": "completed",
                 "note": "代码规范与模块边界清晰，契约错误码顺序（401→404→409→422）与参数配置抽离完整。",
                 "findings": [],
-                "received_at": "2026-12-03T03:40:43.792674+00:00"
+                "received_at": "2026-12-03T07:54:36.364110+00:00"
               }
             ],
             "logic": [
@@ -8545,7 +8877,7 @@
                 "outcome": "completed",
                 "note": "发布状态机、媒体状态门禁、游标分页去重及 Redis 增量对账逻辑自洽，单元测试全通过。",
                 "findings": [],
-                "received_at": "2026-12-03T03:40:43.802424+00:00"
+                "received_at": "2026-12-03T07:54:36.374945+00:00"
               }
             ],
             "dependencies": [
@@ -8554,7 +8886,7 @@
                 "outcome": "completed",
                 "note": "任务依赖与工作包交接一致，无循环依赖或缺失的前置契约。",
                 "findings": [],
-                "received_at": "2026-12-03T03:40:43.812053+00:00"
+                "received_at": "2026-12-03T07:54:36.383005+00:00"
               }
             ]
           }
@@ -8562,12 +8894,12 @@
         "history": []
       },
       "validation": {
-        "validation_ref": "e081364ed7244d8ea757e908a95421d1",
-        "report_digest": "983cbf68bb7310048da1f5a6a7c5b6214dd49ce43f42df8adbb34a9ba9ea702f",
-        "plan_id": "PLAN-60605B125C",
+        "validation_ref": "ac23288400714a72a63346f07766ca87",
+        "report_digest": "6b210d40d7a40c92c8dcca368104d876ec7fc2645de93ae0ee80b1c0f3dec93e",
+        "plan_id": "PLAN-E56E3BEC44",
         "revision": 1,
         "plan_ref": {
-          "plan_id": "PLAN-60605B125C",
+          "plan_id": "PLAN-E56E3BEC44",
           "revision": 1
         },
         "errors": [],

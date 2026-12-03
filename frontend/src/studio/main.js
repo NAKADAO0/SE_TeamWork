@@ -14,6 +14,7 @@ import { executionGraph, graphFeedback } from "./executionGraph.js";
 import { mountExecutionWorkspace } from "./executionWorkspace.js";
 import { roleName, taskDetail } from "./taskViews.js";
 import { mountRoundtable, renderIntakeSeats, roomStages, pendingStageMessages } from "./roundtable.js";
+import { documentCardMarkup, documentTabsMarkup } from "./markdown.js";
 const $ = (id) => document.getElementById(id);
 const roundtable = mountRoundtable($("roundtable"), {
   post: async (id, payload) => {
@@ -115,6 +116,35 @@ const planForView = () =>
   viewed?.plan_ref
     ? plans.get(viewed.plan_ref.plan_id + ":" + viewed.plan_ref.revision)
     : null;
+let runDocuments = [],
+  orchestrationDsl = null,
+  extrasKey = "",
+  extrasRequest = 0;
+const activeDocTabs = {
+  design_spec: "requirements_spec",
+  delivery: "completion_report",
+};
+
+async function syncRunExtras() {
+  if (!viewed?.id) return;
+  const key = `${viewed.id}:${viewed.sequence ?? 0}:${replaying}`;
+  if (extrasKey === key) return;
+  extrasKey = key;
+  const reqId = ++extrasRequest;
+  const qs = replaying && viewed.sequence ? `?sequence=${encodeURIComponent(viewed.sequence)}` : "";
+  try {
+    const [docsRes, dslRes] = await Promise.all([
+      api(`/studio/runs/${encodeURIComponent(viewed.id)}/documents${qs}`).catch(() => null),
+      api(`/studio/runs/${encodeURIComponent(viewed.id)}/orchestration-dsl${qs}`).catch(() => null),
+    ]);
+    if (reqId !== extrasRequest) return;
+    if (docsRes?.documents) runDocuments = docsRes.documents;
+    if (dslRes?.schema_version) orchestrationDsl = dslRes;
+    if (viewed) render();
+  } catch {
+    // Keep existing view responsive if optional summary endpoints fail.
+  }
+}
 
 async function api(path, body) {
   const response = await fetch(path, {
@@ -170,8 +200,63 @@ function showIntakeProposal({ selectSpec = false } = {}) {
   preview.innerHTML = markup ? `<summary>查看交接 Proposal</summary>${markup}` : "";
   if (packet && selectSpec) $("input-mode").value = "spec";
 }
-const stageLabel = (id) =>
-  definition.stages.find((s) => s.id === id)?.label ?? id;
+const FLOW_GROUPS = [
+  {
+    id: "design_spec",
+    label: "Design Spec",
+    subtitle: "输入 · 需求 · 产品 · 详设",
+    stages: ["input", "requirements", "product", "detailed_design"],
+    checkpoint: { id: "cp_design_spec", label: "Design Spec 检查点" },
+  },
+  {
+    id: "arch_orch",
+    label: "架构与编排执行",
+    subtitle: "架构 · 规划 · 确认 · 调度",
+    stages: ["architecture", "planning", "confirmation", "execution"],
+    checkpoint: { id: "cp_arch_orch", label: "架构与编排检查点" },
+  },
+  {
+    id: "delivery_flow",
+    label: "验证交付",
+    subtitle: "代码审查与人工放行",
+    stages: ["delivery"],
+    checkpoint: { id: "cp_delivery", label: "验证交付检查点" },
+  },
+];
+const expandedFlows = new Set(FLOW_GROUPS.map((g) => g.id));
+const isCheckpointStage = (id) => typeof id === "string" && id.startsWith("cp_");
+const groupForStage = (id) =>
+  FLOW_GROUPS.find((g) => g.stages.includes(id) || g.checkpoint.id === id) ?? FLOW_GROUPS[0];
+const visibleGroupStages = (group) =>
+  group.stages.filter(
+    (s) => s !== "detailed_design" || !viewed || viewed.coordinated || Boolean(viewed.detailed_design),
+  );
+function checkpointStorageKey(runId) {
+  return `se-studio-checkpoints:${runId}`;
+}
+function loadCheckpoints(runId) {
+  if (!runId) return {};
+  try {
+    return JSON.parse(localStorage.getItem(checkpointStorageKey(runId)) || "{}");
+  } catch {
+    return {};
+  }
+}
+function saveCheckpoint(runId, cpId, record) {
+  if (!runId) return {};
+  const next = { ...loadCheckpoints(runId), [cpId]: record };
+  try {
+    localStorage.setItem(checkpointStorageKey(runId), JSON.stringify(next));
+  } catch {}
+  return next;
+}
+
+const stageLabel = (id) => {
+  const cp = FLOW_GROUPS.find((g) => g.checkpoint.id === id)?.checkpoint;
+  if (cp) return cp.label;
+  if (id === "planning") return "任务图谱规划(DAG)";
+  return definition?.stages.find((s) => s.id === id)?.label ?? id;
+};
 const stageInfo = () => viewed.stages[selectedStage] ?? {};
 function nodeExecutions(node) {
   return viewed.executions.filter(
@@ -208,9 +293,82 @@ function stageStatus(stage) {
       : "active";
   return "waiting";
 }
+function checkpointStatus(cpId) {
+  if (!viewed) return "waiting";
+  const saved = loadCheckpoints(viewed.id)[cpId];
+  if (saved?.status === "approved") return "done";
+  if (saved?.status === "rejected") return "blocked";
+  const group = groupForStage(cpId);
+  const items = visibleGroupStages(group);
+  const ready = items.every((s) => {
+    const st = stageStatus(s);
+    return st === "done" || (s === "execution" && st === "active");
+  });
+  return ready ? "active" : "waiting";
+}
+function groupStatus(group) {
+  if (!viewed) return "waiting";
+  const cpSt = checkpointStatus(group.checkpoint.id);
+  const items = visibleGroupStages(group).map(stageStatus);
+  if (items.includes("blocked") || cpSt === "blocked") return "blocked";
+  if (cpSt === "done" && items.every((st) => st === "done" || st === "active")) return "done";
+  if (items.some((st) => st === "active" || st === "done") || cpSt === "active") return "active";
+  return "waiting";
+}
+function renderSidebarFlows(idle = false) {
+  const activeGroup = !idle && selectedStage ? groupForStage(selectedStage) : null;
+  const statusText = { done: "已完成", active: "进行中", blocked: "需介入", waiting: "待处理" };
+  const checkIcon = '<svg viewBox="0 0 16 16" width="11" height="11" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+  $("stages").innerHTML = FLOW_GROUPS.map((group, gIdx) => {
+    const gStatus = idle ? "waiting" : groupStatus(group);
+    const steps = visibleGroupStages(group);
+    const doneSteps = idle ? 0 : steps.filter((s) => stageStatus(s) === "done").length;
+    const isCurrent = activeGroup?.id === group.id;
+    return `
+      <section class="flow-group" data-flow-group="${group.id}" data-status="${gStatus}" data-current="${isCurrent}">
+        <button type="button" class="flow-group-header flow-card" data-flow-select="${group.id}" data-status="${gStatus}" ${isCurrent ? 'aria-current="step"' : ""} ${idle ? "disabled" : ""}>
+          <span class="flow-group-index">${gStatus === "done" ? checkIcon : gIdx + 1}</span>
+          <span class="flow-group-copy">
+            <strong>${h(group.label)}</strong>
+            <small>${h(group.subtitle)}</small>
+          </span>
+          <span class="flow-group-meta">
+            <span class="flow-group-pill" data-status="${gStatus}">${statusText[gStatus]}</span>
+            ${!idle ? `<small class="flow-group-count">${doneSteps}/${steps.length}</small>` : ""}
+          </span>
+        </button>
+      </section>`;
+  }).join("");
+}
+function renderFlowSubtabs() {
+  const nav = $("flow-subtabs");
+  if (!viewed || !selectedStage) {
+    nav.hidden = true;
+    return;
+  }
+  const group = groupForStage(selectedStage);
+  const steps = visibleGroupStages(group);
+  const cp = group.checkpoint;
+  const statusText = { done: "已完成", active: "进行中", blocked: "需介入", waiting: "待处理" };
+  const cpText = { done: "已通过", active: "待审查", blocked: "需修订", waiting: "待就绪" };
+  const sep = '<span class="flow-subtab-arrow" aria-hidden="true">→</span>';
+  const stepItems = steps.map((sId, idx) => {
+    const st = stageStatus(sId);
+    return `<button type="button" class="flow-subtab" data-stage="${sId}" data-status="${st}" aria-current="${sId === selectedStage ? "step" : "false"}"><span class="flow-subtab-dot" aria-hidden="true"></span>${idx + 1}. ${h(stageLabel(sId))}<small>${statusText[st]}</small></button>`;
+  });
+  const cpSt = checkpointStatus(cp.id);
+  const cpItem = `<button type="button" class="flow-subtab is-checkpoint" data-stage="${cp.id}" data-status="${cpSt}" aria-current="${cp.id === selectedStage ? "step" : "false"}"><span class="flow-subtab-dot" aria-hidden="true"></span>⚑ ${h(cp.label)}<small>${cpText[cpSt]}</small></button>`;
+  nav.hidden = false;
+  nav.innerHTML =
+    `<span class="flow-subtabs-group">${h(group.label)}</span>` +
+    [...stepItems, cpItem].join(sep);
+}
 function render() {
   if (!viewed) return;
-  const hasRoom = viewed.roundtable && roomStages.includes(selectedStage);
+  syncRunExtras();
+  const isCp = isCheckpointStage(selectedStage);
+  const hasRoom = !isCp && viewed.roundtable && roomStages.includes(selectedStage);
   const key = viewed.id + ":" + selectedStage;
   if (roomKey !== key) nodeDetailsOpen = false;
   roomKey = key;
@@ -229,12 +387,8 @@ function render() {
     "新项目工作流";
   $("run-caption").textContent =
     `${viewed.id} · ${viewed.input_mode === "spec" ? "已有规格" : "原始需求"} · ${replaying ? "历史状态" : "实时观察"}`;
-  $("stages").innerHTML = definition.stages.filter(stage => stage.id !== "detailed_design" || viewed.coordinated)
-    .map(
-      (s, index) =>
-        `<button type="button" class="stage" data-stage="${s.id}" data-status="${stageStatus(s.id)}" ${s.id === selectedStage ? 'aria-current="step"' : ""}><i class="stage-symbol" aria-hidden="true">${stageStatus(s.id) === "done" ? '<svg viewBox="0 0 16 16" width="11" height="11" fill="none"><path d="m3 8 3 3 7-7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg>' : index + 1}</i><strong>${h(s.label)}</strong><span>${{ done: "已完成", active: "进行中", blocked: "需介入", waiting: "待处理" }[stageStatus(s.id)]}</span></button>`,
-    )
-    .join("");
+  renderSidebarFlows(false);
+  renderFlowSubtabs();
   $("run-status").textContent = labels[viewed.status] ?? viewed.status;
   $("run-failure").hidden = viewed.status !== "failed";
   $("run-failure").innerHTML =
@@ -277,9 +431,18 @@ function render() {
             !provisionalAcknowledged.has(ackKey()))),
     );
   $("stage-title").textContent = stageLabel(selectedStage);
-  document.querySelector(".runbar-context").textContent = ["execution", "delivery"].includes(selectedStage) ? "开发与交付" : "规划与设计";
+  document.querySelector(".runbar-context").textContent = groupForStage(selectedStage).label;
   $("stage-caption").textContent =
-    ({input: "整理原始材料、已知约束和需求分析议题。", planning: "查看任务职责与开发范围。", confirmation: "设置执行资源，计算批次后确认计划。", execution: "查看工作包与任务关系，手动开始执行。", delivery: "检查开发产物，完成代码审查与人工审核。"})[selectedStage]
+    ({
+      input: "整理原始材料、已知约束和需求分析议题。",
+      planning: "查看任务职责与开发范围。",
+      confirmation: "设置执行资源，计算批次后确认计划。",
+      execution: "查看工作包与任务关系，点选工作包可查看 Subtasks 与实时进度。",
+      delivery: "检查开发产物，完成代码审查与人工审核。",
+      cp_design_spec: "人工审查 Design Spec 流程（用户输入、需求分析、产品设计、详细设计）全部产出。",
+      cp_arch_orch: "人工审查架构与编排执行流程（系统架构、任务规划、计划确认、编排执行）全部产出。",
+      cp_delivery: "人工审查验证交付流程（AI_Review 与人工 Review 放行状态）并最终签字。",
+    })[selectedStage]
       ?? `按职责出案与讨论${stageInfo().round ? " · 第 " + stageInfo().round + " 轮审查" : ""}`;
   const limit = viewed.stage_budgets?.[selectedStage] ?? stageInfo().budget;
   if (limit)
@@ -303,7 +466,7 @@ function render() {
       ? "<span>AI 已形成暂定方案，请核对选择与影响后最终确认。</span><button data-open-confirm>核对 AI 暂定事项</button>"
       : "<span>本阶段需要你的决定。可选择 AI 建议，也可自由补充。</span><button data-open-confirm>处理待确认问题</button>"
     : "";
-  roundtable.update(showRoom ? { run: viewed, stage: selectedStage, definition, replaying, busy, statusLabel: labels[viewed.status] ?? viewed.status } : null);
+  roundtable.update(showRoom ? { run: viewed, stage: selectedStage, definition, replaying, busy, statusLabel: labels[viewed.status] ?? viewed.status, documents: runDocuments } : null);
   if (!showRoom) {
     renderSteps();
     renderGraph();
@@ -314,12 +477,28 @@ function render() {
   const executionStage = ["execution", "delivery"].includes(selectedStage);
   const currentPlan = planForView();
   const confirmed = viewed.status === "complete";
-  executionWorkspace.update(executionStage && currentPlan && viewed.execution ? {plan: {...currentPlan.plan, ...viewed.plan_ref}, execution: viewed.execution, stage: selectedStage, readonly: replaying, confirmed} : null);
+  executionWorkspace.update(executionStage && currentPlan && viewed.execution ? {
+    plan: {...currentPlan.plan, ...viewed.plan_ref},
+    execution: viewed.execution,
+    validation: viewed.validation,
+    stage: selectedStage,
+    readonly: replaying,
+    confirmed,
+    runId: viewed.id,
+    documents: runDocuments,
+    dsl: orchestrationDsl,
+    activeDocTab: activeDocTabs.delivery,
+    onDslUpdated: (nextDsl) => {
+      orchestrationDsl = nextDsl;
+      render();
+    },
+  } : null);
   compactExecutionHeading(selectedStage === "execution" && Boolean(currentPlan && viewed.execution));
   $("details").hidden = executionStage && Boolean(currentPlan && viewed.execution);
   document.querySelector(".document-heading").hidden = executionStage && Boolean(currentPlan && viewed.execution);
-  $("toggle-flow").hidden = executionStage || showRoom;
-  if (executionStage) $("flow-structure").hidden = true;
+  $("toggle-flow").hidden = executionStage || showRoom || isCp;
+  if (executionStage || isCp) $("flow-structure").hidden = true;
+  if (isCp) $("stage-steps").innerHTML = "";
   renderEvents();
 }
 function renderGlobalFeedback() {
@@ -388,8 +567,115 @@ function renderGraph() {
     selectedTask ? null : selectedNode,
   );
 }
+function renderCheckpoint(cpId) {
+  const group = groupForStage(cpId);
+  const steps = visibleGroupStages(group);
+  const statusText = { done: "已完成", active: "进行中", blocked: "需介入", waiting: "待处理" };
+  const cpStatus = checkpointStatus(cpId);
+  const cpLabel = { done: "已批准通过", active: "待人工审查", blocked: "已退回修订", waiting: "前置步骤未完成" }[cpStatus];
+  const saved = loadCheckpoints(viewed.id)[cpId];
+  const currentPlan = planForView();
+  const reqArt = viewed.artifacts.findLast((a) => a.stage_id === "requirements" && !a.superseded);
+  const prodArt = viewed.artifacts.findLast((a) => a.stage_id === "product" && !a.superseded);
+  const archArt = viewed.artifacts.findLast((a) => a.stage_id === "architecture" && !a.superseded);
+
+  let summaryCards = "";
+  const designDocs = runDocuments.filter((d) => d.group === "design_spec");
+  const deliveryDocs = runDocuments.filter((d) => d.group === "delivery");
+  if (cpId === "cp_design_spec") {
+    const reqCount = (viewed.spec?.requirements ?? reqArt?.spec?.requirements ?? []).length;
+    const reqKwList = reqArt?.requirement_keywords ?? viewed.stages?.requirements?.draft?.requirement_keywords ?? [];
+    const kwList = prodArt?.product_keywords ?? viewed.stages?.product?.draft?.product_keywords ?? [];
+    const entitiesCount = viewed.detailed_design?.entities?.length ?? 0;
+    const ifaceCount = viewed.detailed_design?.interfaces?.length ?? 0;
+    summaryCards = `
+      <div class="checkpoint-grid">
+        <div class="checkpoint-stat-card"><span>输入简报</span><strong>${viewed.input_brief ? "已收敛" : "待生成"}</strong><p>${h(viewed.input_brief?.summary || viewed.source.slice(0, 120))}</p></div>
+        <div class="checkpoint-stat-card"><span>《需求规格说明书》</span><strong>${reqCount} 项需求 · ${reqKwList.length} 关键词</strong><p>${h(reqArt?.summary || "等待需求分析收敛")}</p></div>
+        <div class="checkpoint-stat-card"><span>《概要设计说明书》</span><strong>${kwList.length} 个产品方案关键词</strong><p>${h(prodArt?.summary || "等待产品方案收敛")}</p></div>
+        <div class="checkpoint-stat-card"><span>《详细设计说明书》</span><strong>${viewed.detailed_design ? `${entitiesCount} 表 · ${ifaceCount} 接口` : "未生成"}</strong><p>${h(viewed.detailed_design?.summary || "产品设计确认后生成")}</p></div>
+      </div>
+      ${reqKwList.length ? `<div class="checkpoint-section"><h4>需求分析关键词</h4><div class="rt-keyword-list">${reqKwList.map((k) => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></div>` : ""}
+      ${kwList.length ? `<div class="checkpoint-section"><h4>概要设计方案关键词</h4><div class="rt-keyword-list">${kwList.map((k) => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></div>` : ""}
+      ${designDocs.length ? documentTabsMarkup(designDocs, { runId: viewed.id, activeDocId: activeDocTabs.design_spec, groupKey: "design_spec", heading: "Design Spec 三大说明书集中审阅（Markdown）", subtitle: "圆桌讨论已自动收束为《需求规格说明书》《概要设计说明书》《详细设计说明书》，支持在线预览与下载 .md" }) : ""}`;
+  } else if (cpId === "cp_arch_orch") {
+    const tasksCount = currentPlan?.plan?.tasks?.length ?? viewed.execution?.nodes?.length ?? 0;
+    const batchesCount = viewed.execution?.batches?.length ?? 0;
+    const edgesCount = viewed.execution?.edges?.length ?? 0;
+    const lanesCount = orchestrationDsl?.swimlanes?.length ?? currentPlan?.plan?.workstreams?.length ?? 0;
+    const bpCount = orchestrationDsl?.blueprint?.nodes?.length ?? 5;
+    const hitlCount = orchestrationDsl?.blackboard?.hitl_constraint_count ?? 0;
+    summaryCards = `
+      <div class="checkpoint-grid">
+        <div class="checkpoint-stat-card"><span>系统架构与 L1 蓝图</span><strong>${bpCount} 类拓扑原语</strong><p>${h(archArt?.summary || "静态拓扑 + 动态扇出混合状态机")}</p></div>
+        <div class="checkpoint-stat-card"><span>L2 动态扇出泳道</span><strong>${lanesCount} 个沙箱泳道 · ${tasksCount} 子任务</strong><p>${viewed.plan_ref ? `计划编号 ${h(viewed.plan_ref.plan_id)} · r${h(viewed.plan_ref.revision)}` : "尚未生成任务计划"}</p></div>
+        <div class="checkpoint-stat-card"><span>资源编排与黑板约束</span><strong>${batchesCount} 批 · ${edgesCount} 依赖 · ${hitlCount} HITL 约束</strong><p>${viewed.status === "complete" ? "执行计划与 Worktree 沙箱已就绪" : "等待计划确认"}</p></div>
+      </div>`;
+  } else {
+    summaryCards = `
+      <div class="checkpoint-grid">
+        <div class="checkpoint-stat-card"><span>验证交付门禁</span><strong>${viewed.status === "complete" ? "可开展代码审查与人工放行" : "等待上游计划确认"}</strong><p>请在下方集中审阅《项目完成情况说明书》《需求评审文档》《基础实验评审表》及审查中心结论。</p></div>
+      </div>
+      ${deliveryDocs.length ? documentTabsMarkup(deliveryDocs, { runId: viewed.id, activeDocId: activeDocTabs.delivery, groupKey: "delivery", heading: "验证交付说明书集中审阅（Markdown）", subtitle: "涵盖《项目完成情况说明书》《需求评审文档》《基础实验评审表》，支持预览、源码切换与下载 .md" }) : ""}`;
+  }
+
+  const stepLinksHtml = steps.map((sId, idx) => {
+    const st = stageStatus(sId);
+    return `<button type="button" class="checkpoint-step-link" data-jump-stage="${sId}" data-status="${st}">
+      <span>${idx + 1}. ${h(stageLabel(sId))}</span>
+      <small>${statusText[st]} · 查看详情 →</small>
+    </button>`;
+  }).join("");
+
+  const backendConfirmHint = !replaying && viewed.status === "awaiting_confirmation" && steps.includes(viewed.stage)
+    ? `<p class="checkpoint-sync-hint">当前工作流正好停在「${h(stageLabel(viewed.stage))}」等待确认；批准本检查点时可前往对应阶段或直接提交确认。</p>`
+    : "";
+
+  $("detail-title").textContent = group.checkpoint.label;
+  $("details").innerHTML = `
+    <div class="checkpoint-view">
+      <div class="checkpoint-banner" data-status="${cpStatus}">
+        <div>
+          <span class="checkpoint-kicker">流程人工检查点 · ${h(group.label)}</span>
+          <h3>${h(group.checkpoint.label)}</h3>
+          <p>请核查本流程全部步骤产出是否完整、边界是否清晰，并作出人类审查结论。</p>
+        </div>
+        <span class="subtask-badge" data-status="${cpStatus}">${h(cpLabel)}</span>
+      </div>
+      <div class="checkpoint-section">
+        <h4>流程步骤核对清单</h4>
+        <div class="checkpoint-steps-row">${stepLinksHtml}</div>
+      </div>
+      <div class="checkpoint-section">
+        <h4>本流程产出总览</h4>
+        ${summaryCards}
+      </div>
+      ${saved ? `<div class="checkpoint-saved" data-status="${saved.status === "approved" ? "done" : "blocked"}">
+        <strong>最近一次人工检查点结论：${saved.status === "approved" ? "批准通过" : "退回修订"}</strong>
+        <p>审查人：${h(saved.reviewer)} · 时间：${h(saved.at?.slice(0, 19).replace("T", " ") || "")}</p>
+        <p>意见：${h(saved.note)}</p>
+      </div>` : ""}
+      ${!replaying ? `<form id="checkpoint-form" class="checkpoint-form" data-checkpoint-id="${cpId}">
+        <h4>提交人工检查点审查</h4>
+        ${backendConfirmHint}
+        <div class="checkpoint-form-row">
+          <label>审查人<input name="reviewer" maxlength="80" value="${h(saved?.reviewer || "项目负责人")}" required /></label>
+          <label>审查意见<textarea name="note" rows="2" maxlength="2000" required placeholder="记录对本流程产出的核查结论、发现的风险或修改要求…">${h(saved?.note || "")}</textarea></label>
+        </div>
+        <div class="checkpoint-form-actions">
+          <button type="submit" class="primary" value="approved">批准通过检查点</button>
+          <button type="submit" value="rejected">退回修订</button>
+        </div>
+      </form>` : ""}
+    </div>`;
+}
 function renderDetail() {
   document.querySelector(".stage-document").classList.toggle("is-spec-reading", selectedStage === "planning" && selectedNode === "spec_adapter");
+  if (isCheckpointStage(selectedStage)) {
+    $("detail-state").textContent = replaying ? "历史只读" : "人类检查点";
+    renderCheckpoint(selectedStage);
+    return;
+  }
   $("detail-title").textContent = selectedTask && selectedStage !== "planning"
     ? "任务详情"
     : (nodeLabels[selectedNode] ?? "节点详情");
@@ -404,12 +690,17 @@ function renderDetail() {
   if (selectedStage === "detailed_design") {
     const doc = viewed.detailed_design;
     const url = "/studio/runs/" + encodeURIComponent(viewed.id) + "/detailed-design";
+    const mdDoc = runDocuments.find((d) => d.id === "detailed_design");
     $("detail-title").textContent = doc?.title || "详细设计说明书";
     if (!doc) {
       $("details").innerHTML = "<p>产品设计确认后生成详细设计文档，供系统架构阶段使用。</p>";
       return;
     }
-    const actionLinks = !replaying ? `<p class="design-doc-links"><a href="${url}" target="_blank" rel="noopener">打开全文</a> · <a href="${url}?download=true" download>下载 HTML</a></p>` : "";
+    const actionLinks = !replaying ? `<p class="design-doc-links"><a href="${url}" target="_blank" rel="noopener">打开 HTML 全文</a> · <a href="${url}?download=true" download>下载 HTML</a></p>` : "";
+    if (mdDoc) {
+      $("details").innerHTML = `${actionLinks}${documentCardMarkup(mdDoc, { runId: viewed.id })}`;
+      return;
+    }
     if (doc.introduction) {
       const intro = doc.introduction;
       const overview = doc.overview || {};
@@ -967,6 +1258,9 @@ $("new-run").onclick = () => {
   rid = null;
   liveRun = null;
   viewed = null;
+  runDocuments = [];
+  orchestrationDsl = null;
+  extrasKey = "";
   replaying = false;
   history.replaceState(null, "", location.pathname);
   $("workspace").hidden = true;
@@ -981,12 +1275,31 @@ $("new-run").onclick = () => {
   notice();
 };
 $("stages").onclick = (e) => {
-  const button = e.target.closest("[data-stage]");
-  if (!button) return;
+  const card = e.target.closest("[data-flow-select]");
+  if (!card || !viewed) return;
+  const groupId = card.dataset.flowSelect;
+  const group = FLOW_GROUPS.find((g) => g.id === groupId);
+  if (!group) return;
   follow = false;
   $("follow").checked = false;
   document.querySelector(".sidebar").classList.remove("open");
   $("toggle-stages").setAttribute("aria-expanded", "false");
+  editing = false;
+  editBase = null;
+  if (groupForStage(selectedStage).id !== groupId) {
+    const steps = visibleGroupStages(group);
+    selectedStage = steps.includes(viewed.stage) ? viewed.stage : steps[0];
+    selectedNode = preferredNode(selectedStage);
+    selectedTask = null;
+  }
+  render();
+  document.querySelector(".stage-document").scrollTop = 0;
+};
+$("flow-subtabs").onclick = (e) => {
+  const button = e.target.closest("[data-stage]");
+  if (!button || !viewed) return;
+  follow = false;
+  $("follow").checked = false;
   editing = false;
   editBase = null;
   selectedStage = button.dataset.stage;
@@ -1103,6 +1416,17 @@ $("toggle-flow").onclick = () => {
   renderGraph();
 };
 $("details").onclick = async (event) => {
+  const jumpBtn = event.target.closest("[data-jump-stage]");
+  if (jumpBtn && viewed) {
+    selectedStage = jumpBtn.dataset.jumpStage;
+    selectedNode = preferredNode(selectedStage);
+    selectedTask = null;
+    follow = false;
+    $("follow").checked = false;
+    render();
+    document.querySelector(".stage-document").scrollTop = 0;
+    return;
+  }
   const sectionLink = event.target.closest("[data-spec-section]");
   if (sectionLink) {
     event.preventDefault();
@@ -1162,6 +1486,27 @@ $("details").addEventListener("input", event => {
   $("controls").querySelectorAll('[data-command="confirm"]').forEach(b => { b.disabled = true; });
 });
 $("details").addEventListener("submit", event => {
+  if (event.target.id === "checkpoint-form" && viewed && !replaying) {
+    event.preventDefault();
+    const form = event.target;
+    const cpId = form.dataset.checkpointId;
+    const action = event.submitter?.value === "rejected" ? "rejected" : "approved";
+    const reviewer = form.elements.reviewer.value.trim();
+    const note = form.elements.note.value.trim();
+    if (!reviewer || !note) {
+      notice("请填写审查人和审查意见。");
+      return;
+    }
+    saveCheckpoint(viewed.id, cpId, {
+      status: action,
+      reviewer,
+      note,
+      at: new Date().toISOString(),
+    });
+    notice(action === "approved" ? `${stageLabel(cpId)} 已批准通过。` : `${stageLabel(cpId)} 已标记退回修订。`);
+    render();
+    return;
+  }
   if (event.target.id !== "resource-form") return;
   event.preventDefault();
   if (event.target.reportValidity() && !replaying && !busy)
@@ -1228,12 +1573,8 @@ $("export-trace").onclick = () =>
     pretty({ run: liveRun, events }),
   );
 function renderIdleStages() {
-  $("stages").innerHTML = definition.stages
-    .map(
-      (stage, index) =>
-        `<button type="button" class="stage" disabled><i class="stage-symbol" aria-hidden="true">${index + 1}</i><strong>${h(stage.label)}</strong></button>`,
-    )
-    .join("");
+  renderSidebarFlows(true);
+  $("flow-subtabs").hidden = true;
   $("global-feedback").hidden = true;
 }
 const SIDEBAR_STORAGE_KEY = "se-studio-sidebar-collapsed";
@@ -1260,7 +1601,46 @@ $("toggle-stages").onclick = () => {
   const open = document.querySelector(".sidebar").classList.toggle("open");
   $("toggle-stages").setAttribute("aria-expanded", String(open));
 };
-document.addEventListener("click", (event) => {
+document.addEventListener("click", async (event) => {
+  const modeBtn = event.target.closest("[data-md-mode]");
+  if (modeBtn) {
+    const card = modeBtn.closest("[data-doc-card]");
+    const mode = modeBtn.dataset.mdMode;
+    if (card && mode) {
+      card.dataset.mdView = mode;
+      card.querySelectorAll("[data-md-mode]").forEach((b) =>
+        b.setAttribute("aria-pressed", String(b.dataset.mdMode === mode)),
+      );
+      const rendered = card.querySelector(".md-rendered");
+      const source = card.querySelector(".md-source");
+      if (rendered) rendered.hidden = mode !== "preview";
+      if (source) source.hidden = mode !== "source";
+    }
+    return;
+  }
+  const copyBtn = event.target.closest("[data-md-copy]");
+  if (copyBtn) {
+    const card = copyBtn.closest("[data-doc-card]");
+    const text = card?.querySelector(".md-source")?.textContent || "";
+    if (text && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const orig = copyBtn.textContent;
+        copyBtn.textContent = "已复制 ✓";
+        setTimeout(() => { copyBtn.textContent = orig; }, 1400);
+      } catch {
+        notice("当前浏览器环境不支持自动复制，请切换 .md 源码或下载文件。");
+      }
+    }
+    return;
+  }
+  const tabBtn = event.target.closest("[data-doc-tab]");
+  if (tabBtn && viewed) {
+    const groupKey = tabBtn.dataset.docGroup || "docs";
+    activeDocTabs[groupKey] = tabBtn.dataset.docTab;
+    render();
+    return;
+  }
   if (!event.target.closest(".project-details"))
     document.querySelector(".project-details").open = false;
   if (

@@ -868,6 +868,28 @@ class StudioTests(unittest.TestCase):
         for expected in ("1. 引言", "2. 模块概述", "3. 数据结构设计", "4. 接口设计", "5. 处理流程与核心逻辑", "<th>字段名</th>", "<code>BIGINT</code>", "POST /api/v1/orders"):
             self.assertIn(expected, html)
 
+    def test_requirements_stage_outputs_keywords_and_renders_html(self):
+        from backend.studio.models import Synthesis
+        from backend.studio.stage_proposal import proposal_html
+        parsed = Synthesis.model_validate({
+            "summary": "需求分析摘要",
+            "spec": {"product": "小红书 MVP", "scope": {"goal": "种草社区"}},
+            "requirement_keywords": ["双列瀑布流发现", "图文笔记发布", "内容安全审核"],
+        })
+        self.assertEqual(len(parsed.requirement_keywords), 3)
+        html = proposal_html(
+            {"id": "RUN-test", "executions": [], "review_history": []},
+            {
+                "stage_id": "requirements",
+                "version": 1,
+                "summary": parsed.summary,
+                "spec": parsed.spec,
+                "requirement_keywords": parsed.requirement_keywords,
+            },
+        )
+        self.assertIn("需求分析关键词", html)
+        self.assertIn("双列瀑布流发现", html)
+
     def test_product_stage_outputs_keywords_and_renders_html(self):
         from backend.studio.models import Synthesis
         from backend.studio.stage_proposal import proposal_html
@@ -899,6 +921,8 @@ class StudioTests(unittest.TestCase):
         body = run.json()
         self.assertEqual(body['status'], 'complete')
         self.assertTrue(body['detailed_design']['introduction'])
+        req_art = next(a for a in body['artifacts'] if a['stage_id'] == 'requirements')
+        self.assertTrue(req_art.get('requirement_keywords'))
         prod_art = next(a for a in body['artifacts'] if a['stage_id'] == 'product')
         self.assertTrue(prod_art.get('product_keywords'))
         pid = body['plan_ref']['plan_id']
@@ -907,5 +931,88 @@ class StudioTests(unittest.TestCase):
         review = self.client.get(f'/plans/{pid}/review?revision={rev}')
         self.assertEqual(review.status_code, 200)
         self.assertTrue(review.json()['downstream_ready'])
+
+        docs_res = self.client.get(f'/studio/runs/{rid}/documents')
+        self.assertEqual(docs_res.status_code, 200)
+        docs = {d['id']: d for d in docs_res.json()['documents']}
+        self.assertEqual(
+            set(docs.keys()),
+            {'requirements_spec', 'overview_design', 'detailed_design', 'completion_report', 'requirements_review', 'experiment_review'},
+        )
+        for doc in docs.values():
+            self.assertTrue(doc['ready'], f"{doc['id']} should be ready")
+        self.assertIn('需求规格说明书', docs['requirements_spec']['markdown'])
+        self.assertIn('双列瀑布流发现', docs['requirements_spec']['markdown'])
+        self.assertIn('概要设计说明书', docs['overview_design']['markdown'])
+        self.assertIn('项目完成情况说明书', docs['completion_report']['markdown'])
+        self.assertIn('需求评审文档', docs['requirements_review']['markdown'])
+        self.assertIn('基础实验评审表', docs['experiment_review']['markdown'])
+
+        dl_res = self.client.get(f'/studio/runs/{rid}/documents/experiment_review?download=true')
+        self.assertEqual(dl_res.status_code, 200)
+        self.assertIn('text/markdown', dl_res.headers['content-type'])
+        self.assertIn('基础实验评审表', dl_res.text)
+
+        dsl_res = self.client.get(f'/studio/runs/{rid}/orchestration-dsl')
+        self.assertEqual(dsl_res.status_code, 200)
+        dsl = dsl_res.json()
+        self.assertEqual(dsl['engine'], 'langgraph')
+        self.assertFalse(dsl['fanout_state']['completed'])
+        self.assertEqual(len(dsl['primitives']), 5)
+        self.assertEqual(len(dsl['blueprint']['nodes']), 5)
+        self.assertGreaterEqual(len(dsl['swimlanes']), 2)
+        self.assertIn('active_constraints', dsl['blackboard'])
+
+        fanout_res = self.client.post(f'/studio/runs/{rid}/orchestration-fanout', json={'force': True})
+        self.assertEqual(fanout_res.status_code, 200)
+        fanout_dsl = fanout_res.json()
+        self.assertTrue(fanout_dsl['fanout_state']['completed'])
+        self.assertGreaterEqual(fanout_dsl['fanout_state']['fanout_count'], 4)
+        self.assertTrue(fanout_dsl['fanout_state']['checkpoint_id'])
+        bp_fanout = next(n for n in fanout_dsl['blueprint']['nodes'] if n['id'] == 'BP-FANOUT')
+        self.assertEqual(bp_fanout['status'], 'done')
+
+        upd = self.client.put(
+            f'/studio/runs/{rid}/orchestration-dsl',
+            json={
+                'node_id': 'BP-FANOUT',
+                'config': {'max_retries': 5, 'coverage_threshold': 85},
+                'positions': {'blueprint': {'BP-FANOUT': {'x': 420, 'y': 140}}},
+                'collapsed_nodes': {'BP-FANOUT': False},
+                'custom_nodes': [{'id': 'CUSTOM-SEC', 'primitive': 'verifier', 'title': '安全扫描门禁', 'description': '检查密钥与依赖漏洞'}],
+                'custom_edges': [{'id': 'CE-1', 'from': 'BP-FANOUT', 'to': 'CUSTOM-SEC', 'label': '安全检查', 'custom': True}],
+            },
+        )
+        self.assertEqual(upd.status_code, 200)
+        upd_dsl = upd.json()
+        fan_node = next(n for n in upd_dsl['blueprint']['nodes'] if n['id'] == 'BP-FANOUT')
+        self.assertEqual(fan_node['config']['max_retries'], 5)
+        self.assertEqual(fan_node['loop_badge'], '↻ Max 5')
+        self.assertEqual(len(fan_node['subgraph_nodes']), 4)
+        self.assertEqual(upd_dsl['positions']['blueprint']['BP-FANOUT'], {'x': 420.0, 'y': 140.0})
+        self.assertFalse(upd_dsl['collapsed_nodes']['BP-FANOUT'])
+        self.assertTrue(any(n['id'] == 'CUSTOM-SEC' and n.get('custom') for n in upd_dsl['blueprint']['nodes']))
+        self.assertTrue(any(e['from'] == 'BP-FANOUT' and e['to'] == 'CUSTOM-SEC' for e in upd_dsl['blueprint']['edges']))
+
+        first_task_id = dsl['swimlanes'][0]['tasks'][0]['id']
+        hitl = self.client.post(
+            f'/studio/runs/{rid}/orchestration-hitl',
+            json={
+                'task_id': first_task_id,
+                'file_path': dsl['swimlanes'][0]['tasks'][0]['diff']['file_path'],
+                'line_number': 4,
+                'comment': '必须补充幂等键与 409 错误码检查',
+                'action': 'request_changes',
+            },
+        )
+        self.assertEqual(hitl.status_code, 200)
+        hitl_dsl = hitl.json()
+        self.assertEqual(hitl_dsl['blackboard']['hitl_constraint_count'], 1)
+        self.assertTrue(any('必须补充幂等键与 409 错误码检查' in c for c in hitl_dsl['blackboard']['active_constraints']))
+        self.assertTrue(hitl_dsl['fanout_state']['trace'])
+        self.assertNotEqual(hitl_dsl['fanout_state']['checkpoint_id'], fanout_dsl['fanout_state']['checkpoint_id'])
+        updated_task = hitl_dsl['swimlanes'][0]['tasks'][0]
+        self.assertEqual(updated_task['retry']['count'], 1)
+        self.assertEqual(updated_task['hitl_status'], 'changes_requested')
 
 if __name__=='__main__':unittest.main()
