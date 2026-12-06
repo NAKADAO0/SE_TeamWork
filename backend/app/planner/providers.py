@@ -6,6 +6,7 @@
 """
 import json
 import os
+import threading
 import re
 import shutil
 import subprocess
@@ -90,6 +91,7 @@ class HttpProvider:
         self.api_key = api_key
         self.model = model
         self.timeout = timeout
+        self._usage_local = threading.local()
         # 显式声明输出上限：不传时由服务端默认值决定，长 JSON 容易被静默截断。
         self.max_tokens = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", 8192)
 
@@ -109,6 +111,7 @@ class HttpProvider:
         return cls(base, key, model, timeout=_env_int("PM_TIMEOUT", 180))
 
     def complete(self, messages: list[dict]) -> str:
+        self._usage_local.value = None
         payload = {"model": self.model, "messages": messages, "temperature": 0.2}
         if self.max_tokens:
             payload["max_tokens"] = self.max_tokens
@@ -130,6 +133,11 @@ class HttpProvider:
         except (urllib.error.URLError, TimeoutError, ValueError) as e:
             raise ProviderError(f"模型调用失败：{e}") from e
 
+        usage = data.get('usage')
+        if isinstance(usage, dict):
+            self._usage_local.value = {k: v for k, v in usage.items()
+                                       if k in ('prompt_tokens','completion_tokens','total_tokens')
+                                       and isinstance(v,int) and not isinstance(v,bool) and v >= 0}
         try:
             choice = data["choices"][0]
         except (KeyError, IndexError, TypeError) as e:
@@ -143,6 +151,11 @@ class HttpProvider:
         if not isinstance(content, str) or not content.strip():
             raise ProviderError("模型响应缺少 choices[0].message.content")
         return content
+
+    @property
+    def last_usage(self):
+        """Actual provider counters for this thread's last call; never an estimate."""
+        return getattr(self._usage_local, 'value', None)
 
 
 def resolve_opencode_bin(bin_name: str | None = None) -> str | None:

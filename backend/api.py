@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from .agent_bridge import agent_router
 from .studio import storage as studio_storage
 from .studio.api import studio_router
+from .studio.execution_api import execution_router, close_execution
 from .delivery import delivery_router
 from .graph_api import graph_router
 from .review import review_router
@@ -33,7 +34,10 @@ def create_app(path=None, planner=None, validator=None, compiler=None):
         store.initialize()
         initialize(store)
         studio_storage.initialize(store)
-        yield
+        try:
+            yield
+        finally:
+            close_execution(store)
 
     app = FastAPI(title="SE Studio 工作流服务", lifespan=lifespan)
 
@@ -103,6 +107,7 @@ def create_app(path=None, planner=None, validator=None, compiler=None):
     app.include_router(workflow)
     app.include_router(delivery)
     app.include_router(studio_router(store, workflow, delivery))
+    app.include_router(execution_router(store))
     app.include_router(review_router(store))
     app.include_router(agent_router(store))
 

@@ -963,7 +963,7 @@ class StudioTests(unittest.TestCase):
         self.assertGreaterEqual(len(dsl['swimlanes']), 2)
         self.assertIn('active_constraints', dsl['blackboard'])
 
-        fanout_res = self.client.post(f'/studio/runs/{rid}/orchestration-fanout', json={'force': True})
+        fanout_res = self.client.post(f'/studio/runs/{rid}/orchestration-preview', json={'force': True})
         self.assertEqual(fanout_res.status_code, 200)
         fanout_dsl = fanout_res.json()
         self.assertTrue(fanout_dsl['fanout_state']['completed'])
@@ -996,7 +996,7 @@ class StudioTests(unittest.TestCase):
 
         first_task_id = dsl['swimlanes'][0]['tasks'][0]['id']
         hitl = self.client.post(
-            f'/studio/runs/{rid}/orchestration-hitl',
+            f'/studio/runs/{rid}/orchestration-preview-hitl',
             json={
                 'task_id': first_task_id,
                 'file_path': dsl['swimlanes'][0]['tasks'][0]['diff']['file_path'],

@@ -1,6 +1,10 @@
 # SE_TeamWork
 软件工程与项目实践_TeamWork
 
+## 第二组：真实执行核心
+
+已确认的工程蓝图可通过 `POST /studio/runs/{rid}/orchestration-execute` 启动真实多文件生成、Git Worktree 门禁、自愈、持久化恢复与人工写回。原 `/orchestration-fanout` 为编排预览，真实测试证据以新执行接口为准。依赖安装和启动命令、实现边界与测试方式见 [真实执行引擎说明](docs/architecture/langgraph-execution-engine.md)，第三组对接见 [执行接口契约](docs/contracts/execution-to-ui-api.md)，本地执行限制见 [沙箱护栏](docs/security/sandbox-guardrails.md)。
+
 ## 工作流控制台（新增主入口）
 
 运行 `python -m backend`（Python 3.11+），打开 <http://127.0.0.1:8010/frontend/studio.html>。

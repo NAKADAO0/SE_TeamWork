@@ -269,12 +269,8 @@ def _build_task_inspector(
             "}",
         ]
 
-    logs = [
-        {"level": "cmd", "text": f"\u001b[36m$ git worktree add .worktrees/{_slug(workstream_id)} feat/{_slug(workstream_id)}\u001b[0m"},
-        {"level": "info", "text": f"\u001b[34m[Context]\u001b[0m Loaded {len(context_files)} refs into Blackboard slice (~{1800 + len(context_files) * 240} tokens)"},
-        {"level": "info", "text": f"\u001b[35m[Generator]\u001b[0m Synthesized artifact \u001b[1m{file_path}\u001b[0m for {', '.join(rids) or tid}"},
-        {"level": "pass", "text": f"\u001b[32mPASS\u001b[0m Static lint & unit assertions passed ({tid}) · coverage 86.4%"},
-    ]
+    before_lines, after_lines = [], []
+    logs = [{"level":"info","text":"编排预览：尚未生成文件或执行测试；测试结果与 Token 用量均未取得。"}]
     if rework_count:
         last_comment = task_comments[-1] if task_comments else {}
         logs.append({
@@ -282,8 +278,8 @@ def _build_task_inspector(
             "text": f"\u001b[33m[HITL Reflection {rework_count}/{max_retries}]\u001b[0m L{last_comment.get('line_number', 1)} constraint injected: {last_comment.get('comment', 'requested changes')}",
         })
         logs.append({
-            "level": "error",
-            "text": f"\u001b[31mFAIL\u001b[0m AssertionError at {file_path}:{last_comment.get('line_number', 1)} — regenerating with new Blackboard Constraint...",
+            "level": "info",
+            "text": "预览批注已保存，尚未触发真实改写或门禁。",
         })
     elif approved_hitl:
         logs.append({"level": "pass", "text": "\u001b[32m[HITL Gate]\u001b[0m Diff reviewed and approved by reviewer."})
@@ -296,7 +292,8 @@ def _build_task_inspector(
         "retry": {"count": rework_count, "max": max_retries},
         "hitl_status": "changes_requested" if rework_count and not approved_hitl else ("approved" if approved_hitl else "pending"),
         "context_files": context_files,
-        "token_usage": 1800 + len(context_files) * 240,
+        "token_usage": None,
+        "provenance": "planning_preview",
         "prompt_preview": prompt_preview,
         "diff": {
             "file_path": file_path,

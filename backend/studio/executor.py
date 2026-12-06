@@ -36,6 +36,8 @@ class StudioExecutor:
         self._batch_delay = batch_delay
 
     def start(self, bundle: dict, mode: str) -> dict:
+        if mode != 'demo':
+            raise HTTPException(409,'实时执行已迁移到持久化 ExecutionCore；旧执行器仅保留显式 demo 模式')
         plan = bundle.get("plan") or {}
         execution_in = bundle.get("execution") or {}
         batches = [list(batch) for batch in (execution_in.get("batches") or [])]
@@ -288,21 +290,7 @@ class StudioExecutor:
         notes_hint = f"\n已参考人工意见：{'；'.join(human_notes[-3:])}" if human_notes else ""
 
         if mode == "live":
-            provider = HttpProvider.from_env()
-            prompt = [
-                {
-                    "role": "system",
-                    "content": "你是软件工程交付工程师，请根据任务标题与验收条件产出简明实现方案与关键代码/测试清单。",
-                },
-                {
-                    "role": "user",
-                    "content": f"任务编号：{tid}\n执行角色：{agent}\n任务标题：{title}\n验收条件：{acceptance}{notes_hint}",
-                },
-            ]
-            content = provider.complete(prompt).strip()
-            summary = f"已完成 {title}（实时模型输出 {len(content)} 字符）。"
-            provenance = "live_model"
-            artifact_text = content
+            raise HTTPException(409,'实时执行必须使用 ExecutionCore')
         else:
             summary = f"[{agent}] 已完成「{title}」规则演示产物并对齐验收标准。"
             provenance = "offline_rule"
