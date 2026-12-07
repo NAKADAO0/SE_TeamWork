@@ -83,6 +83,99 @@
         "responsibility": "跨模块端到端闭环测试与健康检查回归"
       }
     ],
+    "design_items": [
+      {
+        "id": "D-STACK",
+        "kind": "other",
+        "description": "FastAPI、SQLite 和原生网页，GET /health 返回 200",
+        "requirement_ids": [
+          "R1"
+        ]
+      },
+      {
+        "id": "D-LAYOUT",
+        "kind": "other",
+        "description": "WP1 建立路由挂载点、静态入口和依赖清单",
+        "requirement_ids": [
+          "R1"
+        ]
+      },
+      {
+        "id": "D-DDL",
+        "kind": "entity",
+        "description": "初始化 polls、options、ballots 和唯一投票约束",
+        "requirement_ids": [
+          "R1"
+        ]
+      },
+      {
+        "id": "D-SCHEMAS",
+        "kind": "rule",
+        "description": "共享请求响应模型、校验异常和业务错误码",
+        "requirement_ids": [
+          "R1"
+        ]
+      },
+      {
+        "id": "API-POST-POLLS",
+        "kind": "interface",
+        "description": "POST /api/v1/polls 创建投票并返回分享短码",
+        "requirement_ids": [
+          "R2"
+        ]
+      },
+      {
+        "id": "API-GET-POLL",
+        "kind": "interface",
+        "description": "GET /api/v1/polls/{share_code} 查询详情与选项",
+        "requirement_ids": [
+          "R2"
+        ]
+      },
+      {
+        "id": "API-POST-VOTE",
+        "kind": "interface",
+        "description": "POST /api/v1/polls/{share_code}/vote 提交选项",
+        "requirement_ids": [
+          "R3"
+        ]
+      },
+      {
+        "id": "FLOW-VOTE",
+        "kind": "rule",
+        "description": "校验截止时间和选项归属，重复提交返回 409",
+        "requirement_ids": [
+          "R3"
+        ]
+      },
+      {
+        "id": "API-GET-RESULTS",
+        "kind": "interface",
+        "description": "GET /api/v1/polls/{share_code}/results 聚合票数",
+        "requirement_ids": [
+          "R4"
+        ]
+      },
+      {
+        "id": "UI-SPA",
+        "kind": "page",
+        "description": "单页完成创建、参与及结果展示",
+        "requirement_ids": [
+          "R4"
+        ]
+      },
+      {
+        "id": "SMOKE-ALL",
+        "kind": "rule",
+        "description": "健康检查、创建投票、提交、统计与重复投票回归",
+        "requirement_ids": [
+          "R1",
+          "R2",
+          "R3",
+          "R4"
+        ]
+      }
+    ],
     "constraints": [
       {"id": "C1", "detail": "单栈收敛：FastAPI + SQLite + 原生 HTML/CSS/JS，无外置 Redis 依赖"},
       {"id": "C2", "detail": "并行工作包修改的源码文件路径必须严格互斥"},

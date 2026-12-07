@@ -286,6 +286,8 @@ class Task:
     depends_on: list[Dependency] = fld()
     priority: int = fld(minimum=0, description="非负整数，越小越优先")
     estimated_effort: Estimate = fld()
+    target_files: Optional[list[str]] = fld(default=None)
+    test_files: Optional[list[str]] = fld(default=None)
 
 
 @dataclass

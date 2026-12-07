@@ -26,6 +26,8 @@ def _task_field_doc() -> str:
         (F.out(F.TASK, "requirement_ids"), "关联的需求编号数组，必须存在于规格"),
         (F.out(F.TASK, "module_ids"), "关联的模块编号数组，没有就给空数组"),
         (F.out(F.TASK, "design_refs"), "引用的设计条目编号数组，没有就给空数组"),
+        (F.out(F.TASK, "target_files"), "本任务写入的业务或基座文件路径数组，纯测试任务可填 []"),
+        (F.out(F.TASK, "test_files"), "本任务写入的测试文件路径数组，没有时填 []"),
         (F.out(F.TASK, "inputs"),
          '输入引用数组，每项仅含 {"source": "design|task_output", "ref": "设计条目ID 或 <前置任务ID>/<产物ID>", "type": "design_contract|implementation|verification_report|integration_report|support_artifact"}；注意 source 为 design 时 type 必须固定填 "design_contract"'),
         (F.out(F.TASK, "outputs"),
@@ -50,12 +52,13 @@ SYSTEM = f"""你是软件工程中的任务规划者（PM）。
 2. 工作流模板：阶段划分、允许角色、是否要求验证。
 
 输出必须是一个顶层 JSON 对象，顶层仅包含以下四个键：
-1. "tasks"：任务数组。数组中的每个任务对象【只能】包含以下 15 个字段（禁止在单个任务内放 assumptions、clarifications 或其他多余字段）：
+1. "tasks"：任务数组。数组中的每个任务对象【只能】包含以下字段（禁止在单个任务内放 assumptions、clarifications 或其他多余字段）：
 {_task_field_doc()}
 2. "assumptions"：字符串数组（顶层字段）。你为了让计划成立而做的假设，例如“默认复用现有登录态”。
 3. "clarifications"：对象数组（顶层字段），每项 {{"id": "Q1", "question": "…", "related_ids": ["R-MSG-01"]}}。
    规格里没写清、又会影响拆分的问题放这里，不要自己编答案。
-4. "workstreams"：项目级工作包数组，每项为 {{"id":"WP1","title":"贴合项目的交付目标","summary":"一句话说明这个包的产出","task_ids":["本计划中的小任务 ID"]}}。通常 5–8 个，最多 8 个；有四个或更多小任务时至少 2 个。按可识别的业务能力、模块交付或联调目标适度细化拆分，避免把多个不相关业务模块塞进同一个粗大工作包。每个小任务在工作包中恰好出现一次。跨包依赖只写在小任务的 depends_on 中，由编排器汇总。
+4. "workstreams"：项目级工作包数组，每项为 {{"id":"WP1","title":"贴合项目的交付目标","summary":"一句话说明这个包的产出","task_ids":["本计划中的小任务 ID"],"layer":0}}。数量稳定在 4–8 个，严格呈现 Layer 0（基座契约 WP1，收拢 app/main.py、app/db.py、app/schemas.py、requirements.txt 等公共文件）→ Layer 1（2~6 条并行业务模块）→ Layer 2（集成联调与端到端测试）的无环分层。每个小任务在工作包中恰好出现一次，且同一 layer 内不同工作包的 target_files 不得有交集。按文件归属分包，同一路由、服务或页面的多个操作归入同一业务包，先合并共享文件的任务再安排并行。
+任务中的两个文件数组都要显式提供。路径取自 proposal_handoff.detailed_design.repo_layout 或规格中的 detailed_design.repo_layout，缺少目录清单时保留空数组。验证和集成任务也只能从清单中复制路径，未单列的检查放入相关已有测试文件，禁止自行新增测试路径。
 
 硬性规则：
 1. 每条需求至少有一个实现类任务（kind=implementation）和一个验证类任务（kind=verification）。

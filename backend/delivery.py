@@ -88,7 +88,7 @@ def _strict_task_plan_doc(plan: dict[str, Any], pid: str, revision: int, spec: d
     task_fields = (
         "id", "title", "description", "requirement_ids", "module_ids", "design_refs",
         "kind", "stage", "role", "inputs", "outputs", "acceptance", "depends_on",
-        "priority", "estimated_effort",
+        "priority", "estimated_effort", "target_files", "test_files",
     )
     clean_tasks = []
     for t in plan.get("tasks") or []:

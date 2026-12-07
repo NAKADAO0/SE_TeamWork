@@ -581,6 +581,47 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(state['stages']['requirements']['review']['passed'])
         self.assertTrue(any(i['id']=='BASELINE-scope' for i in state['stages']['requirements']['review']['issues']))
 
+    def test_synthesis_repair_identifies_missing_and_unknown_proposals(self):
+        from backend.studio.runtime import validate_decisions
+        with self.assertRaisesRegex(ValueError, "missing-id.*unknown-id"):
+            validate_decisions({"decisions": [{"proposal_id": "unknown-id"}]}, [{"id": "missing-id"}])
+
+    def test_architecture_replan_refreshes_only_changed_blueprint(self):
+        rid = self.create()
+        for _ in range(3):
+            self.command(rid, "start")
+            self.command(rid, "confirm")
+        old = {"repo_layout": [{"path": "old.py"}]}
+        storage.change(PlanStore(self.path), rid, "test.seed", mutate=lambda s: s.update(
+            coordinated=True, roundtable=True, detailed_design=old, stage="confirmation",
+            plan_ref={"plan_id": "old", "revision": 1}, execution={"old": True}, validation={"old": True}))
+        before = self.read(rid)
+        state = self.command(rid, "replan", target_stage="architecture", note="仅修改任务分工")
+        self.assertIsNone(state["plan_ref"])
+        self.assertNotIn("execution", state)
+        self.assertNotIn("validation", state)
+        self.assertEqual(self.command(rid, "confirm")["detailed_design"], old)
+        edited = copy.deepcopy(before["spec"])
+        edited["design_items"][0]["description"] = "新增消息附件接口 POST /attachments"
+        new = {"repo_layout": [{"path": "attachments.py"}]}
+
+        def revised(kind, context, role=None):
+            if kind == "detailed_design":
+                self.assertEqual(context["design_spec"], edited)
+                self.assertNotIn("detailed_design", context["approved_proposals"])
+                return new
+            return model(kind, context, role)
+
+        self.mock.side_effect = revised
+        self.command(rid, "replan", target_stage="architecture", note="增加附件接口", spec=edited)
+        state = self.command(rid, "confirm")
+        self.assertEqual(state["stage"], "planning", state.get("error"))
+        self.assertEqual(state["detailed_design"], new)
+        from backend.studio.adapter import pm_handoff
+        self.assertEqual(pm_handoff(state)["detailed_design"], new)
+        snapshot = self.client.get(f"/studio/runs/{rid}?sequence={before['sequence']}").json()
+        self.assertEqual(snapshot["detailed_design"], old)
+
     def test_cross_stage_replan_invalidates_downstream_but_preserves_history(self):
         rid=self.create()
         for _ in range(3):self.command(rid,'start');self.command(rid,'confirm')
@@ -863,7 +904,16 @@ class StudioTests(unittest.TestCase):
                 "steps": ["参数校验与幂等检查", "持久化数据并触发下游事件"],
                 "exception_branches": ["超时触发补偿重试"],
             }],
-        }).model_dump()
+            "target_stack": {"backend": "fastapi", "database": "sqlite", "frontend": "vanilla-web"},
+            "repo_layout": [{"path": "app/main.py", "role": "scaffold", "owner_module": "M0", "responsibility": "入口"}],
+            "api_contracts": [{"name": "创建订单", "method": "POST", "path": "/api/v1/orders", "auth_required": True, "request_schema": {}, "response_schema": {}, "error_codes": []}],
+            "db_ddl": [{"table": "orders", "sql": "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY);", "indexes": []}],
+            "smoke_scenarios": [
+                {"name": "健康检查", "steps": [{"method": "GET", "path": "/health", "expect_status": 200}]},
+                {"name": "未登录拦截", "steps": [{"method": "POST", "path": "/api/v1/orders", "expect_status": 401}]},
+                {"name": "查询订单", "steps": [{"method": "GET", "path": "/api/v1/orders", "expect_status": 200}]},
+            ],
+        }).model_dump(by_alias=True)
         html = detailed_design_html({"spec": {"product": "订单系统"}, "detailed_design": sample})
         for expected in ("1. 引言", "2. 模块概述", "3. 数据结构设计", "4. 接口设计", "5. 处理流程与核心逻辑", "<th>字段名</th>", "<code>BIGINT</code>", "POST /api/v1/orders"):
             self.assertIn(expected, html)
