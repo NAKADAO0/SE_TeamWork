@@ -259,7 +259,13 @@ def generate(
             if not all(isinstance(task, dict) for task in plan["tasks"]):
                 return plan, issues
             try:
-                plan["workstreams"] = validate_workstreams(payload.get("workstreams"), plan["tasks"])
+                from .workstreams import validate_traceability
+
+                dd = spec.get("detailed_design") if isinstance(spec, dict) else None
+                repo_layout = dd.get("repo_layout") if isinstance(dd, dict) else None
+                allowed_files = {item["path"] for item in repo_layout if isinstance(item, dict) and item.get("path")} if repo_layout else None
+                plan["workstreams"] = validate_workstreams(payload.get("workstreams"), plan["tasks"], allowed_files=allowed_files)
+                validate_traceability(plan["tasks"], spec)
             except ValueError as exc:
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))
         return plan, issues

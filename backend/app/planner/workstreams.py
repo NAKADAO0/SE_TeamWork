@@ -2,12 +2,14 @@
 import re
 
 
-def validate_workstreams(raw, tasks):
+def validate_workstreams(raw, tasks, allowed_files=None):
     """Return a normalized partition of the real task IDs or request a model repair."""
-    ids = {task["id"] for task in tasks if isinstance(task.get("id"), str)}
+    task_map = {task["id"]: task for task in tasks if isinstance(task.get("id"), str)}
+    ids = set(task_map.keys())
     if not isinstance(raw, list) or not (2 if len(ids) >= 4 else 1) <= len(raw) <= min(8, len(ids)):
         raise ValueError("请给出 1–8 个工作包；达到四个小任务时至少分为两个工作包。")
     groups, names, assigned = [], set(), set()
+    layer_files: dict[int, dict[str, str]] = {}
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError("每个工作包须包含 id、title、summary 和 task_ids。")
@@ -18,12 +20,51 @@ def validate_workstreams(raw, tasks):
             raise ValueError("工作包须有明确的标题和产出简介。")
         if not isinstance(children, list) or not children:
             raise ValueError("每个工作包至少包含一个小任务。")
+        ws_files: set[str] = set()
         for tid in children:
             if not isinstance(tid, str) or tid not in ids or tid in assigned:
                 raise ValueError("小任务必须真实存在，且不能在多个工作包重复出现。")
             assigned.add(tid)
+            t_files = task_map[tid].get("target_files") or []
+            test_files = task_map[tid].get("test_files") or []
+            if allowed_files is not None:
+                for f in t_files:
+                    if f not in allowed_files:
+                        raise ValueError(f"任务 {tid} 的目标文件 {f} 未在 repo_layout 中声明。")
+                for f in test_files:
+                    if f not in allowed_files:
+                        raise ValueError(f"任务 {tid} 的测试文件 {f} 未在 repo_layout 中声明。")
+            ws_files.update(t_files)
+        layer = item.get("layer")
+        if isinstance(layer, int):
+            seen = layer_files.setdefault(layer, {})
+            for f in ws_files:
+                if f in seen and seen[f] != key:
+                    raise ValueError(f"同层(layer={layer})工作包 {seen[f]} 与 {key} 存在 target_files 冲突：{f}")
+                seen[f] = key
         names.add(key)
-        groups.append({"id": key, "title": title.strip(), "summary": summary.strip(), "task_ids": children[:]})
+        entry = {"id": key, "title": title.strip(), "summary": summary.strip(), "task_ids": children[:]}
+        if isinstance(layer, int):
+            entry["layer"] = layer
+        groups.append(entry)
     if assigned != ids:
         raise ValueError("有小任务未归入工作包，请将全部小任务恰好归组一次。")
     return groups
+
+
+def validate_traceability(tasks, spec):
+    """Ensure requirement_ids, module_ids, and design_refs in tasks have no dangling references."""
+    req_ids = {r["id"] for r in (spec.get("requirements") or []) if isinstance(r, dict) and r.get("id")}
+    mod_ids = {m["id"] for m in (spec.get("modules") or []) if isinstance(m, dict) and m.get("id")}
+    design_ids = {d["id"] for d in (spec.get("design_items") or []) if isinstance(d, dict) and d.get("id")}
+    for task in tasks:
+        tid = task.get("id", "<unknown>")
+        for rid in task.get("requirement_ids") or []:
+            if rid not in req_ids:
+                raise ValueError(f"任务 {tid} 引用了不存在的 requirement_id: {rid}")
+        for mid in task.get("module_ids") or []:
+            if mid not in mod_ids:
+                raise ValueError(f"任务 {tid} 引用了不存在的 module_id: {mid}")
+        for did in task.get("design_refs") or []:
+            if did not in design_ids:
+                raise ValueError(f"任务 {tid} 引用了不存在的 design_ref: {did}")

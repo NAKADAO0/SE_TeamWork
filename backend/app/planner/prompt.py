@@ -55,7 +55,8 @@ SYSTEM = f"""你是软件工程中的任务规划者（PM）。
 2. "assumptions"：字符串数组（顶层字段）。你为了让计划成立而做的假设，例如“默认复用现有登录态”。
 3. "clarifications"：对象数组（顶层字段），每项 {{"id": "Q1", "question": "…", "related_ids": ["R-MSG-01"]}}。
    规格里没写清、又会影响拆分的问题放这里，不要自己编答案。
-4. "workstreams"：项目级工作包数组，每项为 {{"id":"WP1","title":"贴合项目的交付目标","summary":"一句话说明这个包的产出","task_ids":["本计划中的小任务 ID"]}}。通常 5–8 个，最多 8 个；有四个或更多小任务时至少 2 个。按可识别的业务能力、模块交付或联调目标适度细化拆分，避免把多个不相关业务模块塞进同一个粗大工作包。每个小任务在工作包中恰好出现一次。跨包依赖只写在小任务的 depends_on 中，由编排器汇总。
+4. "workstreams"：项目级工作包数组，每项为 {{"id":"WP1","title":"贴合项目的交付目标","summary":"一句话说明这个包的产出","task_ids":["本计划中的小任务 ID"],"layer":0}}。数量稳定在 4–8 个，严格呈现 Layer 0（基座契约 WP1，收拢 app/main.py、app/db.py、app/schemas.py、requirements.txt 等公共文件）→ Layer 1（2~6 条并行业务模块）→ Layer 2（集成联调与端到端测试）的无环分层。每个小任务在工作包中恰好出现一次，且同一 layer 内不同工作包的 target_files 不得有交集。
+5. 每个任务必须显式输出 "target_files": [...] 与 "test_files": [...]，且所有路径必须属于 detailed_design.repo_layout。
 
 硬性规则：
 1. 每条需求至少有一个实现类任务（kind=implementation）和一个验证类任务（kind=verification）。
