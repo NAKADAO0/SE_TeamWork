@@ -150,7 +150,7 @@ def call_model(kind, context, role=None):
             raise
         try:
             schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
-            value = schema.model_validate_json(extract_json(raw)).model_dump()
+            value = schema.model_validate_json(extract_json(raw)).model_dump(by_alias=True)
             if kind == "proposal":
                 normalize_proposal(value, context)
                 validate_proposal(value, context)

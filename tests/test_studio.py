@@ -863,7 +863,16 @@ class StudioTests(unittest.TestCase):
                 "steps": ["参数校验与幂等检查", "持久化数据并触发下游事件"],
                 "exception_branches": ["超时触发补偿重试"],
             }],
-        }).model_dump()
+            "target_stack": {"backend": "fastapi", "database": "sqlite", "frontend": "vanilla-web"},
+            "repo_layout": [{"path": "app/main.py", "role": "scaffold", "owner_module": "M0", "responsibility": "入口"}],
+            "api_contracts": [{"name": "创建订单", "method": "POST", "path": "/api/v1/orders", "auth_required": True, "request_schema": {}, "response_schema": {}, "error_codes": []}],
+            "db_ddl": [{"table": "orders", "sql": "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY);", "indexes": []}],
+            "smoke_scenarios": [
+                {"name": "健康检查", "steps": [{"method": "GET", "path": "/health", "expect_status": 200}]},
+                {"name": "未登录拦截", "steps": [{"method": "POST", "path": "/api/v1/orders", "expect_status": 401}]},
+                {"name": "查询订单", "steps": [{"method": "GET", "path": "/api/v1/orders", "expect_status": 200}]},
+            ],
+        }).model_dump(by_alias=True)
         html = detailed_design_html({"spec": {"product": "订单系统"}, "detailed_design": sample})
         for expected in ("1. 引言", "2. 模块概述", "3. 数据结构设计", "4. 接口设计", "5. 处理流程与核心逻辑", "<th>字段名</th>", "<code>BIGINT</code>", "POST /api/v1/orders"):
             self.assertIn(expected, html)
