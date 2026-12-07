@@ -4426,3 +4426,82 @@ button.danger {
 button.danger:hover:not(:disabled) {
   background: #fee2e2;
 }
+
+/* ---- 交付操作区（第三组）---- */
+.execution-deliverables {
+  margin: 12px 0;
+  padding: 12px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+
+.deliver-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.deliver-bar button {
+  padding: 6px 12px;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  background: #fff;
+  color: #1e293b;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.deliver-bar button:hover:not(:disabled) {
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.deliver-bar button:disabled {
+  opacity: .55;
+  cursor: not-allowed;
+}
+
+.deliver-preview-link {
+  padding: 6px 12px;
+  border: 1px solid #34a853;
+  border-radius: 8px;
+  background: #ecfdf3;
+  color: #166534;
+  font-size: 13px;
+  text-decoration: none;
+}
+
+.deliver-warn {
+  color: #b45309;
+  font-size: 12px;
+}
+
+.deliver-error {
+  margin: 8px 0 0;
+  color: #b91c1c;
+  font-size: 12px;
+}
+
+.deliver-review {
+  margin-top: 10px;
+}
+
+.deliver-review summary {
+  cursor: pointer;
+  font-size: 12px;
+  color: #334155;
+}
+
+.deliver-review pre {
+  margin: 8px 0 0;
+  max-height: 320px;
+  overflow: auto;
+  padding: 10px;
+  border-radius: 8px;
+  background: #0f172a;
+  color: #e2e8f0;
+  font-size: 11px;
+  line-height: 1.5;
+}
