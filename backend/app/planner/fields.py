@@ -19,6 +19,8 @@ TASK = {
     "design_refs":    ["design_refs", "design_ref"],
     "acceptance":     ["acceptance", "acceptance_criteria"],
     "depends_on":     ["depends_on", "deps", "depends"],
+    "target_files":   ["target_files"],
+    "test_files":     ["test_files"],
     "priority":       ["priority"],
     "estimated_effort": ["estimated_effort", "estimate", "effort"],
     "stage":          ["stage", "phase"],

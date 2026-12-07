@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Protocol
 
@@ -113,6 +114,8 @@ class HttpProvider:
     def complete(self, messages: list[dict]) -> str:
         self._usage_local.value = None
         payload = {"model": self.model, "messages": messages, "temperature": 0.2}
+        if urllib.parse.urlsplit(self.base_url).hostname == "api.deepseek.com":
+            payload["thinking"] = {"type": "disabled"}
         if self.max_tokens:
             payload["max_tokens"] = self.max_tokens
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

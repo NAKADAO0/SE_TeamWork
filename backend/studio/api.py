@@ -4,6 +4,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse
 from pydantic import BaseModel, Field
+from ..app.contracts.models import content_digest
 from ..app.contracts.spec_intake import parse_spec_input
 from ..workflow import live_llm_env_ready, Config
 from . import storage as db
@@ -414,7 +415,10 @@ def studio_router(store, workflow, delivery):
                     current["provisional_accepted"] = bool(current.get("provisional"))
                     index = STAGES.index(stage)
                     s.update(stage=STAGES[index+1] if index < 2 else "planning", status="ready")
-                    if s.get("coordinated") and stage == "product":
+                    baseline = current.get("blueprint_spec_digest")
+                    changed_architecture = stage == "architecture" and baseline and baseline != content_digest(s["spec"])
+                    if s.get("coordinated") and (stage == "product" or changed_architecture):
+                        s.pop("detailed_design", None)
                         s.update(stage="detailed_design", status="running")
                         launch = True
                     if s.get("coordinated") and s["stage"] == "product":
@@ -500,6 +504,14 @@ def studio_router(store, workflow, delivery):
                 for name in affected:
                     old = s["stages"].get(name, {})
                     s["stages"][name] = dict(epoch=old.get("epoch", 1)+1, confirmed=False)
+                    if name == target == "architecture" and s.get("detailed_design"):
+                        # Repeated edits before confirmation still refer to the original blueprint.
+                        baseline = old.get("blueprint_spec_digest")
+                        if old.get("confirmed"):
+                            baseline = content_digest(old["draft"]["spec"])
+                        s["stages"][name]["blueprint_spec_digest"] = baseline or content_digest(
+                            s["stages"]["product"]["draft"]["spec"]
+                        )
                     if name == target and target == stage and previous.get("discussion"):
                         s["stages"][name].update(human_draft=body.spec or previous.get("draft", {}).get("spec"), human_edit=body.spec is not None)
                         if not (s.get("roundtable") and target in ("requirements", "product")):

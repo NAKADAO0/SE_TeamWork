@@ -263,7 +263,7 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         md = "\n".join([
             f"# {product} · 详细设计说明书",
             "",
-            "> 产品设计确认后自动生成标准五章《详细设计说明书》。",
+            "> 产品设计确认后自动生成《详细设计说明书》。",
         ])
         return md, False, []
 
@@ -340,6 +340,31 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
                 for branch in flow["exception_branches"]:
                     lines.append(f"  - {branch}")
             lines.append("")
+
+        if doc.get("target_stack"):
+            ts = doc["target_stack"]
+            lines.append("## 6. 目标技术栈与工程结构")
+            lines.append(f"- **技术栈**：`{ts.get('language', '')}` / `{ts.get('backend', '')}` / `{ts.get('database', '')}` / `{ts.get('frontend', '')}`")
+            lines.append(f"- **安装命令**：`{ts.get('install_command', '')}`")
+            lines.append(f"- **测试命令**：`{ts.get('test_command', '')}`")
+            lines.append(f"- **启动命令**：`{ts.get('start_command', '')}`")
+            if doc.get("repo_layout"):
+                lines.append("- **目录规划**：")
+                for item in doc["repo_layout"]:
+                    lines.append(f"  - `{item.get('path', '')}` ({item.get('role', '')}, {item.get('owner_module', '')}): {item.get('responsibility', '')}")
+            lines.append("")
+
+        if doc.get("db_ddl") or doc.get("api_contracts") or doc.get("smoke_scenarios"):
+            lines.append("## 7. 机器契约与冒烟场景")
+            for tbl in doc.get("db_ddl") or []:
+                lines.extend([f"### 数据表 `{tbl['table']}`", "", "```sql", tbl["sql"],
+                              *(tbl.get("indexes") or []), "```", ""])
+            for api in doc.get("api_contracts") or []:
+                lines.extend([f"### {api['name']} · `{api['method']} {api['path']}`", "",
+                              "```json", json.dumps(api, ensure_ascii=False, indent=2), "```", ""])
+            for scenario in doc.get("smoke_scenarios") or []:
+                lines.extend([f"### 冒烟场景 · {scenario['name']}", "", "```json",
+                              json.dumps(scenario["steps"], ensure_ascii=False, indent=2), "```", ""])
     else:
         for idx, (key, heading) in enumerate(
             (("modules", "模块职责"), ("interfaces", "接口设计"), ("data", "数据设计"), ("flows", "关键流程"), ("verification", "验收验证")),

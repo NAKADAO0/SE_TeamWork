@@ -155,7 +155,7 @@ def call_model(kind, context, role=None):
             raise
         try:
             schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
-            value = schema.model_validate_json(extract_json(raw)).model_dump()
+            value = schema.model_validate_json(extract_json(raw)).model_dump(by_alias=True)
             if kind == "proposal":
                 normalize_proposal(value, context)
                 validate_proposal(value, context)
@@ -671,7 +671,7 @@ def _artifact(store, rid, draft, round_no):
 def detailed_design_work(store, rid):
     state = checkpoint(store, rid)
     epoch = state.get("planning_epoch", 1)
-    context = dict(design_spec=state["stages"]["product"]["draft"]["spec"], approved_proposals=pm_handoff(state))
+    context = dict(design_spec=state["spec"], approved_proposals=pm_handoff(state))
     document = operation(store, rid, f"detailed_design:{epoch}", "write_design",
                          lambda: call_model("detailed_design", context, member("architect")), member("architect"))
     db.change(store, rid, "detailed_design.created", mutate=lambda s:

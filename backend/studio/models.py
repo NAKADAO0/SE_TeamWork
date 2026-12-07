@@ -158,6 +158,52 @@ class ProcessFlow(BaseModel):
     exception_branches: list[str] = Field(default_factory=list)
 
 
+class TargetStack(BaseModel):
+    language: str = "python3.12"
+    backend: str = "fastapi"
+    database: str = "sqlite"
+    frontend: str = "vanilla-web"
+    install_command: str = "pip install -r requirements.txt"
+    test_command: str = "python -m pytest -q"
+    start_command: str = "uvicorn app.main:app --host 127.0.0.1 --port {port}"
+
+
+class RepoLayoutItem(BaseModel):
+    path: str = Field(min_length=1)
+    role: Literal["scaffold", "contract", "backend", "frontend", "test"]
+    owner_module: str = Field(min_length=1)
+    responsibility: str = Field(min_length=1)
+
+
+class ApiContract(BaseModel):
+    name: str = Field(min_length=1)
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+    path: str = Field(min_length=1)
+    auth_required: bool = False
+    request_schema: dict[str, Any] = Field(default_factory=dict)
+    response_schema: dict[str, Any] = Field(default_factory=dict)
+    error_codes: list[str] = Field(default_factory=list)
+
+
+class DbTableDdl(BaseModel):
+    table: str = Field(min_length=1)
+    sql: str = Field(min_length=1)
+    indexes: list[str] = Field(default_factory=list)
+
+
+class SmokeStep(BaseModel):
+    method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
+    path: str = Field(min_length=1)
+    json_body: dict[str, Any] | None = Field(default=None, alias="json")
+    expect_status: int = Field(ge=100, le=599)
+    assert_json: dict[str, Any] = Field(default_factory=dict)
+
+
+class SmokeScenario(BaseModel):
+    name: str = Field(min_length=1)
+    steps: list[SmokeStep] = Field(min_length=1)
+
+
 class DetailedDesign(BaseModel):
     title: str = Field(min_length=1)
     summary: str = Field(min_length=1)
@@ -166,6 +212,11 @@ class DetailedDesign(BaseModel):
     entities: list[DataEntity] = Field(min_length=1)
     interfaces: list[InterfaceDesign] = Field(min_length=1)
     flows: list[ProcessFlow] = Field(min_length=1)
+    target_stack: TargetStack
+    repo_layout: list[RepoLayoutItem] = Field(min_length=1)
+    api_contracts: list[ApiContract] = Field(min_length=1)
+    db_ddl: list[DbTableDdl] = Field(min_length=1)
+    smoke_scenarios: list[SmokeScenario] = Field(min_length=3)
 
 
 OUTPUTS = {"detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}

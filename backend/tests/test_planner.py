@@ -127,6 +127,64 @@ class TestRepairOnce(unittest.TestCase):
         self.assertIn("跨角色", provider.calls[1][-1]["content"])
 
 
+class TestBlueprintBindings(unittest.TestCase):
+    def setUp(self):
+        self.spec = load("spec_chat.json")
+        self.spec["design_items"] = self.spec.pop("design_refs")
+        self.plan = load("good_plan.json")
+        self.plan["workstreams"] = [
+            dict(id="WP2", title="消息", summary="发送", layer=1, task_ids=["T-MSG-I", "T-MSG-V"]),
+            dict(id="WP3", title="分页", summary="查询", layer=1, task_ids=["T-PAGE-I", "T-PAGE-V"]),
+            dict(id="WP4", title="联调", summary="验收", layer=2, task_ids=["T-E2E"]),
+        ]
+        layout = []
+        for task in self.plan["tasks"]:
+            path = task["id"] + ".py"
+            layout.append({"path": path})
+            qa = task["role"] == "qa"
+            task["target_files"] = [] if qa else [path]
+            task["test_files"] = [path] if qa else []
+        self.design = {"repo_layout": layout}
+
+    def run_plan(self, handoff):
+        provider = ReplayProvider(json.dumps(self.plan))
+        provider.name = "live_llm"
+        return generate(self.spec, TEMPLATE, CONFIG, provider,
+                        require_workstreams=True, proposal_handoff=handoff)
+
+    def test_studio_preserves_bindings_including_qa(self):
+        self.spec["detailed_design"] = {"repo_layout": [{"path": "old.py"}]}
+        result = self.run_plan({"detailed_design": self.design})
+        self.assertEqual(result.status, "ok", result.issues)
+        self.assertEqual(result.trace.attempts, 1)
+        for before, after in zip(self.plan["tasks"], result.plan["tasks"], strict=True):
+            for field in ("target_files", "test_files"):
+                self.assertEqual(after[field], before[field])
+
+    def test_studio_rejects_unplanned_source_and_test_files_after_retry(self):
+        for field in ("target_files", "test_files"):
+            with self.subTest(field=field):
+                task = self.plan["tasks"][0]
+                original = task[field]
+                task[field] = ["unplanned.py"]
+                result = self.run_plan({"detailed_design": self.design})
+                task[field] = original
+                self.assertEqual(result.status, "invalid_output")
+                self.assertEqual(result.trace.attempts, 2)
+                self.assertTrue(any("unplanned.py" in i.message for i in result.issues))
+
+    def test_spec_fallback_and_parallel_conflict(self):
+        self.spec["detailed_design"] = self.design
+        task = self.plan["tasks"][2]
+        task["target_files"] = ["outside.py"]
+        result = self.run_plan(None)
+        self.assertTrue(any("outside.py" in i.message for i in result.issues))
+        task["target_files"] = self.plan["tasks"][0]["target_files"]
+        result = self.run_plan(None)
+        self.assertEqual(result.status, "invalid_output")
+        self.assertTrue(any("target_files 冲突" in i.message for i in result.issues))
+
+
 class TestProviderFailure(unittest.TestCase):
     """模型挂了要报 failed，不能伪装成成功（对应 V13）。"""
 
