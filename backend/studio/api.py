@@ -15,6 +15,7 @@ from .stage_proposal import proposal_html, detailed_design_html
 from .documents import get_document, list_documents
 from .langgraph_engine import LANGGRAPH_ENGINE
 from .orchestration_dsl import build_orchestration_dsl
+from .execution_api import core_for, real_projection
 from .runtime import work, reassess_stage
 from .requirements_handoff import answer_requests, artifacts as requirement_artifacts, populate_legacy
 from .convergence import budget, topic_key
@@ -205,7 +206,8 @@ def studio_router(store, workflow, delivery):
     @router.get("/runs/{rid}/orchestration-dsl")
     def read_orchestration_dsl(rid: str, sequence: int | None = Query(default=None, ge=1)):
         state = db.read(store, rid, sequence)
-        return build_orchestration_dsl(state, store)
+        core_for(store)
+        return real_projection(store, rid, build_orchestration_dsl(state, store)) if sequence is None else build_orchestration_dsl(state, store)
 
     @router.put("/runs/{rid}/orchestration-dsl")
     def update_orchestration_dsl(rid: str, body: DslNodeUpdate):
@@ -244,6 +246,15 @@ def studio_router(store, workflow, delivery):
         return build_orchestration_dsl(updated, store)
 
     @router.post("/runs/{rid}/orchestration-fanout")
+    def execute_orchestration_fanout(rid: str, body: OrchestrationFanoutBody | None = None):
+        from .execution_compat import launch_real
+        result=launch_real(store,rid)
+        state=db.read(store,rid)
+        dsl=real_projection(store,rid,build_orchestration_dsl(state,store))
+        dsl['execution_request']=result
+        return dsl
+
+    @router.post("/runs/{rid}/orchestration-preview")
     def trigger_orchestration_fanout(rid: str, body: OrchestrationFanoutBody | None = None):
         state = db.read(store, rid)
         if not state.get("detailed_design") and not state.get("plan_ref"):
@@ -264,8 +275,22 @@ def studio_router(store, workflow, delivery):
         )
         return build_orchestration_dsl(updated, store)
 
+    @router.put("/runs/{rid}/orchestration-hitl")
     @router.post("/runs/{rid}/orchestration-hitl")
-    def submit_orchestration_hitl(rid: str, body: OrchestrationHitlBody):
+    def submit_orchestration_hitl(rid: str, body: OrchestrationHitlBody, background: BackgroundTasks):
+        state = db.read(store, rid)
+        core = core_for(store)
+        if core.read(rid):
+            try:
+                core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+            background.add_task(core.execute, rid)
+            return {"status": "running", "thread_id": f"execution:{rid}"}
+        raise HTTPException(409,'尚无真实执行；请先启动执行。仅预览批注请使用 orchestration-preview-hitl')
+
+    @router.post('/runs/{rid}/orchestration-preview-hitl')
+    def submit_preview_hitl(rid: str, body: OrchestrationHitlBody):
         if body.action == "request_changes" and not body.comment.strip() and not (body.edited_code and body.edited_code.strip()):
             raise HTTPException(422, "打回修改时请填写批注意见或在线编辑后的代码")
 

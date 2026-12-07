@@ -132,6 +132,11 @@ def call_model(kind, context, role=None):
     selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
     provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
     conversation = messages(kind, context, role)
+    if kind == "synthesis":
+        proposal_ids = [item["id"] for item in context["proposals"]]
+        conversation[0]["content"] += ("\n主持决策 decisions 必须对以下实际提案每条恰好写一次，"
+            "proposal_id 原样完整复制，不得缩写、编造或省略，包含之前轮次："
+            + json.dumps(proposal_ids, ensure_ascii=False))
     for attempt in range(2):
         try:
             raw = provider.complete(conversation)
@@ -647,14 +652,15 @@ def validate_proposal(value, context):
 
 
 def validate_decisions(draft, discussion):
-    referenced = {decision["proposal_id"] for decision in draft["decisions"]}
+    ids = [decision["proposal_id"] for decision in draft["decisions"]]
+    referenced = set(ids)
     expected = {proposal["id"] for proposal in discussion}
-    if referenced != expected:
-        raise ValueError(
-            "主持决策必须关联每条实际提案，不能引用不存在的提案。"
-            f"请补齐 proposal_id {sorted(expected - referenced)}，"
-            f"移除无效引用 {sorted(referenced - expected)}"
-        )
+    duplicates = sorted({item for item in ids if ids.count(item) > 1})
+    if referenced != expected or duplicates:
+        details = dict(missing=sorted(expected - referenced), unknown=sorted(referenced - expected),
+                       duplicate=duplicates, required_ids=sorted(expected))
+        raise ValueError("主持决策必须关联每条实际提案，不能引用不存在的提案；请按清单逐条修正："
+                         + json.dumps(details, ensure_ascii=False))
 
 
 def _artifact(store, rid, draft, round_no):

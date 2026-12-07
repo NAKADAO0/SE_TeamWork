@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import copy
+import atexit
 import operator
 import threading
+import sqlite3
+from pathlib import Path
 from datetime import datetime, timezone
 from typing import Annotated, Any
 from uuid import uuid4
 
-from langgraph.checkpoint.memory import MemorySaver
+from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 from typing_extensions import TypedDict
@@ -276,7 +279,7 @@ def _module_sandbox_worker(payload: ModuleWorkerInput) -> dict[str, Any]:
                 "level": "info",
                 "text": (
                     f"\u001b[36m[LangGraph Send]\u001b[0m 泳道 {gid} 已在隔离沙箱 wt/{gslug} "
-                    f"执行门禁校验 `{verify_cmd}`（阈值 ≥ {coverage_threshold}%）"
+                    f"仅预览门禁配置 `{verify_cmd}`（阈值 ≥ {coverage_threshold}%）；未执行命令"
                 ),
             }
         ]
@@ -356,7 +359,8 @@ def _integrate_gate(state: OrchestrationGraphState) -> dict[str, Any]:
         "conflicts": 0,
         "blocked_lanes": blocked_lanes,
         "coverage_threshold": coverage_threshold,
-        "coverage_estimated": 86.4,
+        "coverage_estimated": None,
+        "execution_kind": "planning_preview",
         "passed": len(blocked_lanes) == 0,
     }
     trace_entry = {
@@ -365,7 +369,7 @@ def _integrate_gate(state: OrchestrationGraphState) -> dict[str, Any]:
         "primitive": "verifier",
         "status": "done" if report["passed"] else "retrying",
         "summary": (
-            f"集成门禁汇合 {len(lanes)} 条泳道 / {total_tasks} 任务：0 冲突，覆盖率 86.4%（阈值 {coverage_threshold}%）。"
+            f"编排预览汇合 {len(lanes)} 条泳道 / {total_tasks} 任务；尚未执行真实测试，请调用 orchestration-execute。"
         ),
         "at": _now_iso(),
     }
@@ -423,8 +427,12 @@ class LangGraphOrchestrator:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._batch_lock = threading.Lock()
-        self._checkpointer = MemorySaver()
-        self._batch_checkpointer = MemorySaver()
+        path = Path(__file__).resolve().parents[2] / '.local' / 'langgraph_projection_checkpoints.sqlite3'
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self._checkpoint_connection = sqlite3.connect(path, check_same_thread=False)
+        atexit.register(self._checkpoint_connection.close)
+        self._checkpointer = SqliteSaver(self._checkpoint_connection)
+        self._batch_checkpointer = self._checkpointer
         self._task_runners: dict[str, Any] = {}
         self._orchestration_graph = self._build_orchestration_graph()
         self._batch_graph = self._build_batch_graph()

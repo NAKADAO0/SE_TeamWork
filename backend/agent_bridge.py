@@ -9,6 +9,8 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from .studio.executor import STUDIO_EXECUTOR
+from .studio import execution_compat
+from .studio.execution_api import core_for
 
 
 class StartRun(BaseModel):
@@ -60,6 +62,8 @@ def agent_router(store):
         if not re.fullmatch(r"[0-9a-f]{14}", run):
             raise HTTPException(404, "未找到这条运行记录")
         bundle = snapshot(pid, revision)
+        if execution_compat.lookup(store,run):
+            return f"/api/runs/{run}",execution_compat.view(store,run,bundle)
         route = f"/api/runs/{run}"
         state = lab1_request(route)
         execution = state.get("execution") or {}
@@ -72,6 +76,8 @@ def agent_router(store):
     @router.post("", status_code=201)
     def start(pid: str, body: StartRun):
         bundle = snapshot(pid, body.revision, latest=True)
+        if body.mode=='live':
+            return execution_compat.start(store,pid,bundle)
         return lab1_request("/api/executions", {"bundle": bundle, "mode": body.mode})
 
     @router.get("/{run}")
@@ -84,21 +90,36 @@ def agent_router(store):
         if not note:
             raise HTTPException(422, "请输入讨论意见")
         route, _ = find(pid, revision, run)
+        link=execution_compat.lookup(store,run)
+        if link:
+            try:
+                core_for(store).request_pause(link['rid'],note)
+            except ValueError as exc:
+                raise HTTPException(409,str(exc)) from exc
+            return execution_compat.view(store,run,snapshot(pid,revision))
         return lab1_request(route + "/interrupt", {"text": note})
 
     @router.post("/{run}/resume")
     def resume(pid: str, run: str, revision: int = Query(ge=1)):
         route, _ = find(pid, revision, run)
+        link=execution_compat.lookup(store,run)
+        if link:
+            execution_compat.launch_real(store,link['rid'])
+            return execution_compat.view(store,run,snapshot(pid,revision))
         return lab1_request(route + "/resume", {})
 
     @router.post("/{run}/decision")
     def decide(pid: str, run: str, body: ExecutionDecision, revision: int = Query(ge=1)):
         route, _ = find(pid, revision, run)
+        if execution_compat.lookup(store,run):
+            raise HTTPException(409,'真实门禁不能通过旧审批按钮跳过；请使用指定任务的 orchestration-hitl 编辑或批注后重测')
         return lab1_request(route + "/decision", body.model_dump())
 
     @router.get("/{run}/file")
     def file(pid: str, run: str, task_id: str, index: int = Query(ge=0), revision: int = Query(ge=1)):
         route, _ = find(pid, revision, run)
+        if execution_compat.lookup(store,run):
+            return execution_compat.read_file(store,run,snapshot(pid,revision),task_id,index)
         return lab1_request(route + "/file?" + urlencode({"task_id":task_id, "index":index}))
 
     return router
