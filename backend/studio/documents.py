@@ -380,6 +380,62 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
     return "\n".join(lines), True, []
 
 
+def _execution_metrics_lines(state: dict[str, Any]) -> list[str]:
+    """真实执行指标回填；无真实数据时降级为占位说明，绝不编造数字。"""
+    report = state.get("report") or (state.get("execution") or {}).get("report") or {}
+    tests = report.get("test_summary") or {}
+    files = report.get("files") or []
+    commit = report.get("commit_sha") or ""
+    comments = state.get("hitl_comments") or []
+    edits = state.get("hitl_edits") or {}
+    retries = report.get("retry_count")
+    if retries is None:
+        retries = sum(
+            int(t.get("retry_count") or 0)
+            for t in (report.get("tasks") or [])
+            if isinstance(t, dict)
+        )
+
+    if not report:
+        return [
+            "## 4. 真实执行指标",
+            "",
+            "- 本次运行尚未产生真实执行记录（未启动 L2 沙箱执行，或集成门禁未通过）。",
+            "- 真实执行完成后，本表将自动回填：产物文件清单、commit_sha、单测通过率、覆盖率、自愈重试次数与 HITL 审批记录。",
+            "",
+        ]
+
+    passed = tests.get("passed")
+    failed = tests.get("failed")
+    total = (passed or 0) + (failed or 0)
+    rate = f"{(passed or 0) / total * 100:.1f}%" if total else "未统计"
+    coverage = tests.get("coverage")
+    coverage_text = f"{coverage:.1f}%" if isinstance(coverage, (int, float)) else "未统计"
+
+    lines = [
+        "## 4. 真实执行指标",
+        "",
+        "| 指标 | 实测值 | 来源 |",
+        "| :--- | :--- | :--- |",
+        f"| 产物文件数 | {len(files) if files else '未记录'} | 集成后 git diff |",
+        f"| 提交 SHA | `{_md_cell(commit[:12]) if commit else '-'}` | Git 集成分支 |",
+        f"| 单测通过率 | {rate}（通过 {passed if passed is not None else '-'} / 失败 {failed if failed is not None else '-'}） | 真实 pytest |",
+        f"| 覆盖率 | {coverage_text} | coverage.py |",
+        f"| 自愈重试次数 | {retries if retries else '0'} | LangGraph 条件边 |",
+        f"| HITL 批注 / 改码 | {len(comments)} 条 / {len(edits)} 个文件 | 人工介入记录 |",
+        "",
+    ]
+    if files:
+        lines.extend(["**产物文件清单**", ""])
+        for item in files[:50]:
+            path = item.get("file_path") if isinstance(item, dict) else str(item)
+            lines.append(f"- `{_md_cell(path)}`")
+        if len(files) > 50:
+            lines.append(f"- … 其余 {len(files) - 50} 个文件略")
+        lines.append("")
+    return lines
+
+
 def _completion_report_md(state: dict[str, Any], bundle: dict[str, Any]) -> tuple[str, bool, list[str]]:
     product = _product_name(state)
     plan = bundle.get("plan") or {}
@@ -440,8 +496,9 @@ def _completion_report_md(state: dict[str, Any], bundle: dict[str, Any]) -> tupl
         "- `《详细设计说明书》`（5 章节实体、接口与流程契约）",
         "- `《项目完成情况说明书》`、`《需求评审文档》`、`《基础实验评审表》`",
         "",
-        "## 4. 待跟踪假设与后续迭代建议",
     ])
+    lines.extend(_execution_metrics_lines(state))
+    lines.append("## 5. 待跟踪假设与后续迭代建议")
     assumptions = (state.get("spec") or {}).get("assumptions") or plan.get("assumptions") or []
     for item in assumptions:
         lines.append(f"- {item}")
@@ -507,6 +564,7 @@ def _requirements_review_md(state: dict[str, Any], bundle: dict[str, Any]) -> tu
         f"- **评审结论**：{'同意冻结本需求基线并转入开发与验证阶段' if req_stage.get('confirmed') else '待负责人签字确认'}",
         "",
     ])
+    lines.extend(_execution_metrics_lines(state))
     return "\n".join(lines), ready, []
 
 
@@ -579,6 +637,7 @@ def _experiment_review_md(state: dict[str, Any], bundle: dict[str, Any]) -> tupl
     )
     lines.append(f"| 人工 Review 最终签字 | {_md_cell(current.get('status') or '待审查')} | {_md_cell(human_reason)} |")
     lines.append("")
+    lines.extend(_execution_metrics_lines(state))
 
     return "\n".join(lines), ready, []
 

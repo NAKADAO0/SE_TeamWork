@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Background,
   BackgroundVariant,
@@ -53,10 +53,38 @@ async function postHitl(runId, payload) {
 }
 
 async function postFanout(runId, force = false) {
-  const res = await fetch(`/studio/runs/${encodeURIComponent(runId)}/orchestration-fanout`, {
+  // Synchronous fanout only: launching a real sandbox execution is an explicit
+  // user action from the L2 toolbar (▶ 启动并行沙箱执行), never a side effect.
+  const res = await fetch(`/studio/runs/${encodeURIComponent(runId)}/orchestration-preview`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ force }),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+async function fetchExecutionState(runId) {
+  const res = await fetch(`/studio/runs/${encodeURIComponent(runId)}/orchestration-execution`);
+  if (res.status === 404) return null;
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+  return data?.state ?? null;
+}
+
+async function fetchDsl(runId) {
+  const res = await fetch(`/studio/runs/${encodeURIComponent(runId)}/orchestration-dsl`);
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+  return data;
+}
+
+async function postExecutionAction(runId, action, payload = {}) {
+  const res = await fetch(`/studio/runs/${encodeURIComponent(runId)}/${action}`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
   });
   const data = await res.json().catch(() => null);
   if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
@@ -93,6 +121,9 @@ function FlowCanvasInner(props) {
   const [dockPosition, setDockPosition] = useState("right");
   const [feedback, setFeedback] = useState("");
   const [fanoutLoading, setFanoutLoading] = useState(false);
+  const [execState, setExecState] = useState(null);
+  const [execBusy, setExecBusy] = useState(false);
+  const [execError, setExecError] = useState("");
 
   useEffect(() => {
     setLocalDsl(propDsl);
@@ -199,6 +230,98 @@ function FlowCanvasInner(props) {
       setFanoutLoading(false);
     }
   }, [runId, readonly, fanoutLoading, groups.length, onDslUpdated, props]);
+
+  const refreshExecution = useCallback(async (syncDsl = false) => {
+    if (!runId) return null;
+    try {
+      const state = await fetchExecutionState(runId);
+      setExecState(state);
+      setExecError("");
+      if (syncDsl) {
+        const nextDsl = await fetchDsl(runId);
+        if (nextDsl) {
+          setLocalDsl(nextDsl);
+          onDslUpdated?.(nextDsl);
+        }
+      }
+      return state;
+    } catch (err) {
+      setExecError(err.message);
+      return null;
+    }
+  }, [runId, onDslUpdated]);
+
+  const pollExecution = useCallback(async () => {
+    for (let i = 0; i < 300; i += 1) {
+      const state = await refreshExecution(false);
+      if (!state || ["complete", "failed", "paused", "awaiting_approval"].includes(state.status)) {
+        await refreshExecution(true);
+        return state;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 2000));
+    }
+    return null;
+  }, [refreshExecution]);
+
+  useEffect(() => {
+    if (!runId || readonly) return undefined;
+    refreshExecution(true).catch(() => {});
+    return undefined;
+  }, [runId, readonly, refreshExecution]);
+
+  const handleStartExecution = useCallback(async () => {
+    if (!runId || readonly || execBusy) return;
+    setExecBusy(true);
+    setExecError("");
+    try {
+      const started = await postExecutionAction(runId, "orchestration-execute", {
+        max_retries: 2,
+        timeout: 180,
+      });
+      setExecState({ status: started?.status || "running" });
+      setFeedback("已启动并行沙箱执行，正在等待各泳道门禁结果…");
+      const final = await pollExecution();
+      if (final?.status === "complete") setFeedback("并行沙箱执行完成，集成门禁已通过。");
+      else if (final?.status === "paused") setFeedback("执行已暂停，可修改后继续。");
+      else if (final?.status === "awaiting_approval") setFeedback("执行进入人工审批节点，请在检视器中处理。");
+      else if (final?.status === "failed") setFeedback("执行失败，请查看终端日志后重试。");
+    } catch (err) {
+      setExecError(err.message);
+      setFeedback(`启动执行失败：${err.message}`);
+    } finally {
+      setExecBusy(false);
+    }
+  }, [runId, readonly, execBusy, pollExecution]);
+
+  const handlePauseExecution = useCallback(async () => {
+    if (!runId || readonly || execBusy) return;
+    setExecBusy(true);
+    setExecError("");
+    try {
+      await postExecutionAction(runId, "orchestration-pause", { note: "用户在 L2 工具栏请求暂停" });
+      setExecState((prev) => ({ ...(prev || {}), status: "pause_requested" }));
+      setFeedback("已提交暂停请求，当前门禁结束后暂停。");
+      pollExecution().catch(() => {});
+    } catch (err) {
+      setExecError(err.message);
+      setFeedback(`暂停失败：${err.message}`);
+    } finally {
+      setExecBusy(false);
+    }
+  }, [runId, readonly, execBusy]);
+
+  const execStatus = execState?.status || "";
+  const execStatusLabel = {
+    running: "并行执行中",
+    pause_requested: "暂停请求已提交",
+    paused: "已暂停",
+    awaiting_approval: "等待人工审批",
+    complete: "执行完成",
+    failed: "执行失败",
+  }[execStatus] || "尚未执行";
+  const canStartExecution = Boolean(localDsl?.fanout_state?.completed) && !readonly && !execBusy &&
+    !["running", "pause_requested", "complete"].includes(execStatus);
+  const canPauseExecution = !readonly && !execBusy && ["running"].includes(execStatus);
 
   const graphData = useMemo(() => {
     if (view === "blueprint") {
@@ -471,6 +594,32 @@ function FlowCanvasInner(props) {
           </Panel>
 
           <Panel position="top-right" className="rf-panel-tr">
+            {view === "packages" && fanoutCompleted && !readonly ? (
+              <div className="rf-exec-controls">
+                <span className="rf-exec-status" data-status={execStatus}>{execStatusLabel}</span>
+                <button
+                  type="button"
+                  className="rf-exec-start"
+                  disabled={!canStartExecution}
+                  onClick={handleStartExecution}
+                >
+                  {execStatus === "paused" || execStatus === "awaiting_approval"
+                    ? "▶ 继续执行"
+                    : execStatus === "failed"
+                      ? "▶ 重试执行"
+                      : "▶ 启动并行沙箱执行"}
+                </button>
+                <button
+                  type="button"
+                  className="rf-exec-pause"
+                  disabled={!canPauseExecution}
+                  onClick={handlePauseExecution}
+                >
+                  ⏸ 暂停执行
+                </button>
+                {execError ? <span className="rf-exec-error" role="alert">{execError}</span> : null}
+              </div>
+            ) : null}
             {view === "blueprint" ? (
               fanoutCompleted ? (
                 <>
@@ -542,6 +691,7 @@ function FlowCanvasInner(props) {
           dsl={localDsl}
           groups={groups}
           run={run}
+          runId={runId}
           batchIndexMap={batchIndexMap}
           selectedGroupId={selectedGroupId}
           selectedTaskId={selectedTaskId}

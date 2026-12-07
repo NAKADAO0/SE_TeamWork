@@ -4,6 +4,7 @@ import { dependencyIds } from "../../../src/shared/graph.js";
 import { workstreamProgress } from "../../../src/features/orchestration/workstreams.js";
 import { AnsiTerminal } from "./AnsiTerminal.jsx";
 import { MonacoDiffView } from "./MonacoDiffView.jsx";
+import { FILE_STATUS_LABEL, filterComments, normalizeFilesDiff } from "./diffUtils.js";
 
 function BlueprintConfigDrawer({
   node,
@@ -198,6 +199,7 @@ export function EngineeringInspector({
   dsl,
   groups = [],
   run,
+  runId,
   batchIndexMap,
   selectedGroupId,
   selectedTaskId,
@@ -217,6 +219,12 @@ export function EngineeringInspector({
   onSubmitHitl,
 }) {
   const [tab, setTab] = useState("diff");
+  // 多文件 Diff：当前选中的文件下标。切换任务/泳道时重置，避免越界显示空面板。
+  const [fileIndex, setFileIndex] = useState(0);
+
+  useEffect(() => {
+    setFileIndex(0);
+  }, [selectedTaskId, selectedGroupId]);
 
   if (creatingCustomNode) {
     return (
@@ -262,6 +270,16 @@ export function EngineeringInspector({
   const laneTasks = new Map((lane?.tasks ?? []).map((t) => [t.id, t]));
   const activeTask = progress.tasks.find((t) => t.id === selectedTaskId) ?? progress.tasks[0];
   const activeMeta = activeTask ? laneTasks.get(activeTask.id) : null;
+
+  // 优先使用后端下发的多文件差异；旧数据只有单个 diff 时自动降级为单元素列表。
+  const filesDiff = normalizeFilesDiff(activeMeta, activeTask?.id);
+  const safeFileIndex = filesDiff.length ? Math.min(fileIndex, filesDiff.length - 1) : 0;
+  const activeFile = filesDiff[safeFileIndex] || null;
+  const blackboard = dsl?.blackboard || {};
+  const activeConstraints = Array.isArray(blackboard.active_constraints) ? blackboard.active_constraints : [];
+  const hitlCount = Number(blackboard.hitl_constraint_count || 0);
+  const hitlConstraints = hitlCount ? activeConstraints.slice(-hitlCount) : [];
+  const baseConstraints = hitlCount ? activeConstraints.slice(0, Math.max(0, activeConstraints.length - hitlCount)) : activeConstraints;
 
   return (
     <aside className={`rf-inspector-drawer is-${dockPosition}`} aria-label="Engineering Inspector">
@@ -366,28 +384,94 @@ export function EngineeringInspector({
           {feedback ? <p className="rf-inspector-feedback">{feedback}</p> : null}
 
           {tab === "diff" ? (
-            <MonacoDiffView
-              taskId={activeTask.id}
-              filePath={activeMeta?.diff?.file_path || `src/${activeTask.id.toLowerCase()}.py`}
-              beforeLines={activeMeta?.diff?.before_lines || []}
-              afterLines={activeMeta?.diff?.after_lines || []}
-              comments={activeMeta?.comments || []}
-              readonly={readonly}
-              onSubmitHitl={onSubmitHitl}
-            />
+            <div className="rf-diff-pane">
+              {filesDiff.length > 1 ? (
+                <div className="rf-diff-files" role="tablist" aria-label="任务文件列表">
+                  {filesDiff.map((file, idx) => (
+                    <button
+                      key={`${file.file_path}#${idx}`}
+                      type="button"
+                      role="tab"
+                      aria-selected={idx === safeFileIndex}
+                      className={`rf-diff-file${idx === safeFileIndex ? " is-active" : ""}`}
+                      onClick={() => setFileIndex(idx)}
+                      title={file.file_path}
+                    >
+                      <span className="rf-diff-file-status" data-status={file.status}>
+                        {FILE_STATUS_LABEL[file.status] || "修改"}
+                      </span>
+                      <code>{file.file_path}</code>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+
+              {activeFile ? (
+                <>
+                  <div className="rf-diff-file-meta">
+                    <code>{activeFile.file_path}</code>
+                    <span>
+                      <span className="rf-diff-file-status" data-status={activeFile.status}>
+                        {FILE_STATUS_LABEL[activeFile.status] || "修改"}
+                      </span>
+                      {filesDiff.length > 1
+                        ? ` · 第 ${safeFileIndex + 1} / ${filesDiff.length} 个文件`
+                        : null}
+                    </span>
+                  </div>
+
+                  {activeFile.status === "deleted" ? (
+                    <p className="rf-diff-deleted">该文件在本次变更中被删除，右侧内容为空。</p>
+                  ) : null}
+
+                  <MonacoDiffView
+                    key={`${activeTask.id}::${activeFile.file_path}`}
+                    taskId={activeTask.id}
+                    filePath={activeFile.file_path}
+                    beforeLines={activeFile.before_lines}
+                    afterLines={activeFile.after_lines}
+                    comments={filterComments(activeMeta?.comments, activeFile.file_path)}
+                    readonly={readonly}
+                    onSubmitHitl={onSubmitHitl}
+                  />
+                </>
+              ) : (
+                <p className="rf-inspector-empty">该任务暂无文件差异。</p>
+              )}
+            </div>
           ) : null}
 
           {tab === "logs" ? (
             <AnsiTerminal
               logs={activeMeta?.logs || []}
               taskResult={run?.results?.[activeTask.id]}
+              streamUrl={
+                runId
+                  ? `/studio/runs/${encodeURIComponent(runId)}/orchestration-stream`
+                  : ""
+              }
+              pollLogs={async () => {
+                if (!runId) return [];
+                const res = await fetch(
+                  `/studio/runs/${encodeURIComponent(runId)}/orchestration-dsl`
+                );
+                if (!res.ok) return [];
+                const data = await res.json();
+                for (const lane of data?.swimlanes ?? []) {
+                  for (const t of lane.tasks ?? []) {
+                    if (t.id === activeTask.id) return t.logs ?? [];
+                  }
+                }
+                return [];
+              }}
             />
           ) : null}
 
           {tab === "context" ? (
             <div className="rf-context-pane">
               <div className="rf-ctx-meta">
-                <span>Token 估算：<strong>{activeMeta?.token_usage ?? 1800}</strong></span>
+                <span>Token 估算：<strong>{activeMeta?.token_estimate ?? activeMeta?.token_usage ?? "未上报"}</strong></span>
+                <span>Provider 上报：<strong>{activeMeta?.token_usage ?? "未上报"}</strong>{activeMeta?.token_usage_kind ? `（${activeMeta.token_usage_kind}）` : ""}</span>
                 <span>隔离沙箱：<code>{lane?.sandbox?.worktree ?? "wt/default"}</code></span>
               </div>
               <h5>注入上下文切片与契约 ({(activeMeta?.context_files || []).length})</h5>
@@ -395,9 +479,22 @@ export function EngineeringInspector({
                 {(activeMeta?.context_files || []).map((f) => (
                   <li key={f}><code>{f}</code></li>
                 ))}
+                {!(activeMeta?.context_files || []).length ? <li className="rf-ctx-empty">尚无上下文切片记录（未执行或 Provider 未上报）。</li> : null}
               </ul>
               <h5>Prompt 与约束透视</h5>
               <pre>{activeMeta?.prompt_preview || activeTask.description || ""}</pre>
+              <div className="rf-ctx-group">
+                <h5>Blackboard 原始约束 ({baseConstraints.length})</h5>
+                {baseConstraints.length ? (
+                  <ul>{baseConstraints.map((item, i) => <li key={`base-${i}`}>{item}</li>)}</ul>
+                ) : <p className="rf-ctx-empty">暂无基线约束。</p>}
+              </div>
+              <div className="rf-ctx-group">
+                <h5>HITL 新增约束 ({hitlConstraints.length})</h5>
+                {hitlConstraints.length ? (
+                  <ul>{hitlConstraints.map((item, i) => <li key={`hitl-${i}`}>{item}</li>)}</ul>
+                ) : <p className="rf-ctx-empty">暂无人工新增约束。</p>}
+              </div>
             </div>
           ) : null}
         </section>

@@ -38,6 +38,42 @@ def close_execution(store):
             store._execution_core.close()
 
 
+EXECUTION_TASK_FIELDS = (
+    'status', 'files_diff', 'test_summary', 'retry', 'hitl_status',
+    'logs', 'context_files', 'token_usage', 'token_usage_kind', 'prompt_preview',
+)
+
+
+def _merge_execution_lanes(dsl, lanes):
+    """Merge live execution metadata into the fanned-out DSL lanes.
+
+    The execution core persists its own lane list; replacing ``dsl['swimlanes']``
+    with it loses the rich L2 fanout data and makes L2 appear locked after a run.
+    Keep the fanout lanes and copy execution state onto the matching task ids.
+    """
+    lanes = lanes or {}
+    swimlanes = dsl.get('swimlanes') or []
+    if not swimlanes:
+        dsl['swimlanes'] = list(lanes.values())
+        return
+    by_id = {lane.get('id'): lane for lane in swimlanes}
+    for lane_id, executed in lanes.items():
+        lane = by_id.get(lane_id)
+        if not lane:
+            continue
+        lane['execution_status'] = executed.get('status')
+        if executed.get('sandbox'):
+            lane['sandbox'] = executed['sandbox']
+        task_map = {task.get('id'): task for task in (lane.get('tasks') or [])}
+        for item in executed.get('tasks') or []:
+            target = task_map.get(item.get('id'))
+            if target is None:
+                continue
+            for key in EXECUTION_TASK_FIELDS:
+                if key in item:
+                    target[key] = item[key]
+
+
 def real_projection(store, rid, dsl):
     core = getattr(store, '_execution_core', None)
     if not core:
@@ -45,16 +81,26 @@ def real_projection(store, rid, dsl):
     state = core.read(rid)
     if not state:
         return dsl
-    dsl['execution_state'] = dict(status=state['status'], checkpoint_id=state.get('checkpoint_id'), report=state.get('report', {}))
+    report = state.get('report') or {}
+    dsl['execution_state'] = dict(
+        status=state['status'],
+        checkpoint_id=state.get('checkpoint_id'),
+        report=report,
+        completed=state['status'] == 'complete',
+    )
     dsl['blackboard'].update(state.get('blackboard', {}))
-    dsl['swimlanes'] = list(state.get('lanes', {}).values())
-    for node in dsl['blueprint']['nodes']:
-        if node['id'] == 'BP-INTEGRATE':
-            node['status'] = 'done' if state.get('report', {}).get('passed') else 'waiting'
-        if node['id'] == 'BP-FANOUT':
-            node['status'] = 'done' if state['status'] == 'complete' else state['status']
-    dsl['fanout_state'].update(completed=state['status']=='complete', integration_report=state.get('report', {}),
-                               thread_id=f'execution:{rid}', checkpoint_id=state.get('checkpoint_id'))
+    _merge_execution_lanes(dsl, state.get('lanes'))
+    for node in (dsl.get('blueprint') or {}).get('nodes') or []:
+        if node.get('id') == 'BP-INTEGRATE':
+            node['status'] = 'done' if report.get('passed') else (
+                'running' if state.get('status') in ('running', 'paused') else 'waiting'
+            )
+    fanout = dsl.setdefault('fanout_state', {})
+    fanout['integration_report'] = report
+    fanout['execution_status'] = state['status']
+    fanout['execution_thread_id'] = f'execution:{rid}'
+    # fanout.completed belongs to the fanout step; do not overwrite it with the
+    # execution status or L2 becomes unreachable once execution starts.
     return dsl
 
 
@@ -65,6 +111,10 @@ class ExecuteBody(BaseModel):
     coverage_threshold: float | None = Field(default=None, ge=0, le=100)
     submit_review: bool = False
     verify_command: str | None = Field(default=None, max_length=500)
+
+
+class PauseBody(BaseModel):
+    note: str = Field(default="", max_length=500)
 
 
 def execution_router(store):
@@ -127,6 +177,15 @@ def execution_router(store):
     @router.post('/orchestration-execute', status_code=202)
     def execute(rid: str, body: ExecuteBody = ExecuteBody()):
         return launch(rid, body)
+
+    @router.post('/orchestration-pause', status_code=202)
+    def pause(rid: str, body: PauseBody = PauseBody()):
+        engine = core(rid)
+        try:
+            engine.request_pause(rid, body.note)
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        return dict(status='pause_requested')
 
     @router.get('/orchestration-execution')
     def read(rid: str):

@@ -820,6 +820,94 @@
   overflow: hidden;
 }
 
+/* 多文件 Diff：文件切换条与状态标记 */
+.rf-diff-pane {
+  display: grid;
+  gap: 7px;
+}
+
+.rf-diff-files {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+}
+
+.rf-diff-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #f8fafc;
+  color: #334155;
+  font-size: 10.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.rf-diff-file:hover {
+  border-color: #94a3b8;
+}
+
+.rf-diff-file.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.rf-diff-file code {
+  font-size: 10.5px;
+}
+
+.rf-diff-file-status {
+  padding: 0 5px;
+  border-radius: 4px;
+  font-size: 10px;
+  line-height: 16px;
+}
+
+.rf-diff-file-status[data-status="added"] {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.rf-diff-file-status[data-status="modified"] {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.rf-diff-file-status[data-status="deleted"] {
+  background: #fee2e2;
+  color: #991b1b;
+}
+
+.rf-diff-file-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 10.5px;
+  color: #64748b;
+}
+
+.rf-diff-file-meta code {
+  background: #f1f5f9;
+  padding: 1px 6px;
+  border-radius: 4px;
+  color: #0f172a;
+}
+
+.rf-diff-deleted {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: #fee2e2;
+  color: #991b1b;
+  font-size: 11px;
+}
+
 .monaco-hitl-highlight {
   background: rgba(251, 191, 36, 0.24) !important;
 }
@@ -885,6 +973,99 @@
   line-height: 1.55;
   max-height: 230px;
   overflow: auto;
+}
+
+/* 实时终端工具栏：连接状态 / 级别筛选 / 复制与滚底 */
+.rf-term-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+  font-size: 10.5px;
+  color: #475569;
+}
+
+.rf-term-conn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #f1f5f9;
+  border: 1px solid #e2e8f0;
+}
+
+.rf-term-conn i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #94a3b8;
+  display: inline-block;
+}
+
+.rf-term-conn[data-state="open"] i { background: #22c55e; }
+.rf-term-conn[data-state="connecting"] i { background: #f59e0b; }
+.rf-term-conn[data-state="reconnecting"] i { background: #f59e0b; }
+.rf-term-conn[data-state="polling"] i { background: #3b82f6; }
+.rf-term-conn[data-state="unsupported"] i { background: #ef4444; }
+
+.rf-term-filters {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.rf-term-filter {
+  padding: 2px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #fff;
+  color: #475569;
+  font-size: 10.5px;
+  cursor: pointer;
+}
+
+.rf-term-filter.is-active {
+  border-color: #2563eb;
+  background: #eff6ff;
+  color: #1d4ed8;
+}
+
+.rf-term-filter[data-level="error"] { color: #b91c1c; }
+.rf-term-filter[data-level="warn"] { color: #b45309; }
+
+.rf-term-actions {
+  display: inline-flex;
+  gap: 4px;
+  margin-left: auto;
+}
+
+.rf-term-line[data-stream="system"] {
+  color: #94a3b8;
+  font-style: italic;
+}
+
+.rf-term-line.is-error { background: rgba(239, 68, 68, 0.12); }
+.rf-term-line.is-warn { background: rgba(245, 158, 11, 0.1); }
+
+.rf-term-empty {
+  color: #64748b;
+  font-style: italic;
+}
+
+.rf-term-jump {
+  margin-top: -30px;
+  margin-left: auto;
+  display: block;
+  padding: 3px 10px;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  background: #fff;
+  color: #334155;
+  font-size: 10.5px;
+  cursor: pointer;
+  position: relative;
+  z-index: 2;
 }
 
 .rf-context-pane {
@@ -1089,6 +1270,78 @@
 
 .rf-bp-fanout-btn.is-done:hover {
   background: #dcfce7;
+}
+
+.rf-exec-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 8px;
+  margin-bottom: 6px;
+  border: 1px solid #dbe3ef;
+  border-radius: 10px;
+  background: #ffffff;
+  box-shadow: 0 4px 14px rgba(15, 23, 42, 0.08);
+}
+
+.rf-exec-status {
+  font-size: 11px;
+  font-weight: 700;
+  color: #64748b;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: #f1f5f9;
+}
+
+.rf-exec-status[data-status="running"] { color: #1d4ed8; background: #dbeafe; }
+.rf-exec-status[data-status="paused"] { color: #b45309; background: #fef3c7; }
+.rf-exec-status[data-status="awaiting_approval"] { color: #c2410c; background: #ffedd5; }
+.rf-exec-status[data-status="complete"] { color: #15803d; background: #dcfce7; }
+.rf-exec-status[data-status="failed"] { color: #b91c1c; background: #fee2e2; }
+
+.rf-exec-controls button {
+  border: 1px solid #cbd5e1;
+  background: #ffffff;
+  color: #334155;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.rf-exec-controls .rf-exec-start {
+  border-color: #2563eb;
+  background: #2563eb;
+  color: #ffffff;
+}
+
+.rf-exec-controls .rf-exec-start:disabled,
+.rf-exec-controls .rf-exec-pause:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.rf-exec-error {
+  flex-basis: 100%;
+  color: #b91c1c;
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.rf-ctx-group {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px dashed #dbe3ef;
+}
+
+.rf-ctx-group h5 {
+  margin: 0 0 4px;
+}
+
+.rf-ctx-empty {
+  color: #64748b;
+  font-size: 12px;
 }
 
 @media (max-width: 1180px) {

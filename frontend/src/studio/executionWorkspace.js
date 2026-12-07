@@ -5,10 +5,10 @@ import { mountReview } from "../features/review/reviewPanel.js";
 import { makeWorkstreams } from "../features/orchestration/workstreams.js";
 import { mountLegacyGraph } from "./legacyGraph.js";
 import { documentTabsMarkup } from "./markdown.js";
-import { mountOrchestrationFlow } from "../../built/orchestration-flow.js?v=20261203-v12";
+import { mountOrchestrationFlow } from "../../built/orchestration-flow.js?v=20261207-v13";
 
 export function mountExecutionWorkspace(root) {
-  root.innerHTML = `<div class="execution-toolbar"><div class="execution-switch" role="group" aria-label="编排双层视图"><button type="button" data-view="blueprint">L1 蓝图配置</button><button type="button" data-view="packages">L2 实例追踪</button></div><span class="execution-summary" role="status"></span><div class="execution-launch"><button type="button" data-launch="demo">运行规则演示</button><button type="button" class="primary" data-launch="live">开始执行</button></div><button type="button" data-export-dsl title="导出 Workflow as Code JSON DSL">导出 DSL</button><button type="button" data-fullscreen-canvas aria-pressed="false" hidden>全屏沉浸</button><button type="button" data-expand-execution aria-expanded="false">展开无边幕布</button></div><p class="execution-feedback" role="alert" hidden></p><div class="rf-mount-host"></div><div class="legacy-graph-host" hidden></div><section class="execution-agent" aria-label="Agent 执行控制"></section><section class="execution-review" aria-label="验证与交付"></section><section class="execution-delivery-docs" aria-label="验证交付说明书"></section>`;
+  root.innerHTML = `<div class="execution-toolbar"><div class="execution-switch" role="group" aria-label="编排双层视图"><button type="button" data-view="blueprint">L1 蓝图配置</button><button type="button" data-view="packages">L2 实例追踪</button></div><span class="execution-summary" role="status"></span><div class="execution-launch"><button type="button" data-launch="demo">运行规则演示</button><button type="button" class="primary" data-launch="live">开始执行</button></div><button type="button" data-export-dsl title="导出 Workflow as Code JSON DSL">导出 DSL</button><button type="button" data-fullscreen-canvas aria-pressed="false" hidden>全屏沉浸</button><button type="button" data-expand-execution aria-expanded="false">展开无边幕布</button></div><p class="execution-feedback" role="alert" hidden></p><div class="rf-mount-host"></div><div class="legacy-graph-host" hidden></div><section class="execution-agent" aria-label="Agent 执行控制"></section><section class="execution-review" aria-label="验证与交付"></section><section class="execution-deliverables" aria-label="交付操作"></section><section class="execution-delivery-docs" aria-label="验证交付说明书"></section>`;
   const el = (s) => root.querySelector(s);
   const api = createApi({ mode: "http", base: "" });
   let context,
@@ -16,6 +16,16 @@ export function mountExecutionWorkspace(root) {
     view = "blueprint",
     flowHandle = null,
     agentState = { loading: false, error: "" };
+
+  // 交付操作状态：源码导出 / 预览进程 / 真实 Git Diff 审查
+  const deliverState = {
+    preview: null,
+    previewLoading: false,
+    previewError: "",
+    review: null,
+    reviewLoading: false,
+    reviewError: "",
+  };
 
   const agents = mountAgentExecution(el(".execution-agent"), (next, state) => {
     run = next;
@@ -68,6 +78,114 @@ export function mountExecutionWorkspace(root) {
       heading: "验证交付说明书与评审表（Markdown）",
       subtitle: "包含《项目完成情况说明书》《需求评审文档》《基础实验评审表》，支持预览、源码切换与下载 .md",
     });
+  }
+
+  // ---- 交付操作：源码导出 / 预览启停 / 真实 Git Diff 审查 ----
+  const escapeHtml = (value) =>
+    String(value ?? "").replace(/[&<>"']/g, (ch) =>
+      ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch]
+    );
+
+  const deliverUrl = (path) =>
+    `/studio/runs/${encodeURIComponent(context?.runId ?? "")}/${path}`;
+
+  async function deliverRequest(path, method = "POST") {
+    const res = await fetch(deliverUrl(path), { method });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    return data;
+  }
+
+  function downloadArchive() {
+    if (!context?.runId) return;
+    const link = document.createElement("a");
+    link.href = deliverUrl("workspace-archive");
+    link.download = `${context.runId}.zip`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+  }
+
+  async function startPreview() {
+    if (!context?.runId || deliverState.previewLoading) return;
+    deliverState.previewLoading = true;
+    deliverState.previewError = "";
+    renderDeliverables();
+    try {
+      deliverState.preview = await deliverRequest("preview/start");
+    } catch (err) {
+      deliverState.previewError = err.message;
+    } finally {
+      deliverState.previewLoading = false;
+      renderDeliverables();
+    }
+  }
+
+  async function stopPreview() {
+    if (!context?.runId) return;
+    try {
+      await deliverRequest("preview/stop");
+      deliverState.preview = null;
+    } catch (err) {
+      deliverState.previewError = err.message;
+    } finally {
+      renderDeliverables();
+    }
+  }
+
+  async function submitExecutionReview() {
+    if (!context?.runId || deliverState.reviewLoading) return;
+    deliverState.reviewLoading = true;
+    deliverState.reviewError = "";
+    renderDeliverables();
+    try {
+      deliverState.review = await deliverRequest("execution-review");
+    } catch (err) {
+      deliverState.reviewError = err.message;
+    } finally {
+      deliverState.reviewLoading = false;
+      renderDeliverables();
+    }
+  }
+
+  function renderDeliverables() {
+    const box = el(".execution-deliverables");
+    if (!box) return;
+    const active = Boolean(context && context.stage === "delivery" && context.confirmed && !context.readonly);
+    if (!active) {
+      box.hidden = true;
+      box.innerHTML = "";
+      return;
+    }
+    box.hidden = false;
+    const pv = deliverState.preview;
+    const previewBtn =
+      pv && pv.url
+        ? `<a class="deliver-preview-link" href="${escapeHtml(pv.url)}" target="_blank" rel="noopener noreferrer">▶ 打开预览 ${escapeHtml(pv.url)}</a>
+           <button type="button" data-preview-stop>⏹ 停止预览</button>`
+        : `<button type="button" data-preview-start ${deliverState.previewLoading ? "disabled" : ""}>${
+            deliverState.previewLoading ? "启动中…" : "🚀 启动并预览"
+          }</button>`;
+
+    const health = pv && pv.health_ok === false ? `<span class="deliver-warn">健康检查未通过</span>` : "";
+
+    box.innerHTML = `<div class="deliver-bar">
+      <button type="button" data-deliver-zip>📦 下载完整源码 (.zip)</button>
+      ${previewBtn}
+      <button type="button" data-review-submit ${deliverState.reviewLoading ? "disabled" : ""}>${
+        deliverState.reviewLoading ? "提交中…" : "一键提交真实 Git Diff 审查"
+      }</button>
+      ${health}
+    </div>
+    ${deliverState.previewError ? `<p class="deliver-error">预览：${escapeHtml(deliverState.previewError)}</p>` : ""}
+    ${deliverState.reviewError ? `<p class="deliver-error">审查：${escapeHtml(deliverState.reviewError)}</p>` : ""}
+    ${
+      deliverState.review
+        ? `<details class="deliver-review" open><summary>真实 Git Diff 审查结果</summary><pre>${escapeHtml(
+            JSON.stringify(deliverState.review, null, 2)
+          )}</pre></details>`
+        : ""
+    }`;
   }
 
   function renderReactFlow() {
@@ -174,6 +292,7 @@ export function mountExecutionWorkspace(root) {
                   ? `LangGraph 已扇出 ${fanoutCount} 条泳道 · 支持 L1 蓝图 ↔ L2 实例追踪自由切换`
                   : "LangGraph 状态机就绪 · 请先在 L1 蓝图解析详细设计文档并动态扇出业务泳道";
     renderDeliveryDocs();
+    renderDeliverables();
     if (!delivery) {
       if (view === "graph") graph.update(plan, execution, run);
       else renderReactFlow();
@@ -192,6 +311,23 @@ export function mountExecutionWorkspace(root) {
 
     if (e.target.closest("[data-export-dsl]") && context?.dsl) {
       download(`${context.runId || "workflow"}-orchestration-dsl.json`, JSON.stringify(context.dsl, null, 2));
+      return;
+    }
+
+    if (e.target.closest("[data-deliver-zip]")) {
+      downloadArchive();
+      return;
+    }
+    if (e.target.closest("[data-preview-start]")) {
+      startPreview();
+      return;
+    }
+    if (e.target.closest("[data-preview-stop]")) {
+      stopPreview();
+      return;
+    }
+    if (e.target.closest("[data-review-submit]")) {
+      submitExecutionReview();
       return;
     }
 
@@ -216,6 +352,10 @@ export function mountExecutionWorkspace(root) {
         run = null;
         view = "blueprint";
         graph.reset();
+        deliverState.preview = null;
+        deliverState.previewError = "";
+        deliverState.review = null;
+        deliverState.reviewError = "";
       }
       context = next ? { ...next, key } : null;
       root.hidden = !context;
