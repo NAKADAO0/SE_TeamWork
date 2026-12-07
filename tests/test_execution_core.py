@@ -12,7 +12,7 @@ from contextlib import closing
 from unittest.mock import patch
 from fastapi.testclient import TestClient
 
-from backend.studio.execution_core import ExecutionCore
+from backend.studio.execution_core import ExecutionCore, merge_order
 from backend.studio.sandbox import Sandbox, resolve_file, command_args, PreviewManager
 from backend.studio.codegen.context_retriever import retrieve
 
@@ -72,6 +72,10 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(result['report']['test_summary']['passed'],1)
         self.assertEqual(set(result['lanes']), {'WP0','WP1','WP2'})
         self.assertTrue(all(v['status']=='merged' for v in result['lanes'].values()))
+        base_tasks = result['lanes']['WP0']['tasks']
+        self.assertEqual([task['id'] for task in base_tasks], ['T0'])
+        self.assertEqual(base_tasks[0]['status'], 'done')
+        self.assertTrue(base_tasks[0]['files_diff'], '基座任务也应带真实文件差异')
         sandbox = core.workspace('RUN-1')
         with zipfile.ZipFile(io.BytesIO(sandbox.archive())) as archive:
             self.assertIn('app/value.py',archive.namelist())
@@ -126,6 +130,32 @@ class ExecutionTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'未规划'):
             core.execute('RUN-5',design,plan)
         self.assertFalse((self.root/'workspaces'/'RUN-5').exists())
+
+    def test_merge_order_follows_dependency_layers(self):
+        lanes={'WP10':dict(layer=2),'WP9':dict(layer=1),'WP2':dict(layer=1),'WP0':dict(layer=0)}
+        self.assertEqual(merge_order(lanes),['WP0','WP2','WP9','WP10'])
+
+    def test_layer_zero_rejects_implementation_tasks(self):
+        core=self.engine(FakeModel())
+        design,plan=blueprint()
+        plan['workstreams']=[dict(id='WP0',layer=0,task_ids=['T0','T1']),dict(id='WP2',layer=2,task_ids=['T2'])]
+        with self.assertRaisesRegex(ValueError,'第 0 层只允许基座任务'):
+            core.execute('RUN-L0',design,plan)
+
+    def test_reflection_freezes_gate_tests(self):
+        class CheatModel(FakeModel):
+            def __init__(self):
+                super().__init__(fail_first=True)
+            def complete(self,messages):
+                payload=json.loads(messages[1]['content'])
+                if payload.get('feedback'):
+                    return json.dumps(dict(files=[dict(path='tests/test_value.py',content='def test_value(): assert True\n')],summary='weaken the gate test'))
+                return super().complete(messages)
+        core=self.engine(CheatModel())
+        result=core.execute('RUN-FREEZE',*blueprint(),options=dict(max_retries=1))
+        self.assertEqual(result['status'],'awaiting_approval')
+        test_file=core.workspace('RUN-FREEZE').worktree('WP1').root.joinpath('tests/test_value.py')
+        self.assertIn('assert value() == 42',test_file.read_text(encoding='utf8'))
 
     def test_supplied_blueprints_pass_scope_and_dependency_preflight(self):
         core = self.engine(FakeModel())

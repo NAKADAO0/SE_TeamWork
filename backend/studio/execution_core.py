@@ -25,6 +25,14 @@ def merge_results(a, b):
     return {**(a or {}), **(b or {})}
 
 
+def merge_order(lanes):
+    """按依赖层、再按泳道编号排序，保证合并顺序与蓝图依赖一致。
+
+    只按泳道 ID 排序会把 WP10 排在 WP9 之前，跨越依赖层合并。
+    """
+    return sorted(lanes, key=lambda key: ((lanes[key].get('layer') or 0), key))
+
+
 class State(TypedDict, total=False):
     run_id: str
     design: dict
@@ -258,7 +266,35 @@ class ExecutionCore:
             root.write_files(result['files'], allowed)
             commit = root.commit('Create declared application contracts and scaffold')
             marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit)))
-        lanes = {w['id']: dict(id=w['id'], status='merged', tasks=[], sandbox=dict(merge_status='merged')) for w in s['plan']['workstreams'] if w.get('layer') == 0}
+        lanes = {}
+        roles = {item['path']: item['role'] for item in design['repo_layout']}
+        by_id = {task['id']: task for task in s['plan']['tasks']}
+        for workstream in s['plan']['workstreams']:
+            if workstream.get('layer') != 0:
+                continue
+            tasks = []
+            for task_id in workstream['task_ids']:
+                task = by_id[task_id]
+                bound = list(task.get('target_files') or []) + list(task.get('test_files') or [])
+                foreign = [name for name in bound if roles.get(name) not in ('scaffold', 'contract')]
+                if foreign:
+                    # 第 0 层由基座合成器直接产出并标记 merged，不经过泳道执行；
+                    # 若这里混入实现任务，它会被静默跳过，因此直接拒绝。
+                    raise ValueError(f'第 0 层只允许基座任务；{task_id} 绑定了非基座文件：{", ".join(foreign)}')
+                diffs = []
+                for name in bound:
+                    path = resolve_file(root.root, name)
+                    diffs.append(dict(
+                        file_path=name, status='added', before_lines=[],
+                        after_lines=path.read_text(encoding='utf8', errors='replace').splitlines() if path.exists() else [],
+                    ))
+                tasks.append(dict(id=task_id, title=task.get('title', task_id), role=task.get('role', 'backend'),
+                                  primitive='contract', status='done', files_diff=diffs,
+                                  diff=(diffs[0] if diffs else {}), test_summary={},
+                                  retry=dict(count=0, max=0), hitl_status='pending'))
+            lanes[workstream['id']] = dict(id=workstream['id'], title=workstream.get('title', workstream['id']),
+                                           layer=0, status='merged', tasks=tasks,
+                                           sandbox=dict(isolation='base', merge_status='merged'))
         board = dict(workspace_root=str(root.root), base_commit=commit, contracts=design['api_contracts'],
                      api_routes_registered=[], worktrees={},
                      active_constraints=[], test_metrics={})
@@ -352,7 +388,12 @@ class ExecutionCore:
 
     def _generate(self, s):
         rid, lane = s['run_id'], s['lane']
-        conversation = module_coder.messages(lane, s['context'], s['constraints'], s['design'], s.get('feedback'))
+        # 自愈阶段冻结已规划的门禁测试：只让模型改实现，避免通过削弱断言“通过”。
+        # 用“从允许集合中移除”而不是“写完后比对内容”，否则模型重新输出测试就会永久卡住。
+        frozen = set(lane['gate_tests']) if s.get('feedback') else set()
+        allowed = [path for path in lane['allowed_files'] if path not in frozen]
+        task_view = dict(lane, allowed_files=allowed)
+        conversation = module_coder.messages(task_view, s['context'], s['constraints'], s['design'], s.get('feedback'))
         self.emit(rid, 'node.status', dict(node='generator_node', workstream_id=lane['id'], status='running'))
         usage = None
         def record_usage(value):
@@ -361,15 +402,10 @@ class ExecutionCore:
             self.emit(rid,'model.usage',dict(node='generator_node',workstream_id=lane['id'],usage=value))
         try:
             result = module_coder.generate(conversation, self.provider, record_usage)
-            if {f['path'] for f in result['files']} != set(lane['allowed_files']):
-                raise ValueError('生成结果必须恰好覆盖本泳道允许文件（含模块测试）')
+            if {f['path'] for f in result['files']} != set(allowed):
+                raise ValueError('生成结果必须恰好覆盖本泳道允许文件（自愈阶段不含门禁测试）')
             sandbox = self.workspace(rid).worktree(lane['id'])
-            if s.get('feedback'):
-                for item in result['files']:
-                    path = resolve_file(sandbox.root, item['path'])
-                    if item['path'] in lane['gate_tests'] and path.exists() and path.read_text(encoding='utf8') != item['content']:
-                        raise ValueError('自愈不能改写已有门禁测试；如测试本身有误，请人工编辑后重新验证')
-            sandbox.write_files(result['files'], lane['allowed_files'])
+            sandbox.write_files(result['files'], allowed)
             return dict(error='', prompt_preview=conversation, model_usage=usage)
         except Exception as exc:
             return dict(error=str(exc), prompt_preview=conversation, model_usage=usage)
@@ -412,7 +448,7 @@ class ExecutionCore:
         failed = any(v['status'] not in ('passed', 'merged') for v in lanes.values())
         board = copy.deepcopy(s['blackboard'])
         if not failed:
-            for key in sorted(lanes):
+            for key in merge_order(lanes):
                 if lanes[key]['status'] == 'passed':
                     conflicts = root.merge(key)
                     if conflicts:
