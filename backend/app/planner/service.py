@@ -9,7 +9,7 @@ from .models import GenerationResult, PlanIssue, ProviderError, Trace
 from .prompt import PROMPT_VERSION, build_messages, build_repair_messages
 from .providers import Provider
 from .rules import errors, precheck, validate
-from .workstreams import validate_workstreams
+from .workstreams import validate_traceability, validate_workstreams
 
 # 给成员 5 的作业状态映射，直接照抄即可
 JOB_STATUS = {
@@ -247,6 +247,16 @@ def generate(
 
     live = provider.name == "live_llm"
 
+    # Studio 单独传递本轮蓝图，独立规划调用仍可从规格读取。
+    design = (proposal_handoff or {}).get("detailed_design") or spec.get("detailed_design")
+    layout = design.get("repo_layout") if isinstance(design, dict) else None
+    allowed_files = None
+    if isinstance(layout, list):
+        allowed_files = {
+            item["path"] for item in layout
+            if isinstance(item, dict) and isinstance(item.get("path"), str)
+        }
+
     def inspect_output(output):
         payload, parse_issue = _parse(output)
         if parse_issue:
@@ -259,11 +269,6 @@ def generate(
             if not all(isinstance(task, dict) for task in plan["tasks"]):
                 return plan, issues
             try:
-                from .workstreams import validate_traceability
-
-                dd = spec.get("detailed_design") if isinstance(spec, dict) else None
-                repo_layout = dd.get("repo_layout") if isinstance(dd, dict) else None
-                allowed_files = {item["path"] for item in repo_layout if isinstance(item, dict) and item.get("path")} if repo_layout else None
                 plan["workstreams"] = validate_workstreams(payload.get("workstreams"), plan["tasks"], allowed_files=allowed_files)
                 validate_traceability(plan["tasks"], spec)
             except ValueError as exc:

@@ -2,25 +2,161 @@
   "fixture_version": "1.0",
   "name": "待办任务看板 MVP",
   "description": "第三套标准化蓝图 Fixture：待办任务看板（支持用户登录、看板列表与任务拖拽状态流转）。",
+  "spec": {
+    "schema_version": "1.0",
+    "spec_id": "SPEC-TODO-1",
+    "version": 1,
+    "product": "待办任务看板 MVP",
+    "scope": {
+      "goal": "维护个人三列任务看板",
+      "included": [
+        "初始化持久化与登录会话",
+        "登录后管理个人任务",
+        "拖拽任务切换列"
+      ],
+      "excluded": [
+        "多人协作",
+        "外部认证"
+      ]
+    },
+    "requirements": [
+      {
+        "id": "R1",
+        "goal": "初始化持久化与登录会话",
+        "acceptance": "健康检查返回 ok，未登录写入返回 401"
+      },
+      {
+        "id": "R2",
+        "goal": "登录后管理个人任务",
+        "acceptance": "创建默认 todo，列表仅显示本人任务，可修改和删除"
+      },
+      {
+        "id": "R3",
+        "goal": "拖拽任务切换列",
+        "acceptance": "从 todo 切换到 doing 或 done，刷新后保持状态"
+      }
+    ],
+    "modules": [
+      {
+        "id": "M0",
+        "responsibility": "入口、持久化、预置演示账号和会话",
+        "requirement_ids": [
+          "R1"
+        ]
+      },
+      {
+        "id": "MOD-TASK",
+        "responsibility": "任务接口与拖拽交互",
+        "requirement_ids": [
+          "R2",
+          "R3"
+        ]
+      },
+      {
+        "id": "QA",
+        "responsibility": "接口与看板验收",
+        "requirement_ids": [
+          "R1",
+          "R2",
+          "R3"
+        ]
+      }
+    ],
+    "design_items": [
+      {
+        "id": "D-BASE",
+        "kind": "rule",
+        "description": "初始化 SQLite 和会话，预置本地演示账号 demo",
+        "requirement_ids": [
+          "R1"
+        ]
+      },
+      {
+        "id": "D-API",
+        "kind": "interface",
+        "description": "任务增删改查及状态枚举校验",
+        "requirement_ids": [
+          "R2",
+          "R3"
+        ]
+      },
+      {
+        "id": "D-BOARD",
+        "kind": "page",
+        "description": "按状态分列，拖拽失败时回退",
+        "requirement_ids": [
+          "R2",
+          "R3"
+        ]
+      },
+      {
+        "id": "D-TEST",
+        "kind": "rule",
+        "description": "验证未授权拦截、列表与状态持久化",
+        "requirement_ids": [
+          "R1",
+          "R2",
+          "R3"
+        ]
+      }
+    ],
+    "constraints": [
+      {
+        "id": "C1",
+        "category": "stack",
+        "detail": "FastAPI、SQLite、原生网页",
+        "status": "specified"
+      }
+    ]
+  },
   "detailed_design": {
     "title": "待办任务看板 MVP 详细设计说明书",
     "summary": "定义待办任务看板的数据表、REST 接口契约、目录结构与端到端冒烟场景。",
     "introduction": {
       "purpose": "指导前后端并行开发与沙箱验收。",
-      "terms": [{"term": "MVP", "definition": "最小可行产品"}]
+      "terms": [
+        {
+          "term": "MVP",
+          "definition": "最小可行产品"
+        }
+      ]
     },
     "overview": {
       "scope": "覆盖账号登录与任务看板 CRUD、状态流转。",
-      "dependencies": ["SQLite 主库", "FastAPI REST 服务"]
+      "dependencies": [
+        "SQLite 主库",
+        "FastAPI REST 服务"
+      ]
     },
     "entities": [
       {
         "name": "tasks",
         "description": "待办任务表",
         "fields": [
-          {"name": "id", "type": "INTEGER", "required": true, "description": "主键"},
-          {"name": "title", "type": "TEXT", "required": true, "description": "任务标题"},
-          {"name": "status", "type": "TEXT", "required": true, "description": "todo / doing / done"}
+          {
+            "name": "id",
+            "type": "INTEGER",
+            "required": true,
+            "description": "主键"
+          },
+          {
+            "name": "title",
+            "type": "TEXT",
+            "required": true,
+            "description": "任务标题"
+          },
+          {
+            "name": "status",
+            "type": "TEXT",
+            "required": true,
+            "description": "todo / doing / done"
+          },
+          {
+            "name": "owner",
+            "type": "TEXT",
+            "required": true,
+            "description": "服务端从会话读取账号"
+          }
         ]
       }
     ],
@@ -28,16 +164,26 @@
       {
         "name": "创建任务",
         "path": "POST /api/v1/tasks",
-        "input_params": ["title: string"],
+        "input_params": [
+          "title: string"
+        ],
         "output_result": "{\"id\": 1, \"status\": \"todo\"}",
-        "error_codes": ["401 UNAUTHORIZED", "422 VALIDATION_ERROR"]
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "422 VALIDATION_ERROR"
+        ]
       }
     ],
     "flows": [
       {
         "name": "任务状态流转",
-        "steps": ["1. 校验登录态", "2. 更新任务状态为 doing/done"],
-        "exception_branches": ["任务不存在返回 404"]
+        "steps": [
+          "使用本地演示账号 demo/demo 登录，同场景后续请求沿用会话 Cookie",
+          "拖拽后 PATCH 更新状态，刷新列表核对持久化结果"
+        ],
+        "exception_branches": [
+          "任务不存在返回 404"
+        ]
       }
     ],
     "target_stack": {
@@ -50,12 +196,48 @@
       "start_command": "uvicorn app.main:app --host 127.0.0.1 --port {port}"
     },
     "repo_layout": [
-      {"path": "requirements.txt", "role": "scaffold", "owner_module": "M0", "responsibility": "依赖清单"},
-      {"path": "app/main.py", "role": "scaffold", "owner_module": "M0", "responsibility": "FastAPI 主入口"},
-      {"path": "app/db.py", "role": "contract", "owner_module": "M0", "responsibility": "SQLite 建表与连接"},
-      {"path": "app/routers/tasks.py", "role": "backend", "owner_module": "MOD-TASK", "responsibility": "任务 CRUD 路由"},
-      {"path": "static/modules/board.js", "role": "frontend", "owner_module": "MOD-TASK", "responsibility": "看板交互"},
-      {"path": "tests/test_tasks.py", "role": "test", "owner_module": "QA", "responsibility": "任务接口测试"}
+      {
+        "path": "requirements.txt",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "依赖清单"
+      },
+      {
+        "path": "app/main.py",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "FastAPI 主入口"
+      },
+      {
+        "path": "app/db.py",
+        "role": "contract",
+        "owner_module": "M0",
+        "responsibility": "SQLite 建表与连接"
+      },
+      {
+        "path": "static/index.html",
+        "role": "scaffold",
+        "owner_module": "M0",
+        "responsibility": "加载看板模块并提供登录入口"
+      },
+      {
+        "path": "app/routers/tasks.py",
+        "role": "backend",
+        "owner_module": "MOD-TASK",
+        "responsibility": "任务 CRUD 路由"
+      },
+      {
+        "path": "static/modules/board.js",
+        "role": "frontend",
+        "owner_module": "MOD-TASK",
+        "responsibility": "看板交互"
+      },
+      {
+        "path": "tests/test_tasks.py",
+        "role": "test",
+        "owner_module": "QA",
+        "responsibility": "任务接口测试"
+      }
     ],
     "api_contracts": [
       {
@@ -64,7 +246,9 @@
         "path": "/health",
         "auth_required": false,
         "request_schema": {},
-        "response_schema": {"status": "string"},
+        "response_schema": {
+          "status": "string"
+        },
         "error_codes": []
       },
       {
@@ -72,30 +256,137 @@
         "method": "POST",
         "path": "/api/v1/tasks",
         "auth_required": true,
-        "request_schema": {"title": "string"},
-        "response_schema": {"id": "integer", "status": "string"},
-        "error_codes": ["401 UNAUTHORIZED", "422 VALIDATION_ERROR"]
+        "request_schema": {
+          "title": "string"
+        },
+        "response_schema": {
+          "id": "integer",
+          "status": "string"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "422 VALIDATION_ERROR"
+        ]
+      },
+      {
+        "name": "演示登录并设置会话 Cookie",
+        "method": "POST",
+        "path": "/api/v1/login",
+        "auth_required": false,
+        "request_schema": {
+          "username": "string",
+          "password": "string"
+        },
+        "response_schema": {
+          "username": "string"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED"
+        ]
+      },
+      {
+        "name": "查询本人看板",
+        "method": "GET",
+        "path": "/api/v1/tasks",
+        "auth_required": true,
+        "request_schema": {},
+        "response_schema": {
+          "items": "array"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED"
+        ]
+      },
+      {
+        "name": "修改标题或状态",
+        "method": "PATCH",
+        "path": "/api/v1/tasks/{id}",
+        "auth_required": true,
+        "request_schema": {
+          "title": "string?",
+          "status": "todo|doing|done?"
+        },
+        "response_schema": {
+          "id": "integer",
+          "status": "string"
+        },
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "404 NOT_FOUND",
+          "422 VALIDATION_ERROR"
+        ]
+      },
+      {
+        "name": "删除本人任务",
+        "method": "DELETE",
+        "path": "/api/v1/tasks/{id}",
+        "auth_required": true,
+        "request_schema": {},
+        "response_schema": {},
+        "error_codes": [
+          "401 UNAUTHORIZED",
+          "404 NOT_FOUND"
+        ]
       }
     ],
     "db_ddl": [
       {
         "table": "tasks",
-        "sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'todo');",
-        "indexes": ["CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);"]
+        "sql": "CREATE TABLE IF NOT EXISTS tasks (id INTEGER PRIMARY KEY AUTOINCREMENT, owner TEXT NOT NULL, title TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'todo');",
+        "indexes": [
+          "CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);",
+          "CREATE INDEX IF NOT EXISTS idx_tasks_owner ON tasks(owner);"
+        ]
       }
     ],
     "smoke_scenarios": [
       {
         "name": "健康检查",
-        "steps": [{"method": "GET", "path": "/health", "expect_status": 200, "assert_json": {"status": "ok"}}]
+        "steps": [
+          {
+            "method": "GET",
+            "path": "/health",
+            "expect_status": 200,
+            "assert_json": {
+              "status": "ok"
+            }
+          }
+        ]
       },
       {
         "name": "未登录拦截",
-        "steps": [{"method": "POST", "path": "/api/v1/tasks", "json": {"title": "t"}, "expect_status": 401}]
+        "steps": [
+          {
+            "method": "POST",
+            "path": "/api/v1/tasks",
+            "json": {
+              "title": "t"
+            },
+            "expect_status": 401
+          }
+        ]
       },
       {
         "name": "查询看板列表",
-        "steps": [{"method": "GET", "path": "/api/v1/tasks", "expect_status": 200}]
+        "steps": [
+          {
+            "method": "POST",
+            "path": "/api/v1/login",
+            "json": {
+              "username": "demo",
+              "password": "demo"
+            },
+            "expect_status": 200,
+            "assert_json": {
+              "username": "demo"
+            }
+          },
+          {
+            "method": "GET",
+            "path": "/api/v1/tasks",
+            "expect_status": 200
+          }
+        ]
       }
     ]
   },
@@ -106,33 +397,167 @@
       {
         "id": "T-CONTRACT",
         "title": "初始化看板基座与数据库",
-        "target_files": ["requirements.txt", "app/main.py", "app/db.py"],
-        "test_files": []
+        "target_files": [
+          "requirements.txt",
+          "app/main.py",
+          "app/db.py",
+          "static/index.html"
+        ],
+        "test_files": [],
+        "kind": "support",
+        "stage": "design",
+        "role": "backend",
+        "requirement_ids": [
+          "R1"
+        ],
+        "module_ids": [
+          "M0"
+        ],
+        "design_refs": [
+          "D-BASE"
+        ],
+        "depends_on": [],
+        "acceptance": [
+          "健康检查返回 ok，未登录写入返回 401"
+        ]
       },
       {
         "id": "T-TASK-API",
         "title": "实现任务看板后端接口",
-        "target_files": ["app/routers/tasks.py"],
-        "test_files": []
+        "target_files": [
+          "app/routers/tasks.py"
+        ],
+        "test_files": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "backend",
+        "requirement_ids": [
+          "R2",
+          "R3"
+        ],
+        "module_ids": [
+          "MOD-TASK"
+        ],
+        "design_refs": [
+          "D-API"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "初始化看板基座与数据库完成"
+          }
+        ],
+        "acceptance": [
+          "创建默认 todo，列表仅显示本人任务，可修改和删除",
+          "从 todo 切换到 doing 或 done，刷新后保持状态"
+        ]
       },
       {
         "id": "T-TASK-UI",
         "title": "实现任务看板前端交互",
-        "target_files": ["static/modules/board.js"],
-        "test_files": []
+        "target_files": [
+          "static/modules/board.js"
+        ],
+        "test_files": [],
+        "kind": "implementation",
+        "stage": "implement",
+        "role": "frontend",
+        "requirement_ids": [
+          "R2",
+          "R3"
+        ],
+        "module_ids": [
+          "MOD-TASK"
+        ],
+        "design_refs": [
+          "D-BOARD"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-CONTRACT",
+            "reason": "初始化看板基座与数据库完成"
+          }
+        ],
+        "acceptance": [
+          "创建默认 todo，列表仅显示本人任务，可修改和删除",
+          "从 todo 切换到 doing 或 done，刷新后保持状态"
+        ]
       },
       {
         "id": "T-TASK-VERIFY",
         "title": "验证任务看板接口与端到端冒烟",
         "target_files": [],
-        "test_files": ["tests/test_tasks.py"]
+        "test_files": [
+          "tests/test_tasks.py"
+        ],
+        "kind": "verification",
+        "stage": "verify",
+        "role": "qa",
+        "requirement_ids": [
+          "R1",
+          "R2",
+          "R3"
+        ],
+        "module_ids": [
+          "QA"
+        ],
+        "design_refs": [
+          "D-TEST"
+        ],
+        "depends_on": [
+          {
+            "task_id": "T-TASK-API",
+            "reason": "实现任务看板后端接口完成"
+          },
+          {
+            "task_id": "T-TASK-UI",
+            "reason": "实现任务看板前端交互完成"
+          }
+        ],
+        "acceptance": [
+          "健康检查返回 ok，未登录写入返回 401",
+          "创建默认 todo，列表仅显示本人任务，可修改和删除",
+          "从 todo 切换到 doing 或 done，刷新后保持状态"
+        ]
       }
     ],
     "workstreams": [
-      {"id": "WP1", "title": "基座与契约", "summary": "初始化工程基座", "task_ids": ["T-CONTRACT"], "layer": 0},
-      {"id": "WP2", "title": "看板后端", "summary": "任务接口实现", "task_ids": ["T-TASK-API"], "layer": 1},
-      {"id": "WP3", "title": "看板前端", "summary": "看板 UI 实现", "task_ids": ["T-TASK-UI"], "layer": 1},
-      {"id": "WP4", "title": "测试验收", "summary": "接口与冒烟测试", "task_ids": ["T-TASK-VERIFY"], "layer": 2}
+      {
+        "id": "WP1",
+        "title": "基座与契约",
+        "summary": "初始化工程基座",
+        "task_ids": [
+          "T-CONTRACT"
+        ],
+        "layer": 0
+      },
+      {
+        "id": "WP2",
+        "title": "看板后端",
+        "summary": "任务接口实现",
+        "task_ids": [
+          "T-TASK-API"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP3",
+        "title": "看板前端",
+        "summary": "看板 UI 实现",
+        "task_ids": [
+          "T-TASK-UI"
+        ],
+        "layer": 1
+      },
+      {
+        "id": "WP4",
+        "title": "测试验收",
+        "summary": "接口与冒烟测试",
+        "task_ids": [
+          "T-TASK-VERIFY"
+        ],
+        "layer": 2
+      }
     ]
   }
 }

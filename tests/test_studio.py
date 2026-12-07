@@ -581,6 +581,47 @@ class StudioTests(unittest.TestCase):
         self.assertFalse(state['stages']['requirements']['review']['passed'])
         self.assertTrue(any(i['id']=='BASELINE-scope' for i in state['stages']['requirements']['review']['issues']))
 
+    def test_synthesis_repair_identifies_missing_and_unknown_proposals(self):
+        from backend.studio.runtime import validate_decisions
+        with self.assertRaisesRegex(ValueError, "missing-id.*unknown-id"):
+            validate_decisions({"decisions": [{"proposal_id": "unknown-id"}]}, [{"id": "missing-id"}])
+
+    def test_architecture_replan_refreshes_only_changed_blueprint(self):
+        rid = self.create()
+        for _ in range(3):
+            self.command(rid, "start")
+            self.command(rid, "confirm")
+        old = {"repo_layout": [{"path": "old.py"}]}
+        storage.change(PlanStore(self.path), rid, "test.seed", mutate=lambda s: s.update(
+            coordinated=True, roundtable=True, detailed_design=old, stage="confirmation",
+            plan_ref={"plan_id": "old", "revision": 1}, execution={"old": True}, validation={"old": True}))
+        before = self.read(rid)
+        state = self.command(rid, "replan", target_stage="architecture", note="仅修改任务分工")
+        self.assertIsNone(state["plan_ref"])
+        self.assertNotIn("execution", state)
+        self.assertNotIn("validation", state)
+        self.assertEqual(self.command(rid, "confirm")["detailed_design"], old)
+        edited = copy.deepcopy(before["spec"])
+        edited["design_items"][0]["description"] = "新增消息附件接口 POST /attachments"
+        new = {"repo_layout": [{"path": "attachments.py"}]}
+
+        def revised(kind, context, role=None):
+            if kind == "detailed_design":
+                self.assertEqual(context["design_spec"], edited)
+                self.assertNotIn("detailed_design", context["approved_proposals"])
+                return new
+            return model(kind, context, role)
+
+        self.mock.side_effect = revised
+        self.command(rid, "replan", target_stage="architecture", note="增加附件接口", spec=edited)
+        state = self.command(rid, "confirm")
+        self.assertEqual(state["stage"], "planning", state.get("error"))
+        self.assertEqual(state["detailed_design"], new)
+        from backend.studio.adapter import pm_handoff
+        self.assertEqual(pm_handoff(state)["detailed_design"], new)
+        snapshot = self.client.get(f"/studio/runs/{rid}?sequence={before['sequence']}").json()
+        self.assertEqual(snapshot["detailed_design"], old)
+
     def test_cross_stage_replan_invalidates_downstream_but_preserves_history(self):
         rid=self.create()
         for _ in range(3):self.command(rid,'start');self.command(rid,'confirm')

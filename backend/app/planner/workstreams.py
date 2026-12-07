@@ -10,6 +10,7 @@ def validate_workstreams(raw, tasks, allowed_files=None):
         raise ValueError("请给出 1–8 个工作包；达到四个小任务时至少分为两个工作包。")
     groups, names, assigned = [], set(), set()
     layer_files: dict[int, dict[str, str]] = {}
+    unplanned = []
     for item in raw:
         if not isinstance(item, dict):
             raise ValueError("每个工作包须包含 id、title、summary 和 task_ids。")
@@ -25,16 +26,13 @@ def validate_workstreams(raw, tasks, allowed_files=None):
             if not isinstance(tid, str) or tid not in ids or tid in assigned:
                 raise ValueError("小任务必须真实存在，且不能在多个工作包重复出现。")
             assigned.add(tid)
-            t_files = task_map[tid].get("target_files") or []
-            test_files = task_map[tid].get("test_files") or []
-            if allowed_files is not None:
-                for f in t_files:
-                    if f not in allowed_files:
-                        raise ValueError(f"任务 {tid} 的目标文件 {f} 未在 repo_layout 中声明。")
-                for f in test_files:
-                    if f not in allowed_files:
-                        raise ValueError(f"任务 {tid} 的测试文件 {f} 未在 repo_layout 中声明。")
-            ws_files.update(t_files)
+            for field in ("target_files", "test_files"):
+                paths = task_map[tid].get(field, [])
+                if not isinstance(paths, list) or not all(isinstance(path, str) for path in paths):
+                    raise ValueError(f"任务 {tid} 的 {field} 必须是文件路径数组。")
+                if allowed_files is not None:
+                    unplanned.extend(f"{tid}.{field}: {path}" for path in paths if path not in allowed_files)
+            ws_files.update(task_map[tid].get("target_files", []))
         layer = item.get("layer")
         if isinstance(layer, int):
             seen = layer_files.setdefault(layer, {})
@@ -47,6 +45,9 @@ def validate_workstreams(raw, tasks, allowed_files=None):
         if isinstance(layer, int):
             entry["layer"] = layer
         groups.append(entry)
+    if unplanned:
+        raise ValueError("以下路径未在 repo_layout 中声明：" + "；".join(unplanned)
+                         + "。请逐项改用已声明的同类文件，允许将多条断言合并到相关测试文件。")
     if assigned != ids:
         raise ValueError("有小任务未归入工作包，请将全部小任务恰好归组一次。")
     return groups

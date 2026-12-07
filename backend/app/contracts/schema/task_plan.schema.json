@@ -297,6 +297,20 @@
           "minLength": 1,
           "type": "string"
         },
+        "target_files": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "test_files": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
         "title": {
           "minLength": 1,
           "type": "string"
