@@ -7,7 +7,44 @@ from fastapi import BackgroundTasks
 from ..workflow import JobRequest, SpecConfirmation
 from ..delivery import Revision, CompileRequest, Confirmation
 
+def architecture_handoff(state):
+    stage = state.get("stages", {}).get("architecture", {})
+    if not stage.get("confirmed") or not stage.get("architecture_topics"):
+        return {}
+    draft = stage["draft"]
+    posts = {item["id"]: item for item in stage.get("discussion", [])}
+    return {"architecture_decisions": {
+        "confirmed_at": stage.get("confirmed_at"),
+        "topics": stage["architecture_topics"],
+        "decisions": [
+            dict(decision, topic_id=posts.get(decision["proposal_id"], {}).get("role", {}).get("topic_id"))
+            for decision in draft.get("decisions", [])
+        ],
+        "human_decisions": [item for item in state.get("decision_ledger", [])
+                            if item.get("stage_id") == "architecture" and item.get("status") == "answered"],
+    }}
+
+
 def pm_handoff(state):
+    if state.get("imported_design"):
+        product = state.get("stages", {}).get("product", {})
+        proposals = []
+        if product.get("imported_from_design") or product.get("confirmed"):
+            artifact = next((item for item in reversed(state.get("artifacts", []))
+                             if item["stage_id"] == "product" and not item.get("superseded")), None)
+            if artifact:
+                proposals.append({key: artifact[key] for key in
+                                  ("stage_id", "version", "summary", "spec", "product_keywords")
+                                  if key in artifact})
+        return {
+            "run_id": state["id"],
+            "project_input": state["source"],
+            "input_brief": {"summary": state["source"]},
+            "proposals": proposals,
+            "detailed_design": state["detailed_design"],
+            "imported_design": state["imported_design"],
+            **architecture_handoff(state),
+        }
     if not state.get("roundtable"):
         return None
     brief = state.get("input_brief") or {}
@@ -25,7 +62,7 @@ def pm_handoff(state):
                                     "discussion": [{"id": d["id"], "role": d["role"]["name"], "summary": d["summary"]} for d in info.get("discussion", [])]})
     if state.get("detailed_design"):
         packet["detailed_design"] = state["detailed_design"]
-    return packet
+    return dict(packet, **architecture_handoff(state))
 
 
 class PlanningAdapter:

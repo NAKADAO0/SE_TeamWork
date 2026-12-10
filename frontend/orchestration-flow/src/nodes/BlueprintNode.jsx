@@ -26,8 +26,8 @@ export function BlueprintNode({ data, selected }) {
   const prim = PRIMITIVE_META[node.primitive] ?? PRIMITIVE_META.generator;
   const nodeStatus = node.status || "waiting";
   const statusDotKey = nodeStatus === "ready" ? "running" : nodeStatus;
-  const fanoutCompleted = Boolean(fanoutState?.completed);
-  const fanoutCount = fanoutState?.fanout_count || swimlanesCount;
+  const fanoutCompleted = Boolean(fanoutState?.completed || fanoutState?.execution_lane_count);
+  const fanoutCount = (fanoutState?.execution_lane_count || fanoutState?.fanout_count) || swimlanesCount;
   const plannedCount = fanoutState?.planned_fanout_count || swimlanesCount;
 
   return (

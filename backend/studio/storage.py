@@ -104,6 +104,44 @@ def load_xiaohongshu_sample(store):
     return {"id": rid}
 
 
+def load_erp_desktop_sample(store):
+    target_rid = "RUN-53a5a94821a8"
+    with closing(store.connect()) as db:
+        existing = db.execute("SELECT id FROM studio_runs WHERE id=?", (target_rid,)).fetchone()
+    if existing:
+        return read(store, target_rid)
+
+    path = Path(__file__).resolve().parents[2] / "examples/erp-desktop-full/run_snapshot.json"
+    if not path.is_file():
+        raise HTTPException(404, "未找到跨境 ERP 样例快照文件")
+    bundle = json.loads(path.read_text(encoding="utf-8"))
+    state = copy.deepcopy(bundle["state"])
+    rid = state.get("id") or target_rid
+    ts = state.get("updated_at") or now()
+    state_json = json.dumps(state, ensure_ascii=False)
+    history = []
+    for event in copy.deepcopy(bundle.get("events") or []):
+        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), state_json))
+
+    plan_ref = state.get("plan_ref") or {}
+    pid = plan_ref.get("plan_id")
+    rev = int(plan_ref.get("revision", 1)) if pid else 1
+    exec_state = (bundle.get("execution") or {}).get("state") or {}
+    plan_doc = exec_state.get("plan")
+    exec_info = state.get("execution") or {}
+
+    with transaction(store) as db:
+        if pid and plan_doc:
+            db.execute("INSERT OR IGNORE INTO plans VALUES (?,?)", (pid, rev))
+            db.execute("INSERT OR IGNORE INTO revisions VALUES (?,?,?)", (pid, rev, json.dumps(plan_doc, ensure_ascii=False)))
+            if exec_info:
+                db.execute("INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?)", (pid, rev, "execution", json.dumps(exec_info, ensure_ascii=False)))
+                db.execute("INSERT OR IGNORE INTO artifacts VALUES (?,?,?,?)", (pid, rev, "confirmation", json.dumps({"execution_plan_id": exec_info.get("execution_plan_id", "")}, ensure_ascii=False)))
+        db.execute("INSERT OR REPLACE INTO studio_runs VALUES (?,?,?)", (rid, ts, state_json))
+        db.executemany("INSERT OR REPLACE INTO studio_events VALUES (?,?,?,?)", history)
+    return read(store, rid)
+
+
 def read(store, rid, sequence=None):
     with closing(store.connect()) as db:
         if sequence is not None:

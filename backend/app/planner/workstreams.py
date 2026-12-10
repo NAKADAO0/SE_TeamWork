@@ -2,14 +2,14 @@
 import re
 
 
-def validate_workstreams(raw, tasks, allowed_files=None):
+def validate_workstreams(raw, tasks, allowed_files=None, *, exclusive_files=False):
     """Return a normalized partition of the real task IDs or request a model repair."""
     task_map = {task["id"]: task for task in tasks if isinstance(task.get("id"), str)}
     ids = set(task_map.keys())
     if not isinstance(raw, list) or not (2 if len(ids) >= 4 else 1) <= len(raw) <= min(8, len(ids)):
         raise ValueError("请给出 1–8 个工作包；达到四个小任务时至少分为两个工作包。")
     groups, names, assigned = [], set(), set()
-    layer_files: dict[int, dict[str, str]] = {}
+    layer_files: dict[int | None, dict[str, str]] = {}
     unplanned = []
     for item in raw:
         if not isinstance(item, dict):
@@ -33,8 +33,16 @@ def validate_workstreams(raw, tasks, allowed_files=None):
                 if allowed_files is not None:
                     unplanned.extend(f"{tid}.{field}: {path}" for path in paths if path not in allowed_files)
             ws_files.update(task_map[tid].get("target_files", []))
+            if exclusive_files:
+                ws_files.update(task_map[tid].get("test_files", []))
         layer = item.get("layer")
-        if isinstance(layer, int):
+        if exclusive_files:
+            seen = layer_files.setdefault(None, {})
+            for path in sorted(ws_files):
+                owner = seen.setdefault(path, key)
+                if owner != key:
+                    raise ValueError(f"工作包 {owner} 与 {key} 重复声明写入 {path}。保留 {owner} 为单一文件所有者，必须将 {key} 及其他工作包所有任务的 target_files 和 test_files 中的 {path} 移除（置为 []），仅通过 depends_on 消费。")
+        elif isinstance(layer, int):
             seen = layer_files.setdefault(layer, {})
             for f in ws_files:
                 if f in seen and seen[f] != key:

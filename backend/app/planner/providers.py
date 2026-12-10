@@ -114,7 +114,7 @@ class HttpProvider:
     def complete(self, messages: list[dict]) -> str:
         self._usage_local.value = None
         payload = {"model": self.model, "messages": messages, "temperature": 0.2}
-        if urllib.parse.urlsplit(self.base_url).hostname == "api.deepseek.com":
+        if urllib.parse.urlsplit(self.base_url).hostname in {"api.deepseek.com", "api.xiaomimimo.com"}:
             payload["thinking"] = {"type": "disabled"}
         if self.max_tokens:
             payload["max_tokens"] = self.max_tokens

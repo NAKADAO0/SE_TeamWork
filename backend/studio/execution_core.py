@@ -16,9 +16,28 @@ from langgraph.graph import StateGraph, START, END
 from langgraph.types import Send, interrupt, Command
 
 from .sandbox import Sandbox, safe_name, resolve_file
+from .sandbox import uses_maven, verification_command
 from .codegen import contract_synthesizer, module_coder
 from .codegen.context_retriever import retrieve
 from .codegen.reflector import reflect
+
+
+def android_build_plan(design, plan):
+    """Execute a single Gradle app module as a compilation unit.
+
+    PM packages still own the logical tasks. UI, repository and device tests
+    compile against the same app sources, including tests listed by both their
+    implementer and verifier.
+    """
+    if design.get("target_stack", {}).get("backend") != "android-native":
+        return plan
+    packages = plan.get("workstreams", [])
+    features = [group for group in packages if group.get("layer") != 0]
+    if len(features) < 2:
+        return plan
+    module = dict(features[0], title="应用实现与测试",
+                  task_ids=[tid for group in features for tid in group["task_ids"]])
+    return dict(plan, workstreams=[group for group in packages if group.get("layer") == 0] + [module])
 
 
 def merge_results(a, b):
@@ -133,6 +152,7 @@ class ExecutionCore:
                 for s in self.graph.get_state_history(self.config(rid), limit=30)]
 
     def validate(self, design, plan):
+        plan = android_build_plan(design, plan)
         for key in ('target_stack', 'repo_layout', 'api_contracts', 'db_ddl', 'smoke_scenarios'):
             if not design.get(key):
                 raise ValueError(f'detailed_design.{key} 缺失；请先由上游补齐工程蓝图')
@@ -174,6 +194,8 @@ class ExecutionCore:
         return dependencies
 
     def execute(self, rid, design=None, plan=None, options=None):
+        if design and plan:
+            plan = android_build_plan(design, plan)
         with self.guard:
             lock = self.locks.setdefault(rid, threading.Lock())
         if not lock.acquire(blocking=False):
@@ -184,8 +206,22 @@ class ExecutionCore:
             self.emit(rid,'node.status',dict(node='execution',status='running'))
             snap = self.graph.get_state(self.config(rid))
             if snap.values:
-                if design and (snap.values['design'] != design or snap.values['plan'] != plan):
-                    raise ValueError('蓝图已变化，请创建新的运行，不能覆盖旧检查点')
+                if design:
+                    saved_plan = android_build_plan(snap.values['design'], snap.values['plan'])
+                    same_plan = saved_plan == plan
+                    # Older Windows checkpoints stored their original tasks in one combined package.
+                    if not same_plan and design['target_stack'].get('backend') == 'windows-desktop':
+                        saved_groups = saved_plan.get('workstreams') or []
+                        same_plan = (
+                            len(saved_groups) == 1
+                            and saved_groups[0].get('title') == 'Windows 应用实现与测试'
+                            and saved_groups[0]['task_ids'] == [
+                                task_id for group in plan['workstreams'] for task_id in group['task_ids']
+                            ]
+                            and dict(saved_plan, workstreams=plan['workstreams']) == plan
+                        )
+                    if snap.values['design'] != design or not same_plan:
+                        raise ValueError('蓝图已变化，请创建新的运行，不能覆盖旧检查点')
                 if snap.interrupts:
                     with self.db() as db:
                         pending = db.execute('SELECT lane_id FROM execution_hitl_pending WHERE run_id=?', (rid,)).fetchone()
@@ -260,17 +296,21 @@ class ExecutionCore:
                 raise ValueError('基座与蓝图版本不一致')
             commit = meta['base_commit']
         else:
-            result = contract_synthesizer.synthesize(design, self.provider,
-                        lambda usage:self.emit(rid,'model.usage',dict(node='BP-CONTRACT',usage=usage)))
             allowed = [f['path'] for f in design['repo_layout'] if f['role'] in ('scaffold', 'contract')]
-            root.write_files(result['files'], allowed)
+            if allowed:
+                result = contract_synthesizer.synthesize(design, self.provider,
+                            lambda usage:self.emit(rid,'model.usage',dict(node='BP-CONTRACT',usage=usage)))
+                root.write_files(result['files'], allowed)
+            if design.get('target_stack', {}).get('backend') == 'android-native':
+                root.gradle_wrapper(allowed)
             commit = root.commit('Create declared application contracts and scaffold')
             marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit)))
         lanes = {}
+        windows = design['target_stack'].get('backend') == 'windows-desktop'
         roles = {item['path']: item['role'] for item in design['repo_layout']}
         by_id = {task['id']: task for task in s['plan']['tasks']}
         for workstream in s['plan']['workstreams']:
-            if workstream.get('layer') != 0:
+            if windows or workstream.get('layer') != 0:
                 continue
             tasks = []
             for task_id in workstream['task_ids']:
@@ -322,10 +362,11 @@ class ExecutionCore:
         # Borrow verifier-owned module tests; no undeclared path is invented.
         ids = set(lane['task_ids'])
         tests = set(p for t in tasks for p in t.get('test_files', []))
-        for t in s['plan']['tasks']:
-            deps = {d['task_id'] for d in t.get('depends_on', [])}
-            if t.get('kind') == 'verification' and deps and deps <= ids:
-                tests.update(t.get('test_files', []))
+        if s['design']['target_stack'].get('backend') != 'windows-desktop' and not uses_maven(s['design']):
+            for t in s['plan']['tasks']:
+                deps = {d['task_id'] for d in t.get('depends_on', [])}
+                if t.get('kind') == 'verification' and deps and deps <= ids:
+                    tests.update(t.get('test_files', []))
         allowed = sorted(set(p for t in tasks for p in t.get('target_files', []) + t.get('test_files', [])) | tests)
         worker_input = dict(run_id=s['run_id'], lane=dict(lane, tasks=tasks, allowed_files=allowed, gate_tests=sorted(tests)),
                             design=s['design'], options=s['options'], constraints=s['constraints'], retry_count=0,
@@ -390,8 +431,12 @@ class ExecutionCore:
         rid, lane = s['run_id'], s['lane']
         # 自愈阶段冻结已规划的门禁测试：只让模型改实现，避免通过削弱断言“通过”。
         # 用“从允许集合中移除”而不是“写完后比对内容”，否则模型重新输出测试就会永久卡住。
-        frozen = set(lane['gate_tests']) if s.get('feedback') else set()
+        sandbox = self.workspace(rid).worktree(lane['id'])
+        frozen = {path for path in lane['gate_tests']
+                  if s.get('feedback') and resolve_file(sandbox.root, path).is_file()}
         allowed = [path for path in lane['allowed_files'] if path not in frozen]
+        if not allowed and (s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design'])):
+            return dict(error='', prompt_preview=[], model_usage=None)
         task_view = dict(lane, allowed_files=allowed)
         conversation = module_coder.messages(task_view, s['context'], s['constraints'], s['design'], s.get('feedback'))
         self.emit(rid, 'node.status', dict(node='generator_node', workstream_id=lane['id'], status='running'))
@@ -402,9 +447,12 @@ class ExecutionCore:
             self.emit(rid,'model.usage',dict(node='generator_node',workstream_id=lane['id'],usage=value))
         try:
             result = module_coder.generate(conversation, self.provider, record_usage)
-            if {f['path'] for f in result['files']} != set(allowed):
-                raise ValueError('生成结果必须恰好覆盖本泳道允许文件（自愈阶段不含门禁测试）')
-            sandbox = self.workspace(rid).worktree(lane['id'])
+            if s['design']['target_stack'].get('backend') == 'windows-desktop':
+                # Documentation outside the assigned scope cannot be written.
+                result['files'] = [item for item in result['files'] if item['path'] in allowed]
+            actual = {f['path'] for f in result['files']}
+            if actual != set(allowed):
+                raise ValueError(f'生成文件清单不匹配。缺少：{sorted(set(allowed) - actual)}；额外：{sorted(actual - set(allowed))}')
             sandbox.write_files(result['files'], allowed)
             return dict(error='', prompt_preview=conversation, model_usage=usage)
         except Exception as exc:
@@ -414,20 +462,29 @@ class ExecutionCore:
         rid, lane = s['run_id'], s['lane']
         sandbox = self.workspace(rid).worktree(lane['id'])
         callback = lambda kind, data: self.emit(rid, kind, dict(data, workstream_id=lane['id']))
+        file_gate = s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design'])
         if s.get('error'):
             result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr=s['error'])
+        elif file_gate:
+            missing = [path for path in lane['allowed_files'] if not resolve_file(sandbox.root, path).is_file()]
+            result = dict(exit_code=1 if missing else 0, passed=0, failed=len(missing), coverage=None,
+                          verification='file_scope', checked_files=lane['allowed_files'],
+                          stdout='泳道文件范围检查。应用构建与冒烟测试在集成阶段执行。',
+                          stderr='缺少泳道文件：' + '、'.join(missing) if missing else '')
         elif not lane['gate_tests']:
             result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr='该泳道没有已规划的测试文件，不能声明门禁通过')
         else:
-            command = s['options'].get('verify_command') or s['design']['target_stack']['test_command']
+            command = verification_command(s['design'], s['options'])
             # Explicit test paths make module verification independent of unfinished lanes.
             coverage_files = [p for p in lane['allowed_files'] if p.endswith('.py') and not p.startswith('tests/')]
-            result = sandbox.run(command + ' ' + ' '.join(lane['gate_tests']), s['options']['timeout'], callback,
+            is_android = s['design']['target_stack'].get('backend') == 'android-native'
+            gate = command if is_android else command + ' ' + ' '.join(lane['gate_tests'])
+            result = sandbox.run(gate, s['options']['timeout'], callback,
                                  measure_coverage=True, coverage_files=coverage_files)
         diff = sandbox.diff(self.read(rid)['blackboard']['base_commit'])
-        passed = result['exit_code'] == 0 and result['passed'] > 0
+        passed = result['exit_code'] == 0 and (file_gate or result['passed'] > 0)
         threshold = s['options'].get('coverage_threshold')
-        if threshold is not None:
+        if threshold is not None and not file_gate:
             passed = passed and result['coverage'] is not None and result['coverage'] >= threshold
         status = 'passed' if passed else 'awaiting_approval'
         if passed:
@@ -445,18 +502,19 @@ class ExecutionCore:
     def _merge(self, s):
         root = self.workspace(s['run_id'])
         lanes = copy.deepcopy(s['lanes'])
-        failed = any(v['status'] not in ('passed', 'merged') for v in lanes.values())
+        deps = self.validate(s['design'], s['plan'])
         board = copy.deepcopy(s['blackboard'])
-        if not failed:
-            for key in merge_order(lanes):
-                if lanes[key]['status'] == 'passed':
-                    conflicts = root.merge(key)
-                    if conflicts:
-                        lanes[key].update(status='awaiting_approval', conflicts=conflicts)
-                        failed = True
-                        break
-                    lanes[key]['status'] = 'merged'
-                    lanes[key]['sandbox']['merge_status'] = 'merged'
+        merged_keys = {k for k, v in lanes.items() if v.get('status') == 'merged'}
+        for key in merge_order(lanes):
+            if lanes[key]['status'] == 'passed' and deps.get(key, set()) <= merged_keys:
+                conflicts = root.merge(key)
+                if conflicts:
+                    lanes[key].update(status='awaiting_approval', conflicts=conflicts)
+                    break
+                lanes[key]['status'] = 'merged'
+                lanes[key]['sandbox']['merge_status'] = 'merged'
+                merged_keys.add(key)
+        failed = any(v['status'] not in ('passed', 'merged') for v in lanes.values())
         board['worktrees'] = {key: v.get('sandbox') for key,v in lanes.items()}
         board['test_metrics'] = {key: (v.get('tasks') or [{}])[0].get('test_summary') for key,v in lanes.items()}
         for key in lanes:
@@ -470,10 +528,32 @@ class ExecutionCore:
 
     def _integrate(self, s):
         root = self.workspace(s['run_id'])
-        result = root.run(s['options'].get('verify_command') or s['design']['target_stack']['test_command'],
+        result = root.run(verification_command(s['design'], s['options']),
                           s['options']['timeout'], lambda kind, data: self.emit(s['run_id'], kind, data), measure_coverage=True)
         smoke = []
-        if result['exit_code'] == 0:
+        apk = exe = None
+        windows = s['design']['target_stack'].get('backend') == 'windows-desktop'
+        if result['exit_code'] == 0 and windows:
+            path = resolve_file(root.root, '.studio-delivery/StudioApp.exe')
+            exe = dict(sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+            smoke.append(dict(name='Windows EXE 冒烟测试', passed=True))
+        elif result['exit_code'] == 0 and s['design']['target_stack'].get('backend') == 'android-native':
+            emit = lambda kind, data: self.emit(s['run_id'], kind, data)
+            built = root.run('gradle assembleDebug', s['options']['timeout'], emit)
+            apk_path = resolve_file(root.root, 'app/build/outputs/apk/debug/app-debug.apk')
+            if built['exit_code'] == 0 and apk_path.is_file():
+                apk = dict(path=apk_path.relative_to(root.root).as_posix(),
+                           sha256=hashlib.sha256(apk_path.read_bytes()).hexdigest())
+                device = root.run('gradle connectedDebugAndroidTest', s['options']['timeout'], emit)
+                smoke.append(dict(name='Android 设备测试', passed=device['exit_code'] == 0 and device['passed'] > 0, result=device))
+            else:
+                smoke.append(dict(name='Android APK 构建', passed=False, result=built))
+        elif result['exit_code'] == 0 and uses_maven(s['design']):
+            tests = result.get('integration_tests') or {}
+            smoke.append(dict(name='Maven Failsafe 集成测试',
+                              passed=tests.get('passed', 0) > 0 and not tests.get('failed'),
+                              result=tests))
+        elif result['exit_code'] == 0:
             # Run imports and smoke requests in a separate subprocess, never in the API server.
             from .smoke_runner import run_smoke
             smoke = run_smoke(root, s['design']['smoke_scenarios'], s['options']['timeout'])
@@ -484,6 +564,10 @@ class ExecutionCore:
         report = dict(passed=passed, test_summary=result, smoke_scenarios=smoke,
                       base_commit=s['blackboard']['base_commit'], commit_sha=root.git('rev-parse', 'HEAD'),
                       diff=root.git('diff', s['blackboard']['base_commit'], 'HEAD', '--'), files_diff=root.diff(s['blackboard']['base_commit']))
+        if exe:
+            report['exe'] = exe
+        if apk:
+            report['apk'] = apk
         self.emit(s['run_id'], 'integration.done', dict(passed=passed, commit_sha=report['commit_sha']))
         board = copy.deepcopy(s['blackboard'])
         board['api_routes_registered'] = smoke[0].get('registered_routes', []) if smoke else []
@@ -499,7 +583,7 @@ class ExecutionCore:
             if state.get('status') != 'awaiting_approval':
                 raise ValueError('只有等待人工处理的执行才能修改')
             lane = next((w for w in state['plan']['workstreams'] if task_id in w['task_ids']), None)
-            if not lane or lane.get('layer') == 0:
+            if not lane or state['lanes'].get(lane['id'], {}).get('sandbox', {}).get('isolation') == 'base':
                 raise ValueError('任务不存在或属于冻结基座')
             if state['lanes'].get(lane['id'], {}).get('status') == 'merged':
                 # Integration failure may require a post-merge correction. Bring the

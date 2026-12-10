@@ -3,11 +3,12 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="src/studio/architecture.css?v=20261209-erp2" />
     <title>SE Studio · 工作流控制台</title>
     <link rel="icon" href="data:," />
-    <link rel="stylesheet" href="built/orchestration-flow.css?v=20261203-v12" />
-    <link rel="stylesheet" href="src/studio/studio.css?v=20261203-v12" />
-    <link rel="stylesheet" href="src/studio/roundtable.css?v=20261203-v12" />
+    <link rel="stylesheet" href="built/orchestration-flow.css?v=20261209-erp2" />
+    <link rel="stylesheet" href="src/studio/studio.css?v=20261209-erp2" />
+    <link rel="stylesheet" href="src/studio/roundtable.css?v=20261209-erp2" />
   </head>
   <body>
     <aside class="sidebar" aria-label="项目与阶段导航">
@@ -40,11 +41,17 @@
       <button id="new-run" type="button" class="new-run">
         <span aria-hidden="true">＋</span>新建运行
       </button>
-      <label class="run-picker"
-        >运行记录<select id="runs">
-          <option value="">选择运行</option>
-        </select></label
-      >
+      <details class="run-picker-collapse" open>
+        <summary class="run-picker-summary">
+          <span>运行记录</span>
+          <span class="run-picker-chevron" aria-hidden="true">▾</span>
+        </summary>
+        <label class="run-picker" aria-label="选择运行记录"
+          ><select id="runs">
+            <option value="">选择运行</option>
+          </select></label
+        >
+      </details>
       <section class="stage-navigation">
         <h2>项目流程</h2>
         <div class="stage-track">
@@ -53,8 +60,10 @@
         </div>
       </section>
       <footer class="sidebar-footer">
+        <button id="load-erp-desktop" type="button">载入跨境 ERP 全流程样例（含 EXE）</button>
         <button id="load-wechat" type="button">载入微信工作区样例</button>
         <button id="load-xiaohongshu" type="button">载入小红书完整样例</button>
+        <button id="load-architecture-demo" type="button">载入架构讨论演示</button>
         <a href="../examples/wechat-roundtable/index.html">微信圆桌实录 <span aria-hidden="true">↗</span></a>
         <a href="index.html">原编排工作台 <span aria-hidden="true">↗</span></a
         ><a href="../examples.html"
@@ -174,6 +183,7 @@
           <p id="feedback" class="feedback" hidden></p>
           <div class="workbench content-first">
             <section class="stage-content-panel">
+              <nav id="flow-subtabs" class="flow-subtabs" aria-label="流程子步骤" hidden></nav>
               <header class="panel-heading">
                 <div>
                   <h2 id="stage-title">阶段内容</h2>
@@ -192,7 +202,6 @@
                   </button>
                 </div>
               </header>
-              <nav id="flow-subtabs" class="flow-subtabs" aria-label="流程子步骤" hidden></nav>
               <section id="roundtable" aria-label="阶段圆桌" hidden></section>
               <nav
                 id="stage-steps"
@@ -285,6 +294,6 @@
         </section>
       </main>
     </div>
-    <script type="module" src="src/studio/main.js?v=20261203-v12"></script>
+    <script type="module" src="src/studio/main.js?v=20261209-erp2"></script>
   </body>
 </html>

@@ -68,6 +68,33 @@ class ExecutionProjectionTests(unittest.TestCase):
         self.assertEqual(nodes["BP-FANOUT"]["status"], "done")
         self.assertEqual(nodes["BP-INTEGRATE"]["status"], "running")
 
+    def test_merged_execution_workstream_replaces_planned_task_layout(self):
+        workstreams = [{"id": "WP1", "title": "Build", "layer": 1, "task_ids": ["T1", "T2"]}]
+        store = FakeStore({
+            "status": "complete",
+            "plan": {"workstreams": workstreams},
+            "lanes": {"WP1": {"id": "WP1", "status": "merged", "tasks": [
+                {"id": "T1", "status": "done"}, {"id": "T2", "status": "done"},
+            ]}},
+        })
+        dsl = {
+            "swimlanes": [
+                {"id": "WP1", "tasks": [{"id": "T1", "title": "API"}]},
+                {"id": "WP2", "tasks": [{"id": "T2", "title": "UI"}]},
+            ],
+            "blackboard": {},
+            "fanout_state": {"completed": False},
+        }
+        projected = real_projection(store, "RUN-3", dsl)
+        self.assertEqual(projected["execution_state"]["workstreams"], workstreams)
+        self.assertEqual(projected["fanout_state"]["execution_lane_count"], 1)
+        self.assertFalse(projected["fanout_state"]["completed"])
+        self.assertEqual(projected["swimlanes"][0]["tasks"], [
+            {"id": "T1", "title": "API", "status": "done"},
+            {"id": "T2", "title": "UI", "status": "done"},
+        ])
+        self.assertEqual(len(projected["swimlanes"]), 1)
+
     def test_falls_back_to_execution_lanes_without_fanout(self):
         store = FakeStore({
             "status": "complete",
