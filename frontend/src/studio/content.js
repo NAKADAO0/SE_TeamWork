@@ -184,23 +184,27 @@ export function questionMarkup(info, handoff) {
   return `<section class="decision-questions"><h3>需要你决定</h3><p class="muted">选择建议或填写回答。提交后将修订提案并重新审查。</p>${requests.map((request) => `<article class="decision-question" data-question="${h(request.id)}"><strong>${h(request.question)}</strong>${request.recommendation ? `<p>AI 建议：${h(request.recommendation)}</p>` : ""}${request.impact ? `<p class="muted">影响：${h(request.impact)}</p>` : ""}<div class="decision-options">${(request.options ?? []).map((option, index) => `<button type="button" data-answer-option="${index}" data-answer-label="${h(option.label)}" aria-pressed="false" title="${h(option.description)}">${h(option.label)}</button>`).join("")}</div><textarea data-answer-free rows="2" aria-label="${h(request.question)}" placeholder="也可以输入自己的选择、约束或补充说明"></textarea></article>`).join("")}<button class="primary" data-submit-answers>提交回答并重新审查</button></section>`;
 }
 
-export function bindDecisionAnswers(root, submit, notice) {
+export function readDecisionAnswer(question) {
+  return {
+    question_id: question.dataset.question,
+    selected: question.querySelector('[data-answer-option][aria-pressed="true"]')?.dataset.answerLabel ?? "",
+    free_text: question.querySelector("[data-answer-free]").value,
+  };
+}
+
+export function bindDecisionAnswers(root, submit, notice, read = () =>
+  [...root.querySelectorAll("[data-question]")].map(readDecisionAnswer)) {
   root.addEventListener("click", async (event) => {
     const option = event.target.closest("[data-answer-option]");
     if (option) {
       const question = option.closest("[data-question]");
+      const selected = option.dataset.answerOption !== "toggle" || option.getAttribute("aria-pressed") !== "true";
       for (const item of question.querySelectorAll("[data-answer-option]"))
-        item.setAttribute("aria-pressed", String(item === option));
+        item.setAttribute("aria-pressed", String(item === option && selected));
     }
     if (event.target.closest("[data-submit-answers]")) {
-      const answers = [...root.querySelectorAll("[data-question]")]
-        .map((question) => ({
-          question_id: question.dataset.question,
-          selected:
-            question.querySelector('[data-answer-option][aria-pressed="true"]')
-              ?.dataset.answerLabel ?? "",
-          free_text: question.querySelector("[data-answer-free]").value.trim(),
-        }))
+      const answers = read()
+        .map(answer => ({ ...answer, free_text: answer.free_text.trim() }))
         .filter((answer) => answer.selected || answer.free_text);
       if (!answers.length) {
         notice("请选择一项建议或输入自己的回答。");

@@ -30,6 +30,7 @@ import tempfile
 import time
 import unittest
 import zipfile
+from pathlib import Path
 
 # 注意：不在模块级 import fastapi / backend.api。
 # 否则在缺少依赖的环境里，连"跳过"都做不到，会直接 ImportError 污染 CI。
@@ -64,9 +65,10 @@ class FullPipelineE2E(unittest.TestCase):
 
         from backend.api import create_app
 
-        self.tmp = tempfile.mkdtemp(prefix="e2e-lab3-")
-        self.app = create_app(path=os.path.join(self.tmp, "plans.sqlite3"))
-        self.client = TestClient(self.app)
+        self.tmp = tempfile.TemporaryDirectory(prefix="e2e-lab3-")
+        self.addCleanup(self.tmp.cleanup)
+        self.app = create_app(path=Path(self.tmp.name) / "plans.sqlite3")
+        self.client = self.enterContext(TestClient(self.app))
 
     # ---------- 基础操作 ----------
 
@@ -87,7 +89,7 @@ class FullPipelineE2E(unittest.TestCase):
     def create_run(self, topic, requirement):
         res = self.client.post(
             "/studio/runs",
-            json={"source": f"{topic}：{requirement}", "input_mode": "text"},
+            json={"source": f"{topic}：{requirement}", "input_mode": "requirements", "roundtable": True},
         )
         res.raise_for_status()
         return res.json()["id"]
@@ -96,24 +98,23 @@ class FullPipelineE2E(unittest.TestCase):
 
     def drive_to_plan_confirmation(self, rid):
         """走完三个设计阶段的人工确认，一直到计划确认前的检查点。"""
-        for _ in range(6):
-            state = self.command(rid, "start")
+        for _ in range(10):
+            state = self.read(rid)
             if state["status"] == "awaiting_confirmation" and state["stage"] == "confirmation":
                 return state
             if state["status"] == "awaiting_confirmation":
                 self.command(rid, "confirm")
-                continue
-            if state["status"] == "complete":
+            elif state["status"] == "ready":
+                self.command(rid, "start")
+            elif state["status"] == "complete":
                 return state
-            self.fail(f"驱动流程卡住：stage={state.get('stage')} status={state.get('status')} "
-                      f"error={state.get('error')}")
+            else:
+                self.fail(f"驱动流程卡住：stage={state.get('stage')} status={state.get('status')} "
+                          f"error={state.get('error')}")
         self.fail("驱动流程超出预期轮次")
 
     def wait_execution(self, rid):
         """启动 L2 并行沙箱执行并轮询到结束。"""
-        fanout = self.client.post(f"/studio/runs/{rid}/orchestration-fanout")
-        self.assertIn(fanout.status_code, (200, 202, 409), f"扇出失败：{fanout.text[:300]}")
-
         started = self.client.post(f"/studio/runs/{rid}/orchestration-execute")
         self.assertIn(started.status_code, (200, 202), f"启动执行失败：{started.text[:300]}")
 
@@ -125,7 +126,7 @@ class FullPipelineE2E(unittest.TestCase):
                 time.sleep(POLL_INTERVAL_SEC)
                 continue
             last = res.json().get("state") or {}
-            if last.get("status") in ("complete", "failed"):
+            if last.get("status") in ("complete", "failed", "awaiting_approval"):
                 return last
             time.sleep(POLL_INTERVAL_SEC)
         self.fail(f"执行超时（{EXECUTION_TIMEOUT_SEC}s），最后状态：{last}")
@@ -220,7 +221,7 @@ class FullPipelineE2E(unittest.TestCase):
         self.assertGreater(tests.get("passed") or 0, 0, "目标项目没有任何通过的测试")
 
         # 3. 产物文件真实落盘
-        files = report.get("files") or []
+        files = report.get("files_diff") or []
         self.assertGreaterEqual(len(files), 3, f"产物文件过少：{len(files)}")
         paths = [f.get("file_path") if isinstance(f, dict) else f for f in files]
         self.assertTrue(any(p.endswith(".py") for p in paths), f"没有生成 Python 源文件：{paths[:10]}")
@@ -259,7 +260,7 @@ class FullPipelineE2E(unittest.TestCase):
 
         executed = self.wait_execution(rid)
         report = self.assert_deliverables(rid, executed)
-        print(f"\n[{topic}] 产物 {len(report.get('files') or [])} 个 / "
+        print(f"\n[{topic}] 产物 {len(report.get('files_diff') or [])} 个 / "
               f"测试 {report['test_summary'].get('passed')} 通过 / "
               f"commit {report.get('commit_sha')[:12]}")
 

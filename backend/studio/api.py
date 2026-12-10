@@ -114,6 +114,10 @@ def studio_router(store, workflow, delivery):
     def load_xiaohongshu_sample():
         return db.load_xiaohongshu_sample(store)
 
+    @router.post("/samples/erp-desktop/load", status_code=201)
+    def load_erp_desktop_sample():
+        return db.load_erp_desktop_sample(store)
+
     @router.get("/definition")
     def definition():
         return definitions()
@@ -495,7 +499,11 @@ def studio_router(store, workflow, delivery):
                     # Roll back to the last confirmed upstream baseline, retaining history.
                     idx = STAGES.index(target)
                     if idx:
-                        s["spec"] = s["stages"][STAGES[idx-1]]["draft"]["spec"]
+                        upstream = s["stages"].get(STAGES[idx - 1], {}).get("draft")
+                        if upstream:
+                            s["spec"] = upstream["spec"]
+                        elif not s.get("imported_design"):
+                            raise HTTPException(409, "缺少上游规格，请先完成上一阶段")
                     elif s["input_mode"] == "requirements":
                         s["spec"] = {}
                 if action == "replan":
@@ -510,7 +518,7 @@ def studio_router(store, workflow, delivery):
                         if old.get("confirmed"):
                             baseline = content_digest(old["draft"]["spec"])
                         s["stages"][name]["blueprint_spec_digest"] = baseline or content_digest(
-                            s["stages"]["product"]["draft"]["spec"]
+                            s["stages"].get("product", {}).get("draft", {}).get("spec", s["spec"])
                         )
                     if name == target and target == stage and previous.get("discussion"):
                         s["stages"][name].update(human_draft=body.spec or previous.get("draft", {}).get("spec"), human_edit=body.spec is not None)

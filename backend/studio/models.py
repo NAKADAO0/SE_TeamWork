@@ -1,6 +1,6 @@
 """Strict, bounded public outputs from new collaboration calls."""
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 class Role(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
@@ -175,6 +175,18 @@ class RepoLayoutItem(BaseModel):
     responsibility: str = Field(min_length=1)
 
 
+    @field_validator("path")
+    @classmethod
+    def concrete_path(cls, value: str) -> str:
+        from pathlib import Path
+        from .sandbox import resolve_file
+
+        if "..." in value.split("/"):
+            raise ValueError("repo_layout 必须使用完整包名和具体路径，请展开 ...")
+        resolve_file(Path.cwd(), value)
+        return value
+
+
 class ApiContract(BaseModel):
     name: str = Field(min_length=1)
     method: Literal["GET", "POST", "PUT", "PATCH", "DELETE"]
@@ -219,4 +231,15 @@ class DetailedDesign(BaseModel):
     smoke_scenarios: list[SmokeScenario] = Field(min_length=3)
 
 
-OUTPUTS = {"detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}
+class ArchitectureTopic(BaseModel):
+    id: str = Field(pattern=r"^A[1-4]$")
+    question: str = Field(min_length=1, max_length=160)
+    roles: list[Literal["architect", "data", "security", "delivery", "product"]] = Field(min_length=2, max_length=2)
+    depends_on: list[str] = Field(default_factory=list, max_length=3)
+
+
+class ArchitectureAgenda(BaseModel):
+    topics: list[ArchitectureTopic] = Field(min_length=2, max_length=4)
+
+
+OUTPUTS = {"architecture_agenda": ArchitectureAgenda, "detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}

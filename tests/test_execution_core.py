@@ -87,6 +87,76 @@ class ExecutionTests(unittest.TestCase):
         self.assertEqual(manager.stop('RUN-1')['status'],'stopped')
         self.assertFalse(manager.processes)
 
+    @unittest.skipUnless((Path("C:/Windows") / "Microsoft.NET/Framework64/v4.0.30319/csc.exe").is_file(),
+                         "需要 Windows .NET Framework 编译器")
+    def test_windows_build_preserves_parallel_workstreams(self):
+        design, _ = blueprint()
+        source = {
+            "src/Contract.cs": "internal interface INote { string Title { get; } }",
+            "src/Shell.cs": "internal class Shell { public static string Title() { return new Note().Title; } }",
+            "src/Note.cs": 'internal class Note : INote { public string Title { get { return "Notes"; } } }',
+            "src/Like.cs": "internal class Like { public static int Toggle(int n) { return 1 - n; } }",
+            "src/Program.cs": """
+using System;
+using System.IO;
+using System.Windows.Forms;
+internal class Program {
+    [STAThread] static int Main(string[] args) {
+        if (args.Length == 1 && args[0] == "--smoke-test") {
+            if (Shell.Title() != "Notes" || Like.Toggle(0) != 1) return 1;
+            File.WriteAllText(Path.Combine(Environment.GetEnvironmentVariable("STUDIO_APP_DATA"), "smoke.ok"), "ok");
+            return 0;
+        }
+        Application.Run(new Form { Text = Shell.Title() });
+        return 0;
+    }
+}""",
+        }
+        design["target_stack"] = {"backend": "windows-desktop"}
+        design["repo_layout"] = [
+            {"path": path, "role": "contract" if path.endswith("Contract.cs") else "frontend"}
+            for path in source
+        ]
+        tasks = [
+            {"id": "T0", "target_files": ["src/Contract.cs", "src/Shell.cs"], "depends_on": []},
+            {"id": "T1", "target_files": ["src/Note.cs"], "depends_on": [{"task_id": "T0"}]},
+            {"id": "T2", "target_files": ["src/Like.cs"], "depends_on": [{"task_id": "T0"}]},
+            {"id": "T3", "target_files": ["src/Program.cs"], "depends_on": [{"task_id": "T1"}, {"task_id": "T2"}]},
+            {"id": "T4", "target_files": [], "depends_on": [{"task_id": "T3"}]},
+        ]
+        plan = {"tasks": tasks, "workstreams": [
+            {"id": "WP" + str(index), "layer": layer, "task_ids": [task["id"]]}
+            for index, (layer, task) in enumerate(zip([0, 1, 1, 2, 2], tasks))
+        ]}
+        parallel = Barrier(2)
+        calls = []
+
+        class WindowsModel:
+            def complete(self, messages):
+                payload = json.loads(messages[1]["content"])
+                task = payload["task"]
+                calls.append(task["id"])
+                if task["id"] in {"WP1", "WP2"}:
+                    parallel.wait(timeout=10)
+                if task["id"] == "WP3":
+                    assert {"src/Note.cs", "src/Like.cs"} <= set(payload["context"]["directory_tree"])
+                return json.dumps({"summary": "fixture generation", "files": [
+                    {"path": path, "content": source[path]} for path in task["allowed_files"]
+                ]})
+
+        core = self.engine(WindowsModel())
+        result = core.execute("RUN-WINDOWS-DAG", design, plan, {"max_retries": 0})
+        self.assertEqual(result["status"], "complete")
+        self.assertEqual(result["plan"]["workstreams"], plan["workstreams"])
+        self.assertEqual(set(result["lanes"]), {"WP0", "WP1", "WP2", "WP3", "WP4"})
+        self.assertTrue(all(lane["status"] == "merged" for lane in result["lanes"].values()))
+        self.assertNotIn("WP4", calls)
+        self.assertTrue(result["report"]["passed"])
+        self.assertGreater(result["report"]["test_summary"]["passed"], 0)
+        sandbox = core.workspace("RUN-WINDOWS-DAG")
+        with zipfile.ZipFile(io.BytesIO(sandbox.archive(exe=result["report"]["exe"]))) as archive:
+            self.assertEqual(archive.read("artifacts/StudioApp.exe")[:2], b"MZ")
+
     def test_real_failure_reflection_then_passes(self):
         core = self.engine(FakeModel(fail_first=True))
         result = core.execute('RUN-2', *blueprint())

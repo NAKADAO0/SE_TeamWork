@@ -5,10 +5,10 @@ import { mountReview } from "../features/review/reviewPanel.js";
 import { makeWorkstreams } from "../features/orchestration/workstreams.js";
 import { mountLegacyGraph } from "./legacyGraph.js";
 import { documentTabsMarkup } from "./markdown.js";
-import { mountOrchestrationFlow } from "../../built/orchestration-flow.js?v=20261207-v13";
+import { mountOrchestrationFlow } from "../../built/orchestration-flow.js?v=20261208-v14";
 
 export function mountExecutionWorkspace(root) {
-  root.innerHTML = `<div class="execution-toolbar"><div class="execution-switch" role="group" aria-label="编排双层视图"><button type="button" data-view="blueprint">L1 蓝图配置</button><button type="button" data-view="packages">L2 实例追踪</button></div><span class="execution-summary" role="status"></span><div class="execution-launch"><button type="button" data-launch="demo">运行规则演示</button><button type="button" class="primary" data-launch="live">开始执行</button></div><button type="button" data-export-dsl title="导出 Workflow as Code JSON DSL">导出 DSL</button><button type="button" data-fullscreen-canvas aria-pressed="false" hidden>全屏沉浸</button><button type="button" data-expand-execution aria-expanded="false">展开无边幕布</button></div><p class="execution-feedback" role="alert" hidden></p><div class="rf-mount-host"></div><div class="legacy-graph-host" hidden></div><section class="execution-agent" aria-label="Agent 执行控制"></section><section class="execution-review" aria-label="验证与交付"></section><section class="execution-deliverables" aria-label="交付操作"></section><section class="execution-delivery-docs" aria-label="验证交付说明书"></section>`;
+  root.innerHTML = `<div class="execution-toolbar"><div class="execution-switch" role="group" aria-label="编排双层视图"><button type="button" data-view="blueprint">L1 蓝图配置</button><button type="button" data-view="packages">L2 实例追踪</button></div><span class="execution-summary" role="status"></span><div class="execution-launch"><button type="button" data-launch="demo">运行规则演示</button><button type="button" class="primary" data-launch="live">开始执行</button></div><button type="button" data-export-dsl title="导出 Workflow as Code JSON DSL">导出 DSL</button><button type="button" data-fullscreen-canvas aria-pressed="false" hidden>全屏沉浸</button><button type="button" data-expand-execution aria-expanded="false">展开无边幕布</button></div><p class="execution-feedback" role="alert" hidden></p><div class="rf-mount-host"></div><div class="legacy-graph-host" hidden></div><section class="execution-agent" aria-label="Agent 执行控制"></section><section class="execution-deliverables" aria-label="交付操作"></section><section class="execution-review" aria-label="验证与交付"></section><section class="execution-delivery-docs" aria-label="验证交付说明书"></section>`;
   const el = (s) => root.querySelector(s);
   const api = createApi({ mode: "http", base: "" });
   let context,
@@ -247,10 +247,12 @@ export function mountExecutionWorkspace(root) {
     const { plan, execution, stage, readonly, confirmed } = context;
     const delivery = stage === "delivery";
     const fanoutState = context.dsl?.fanout_state;
-    const fanoutCompleted = Boolean(fanoutState?.completed);
-    const fanoutCount = fanoutState?.fanout_count ?? 0;
+    const executionLaneCount = fanoutState?.execution_lane_count ?? 0;
+    const fanoutCompleted = Boolean(fanoutState?.completed || executionLaneCount);
+    const fanoutCount = executionLaneCount || (fanoutState?.fanout_count ?? 0);
     if (view === "graph") view = fanoutCompleted ? "packages" : "blueprint";
     if (!fanoutCompleted && view === "packages") view = "blueprint";
+    el(".execution-toolbar").hidden = delivery;
     el(".execution-switch").hidden = delivery;
     el("[data-expand-execution]").hidden = delivery;
     el(".rf-mount-host").hidden = delivery;
@@ -334,7 +336,8 @@ export function mountExecutionWorkspace(root) {
     const b = e.target.closest(".execution-toolbar button");
     if (!b || !context) return;
     if (b.dataset.view) {
-      if (b.dataset.view === "packages" && !context.dsl?.fanout_state?.completed) return;
+      if (b.dataset.view === "packages" && !context.dsl?.fanout_state?.completed &&
+          !context.dsl?.fanout_state?.execution_lane_count) return;
       view = b.dataset.view;
       draw();
     }

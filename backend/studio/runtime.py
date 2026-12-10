@@ -39,7 +39,10 @@ def operation(store, rid, key, node, invoke, role=None):
     state = checkpoint(store, rid)
     if state.get("coordinated") and state["stage"] in ("input", "requirements", "product") and not role:
         if node in ("generate", "review"):
-            role = member("coordinator" if node == "generate" else "reviewer")
+            if state["stage"] == "requirements":
+                role = member("requirements" if node == "generate" else "product")
+            else:
+                role = member("coordinator" if node == "generate" else "reviewer")
     cached = next((item for item in reversed(state["executions"]) if item["key"] == key and item["status"] == "succeeded"), None)
     if cached:
         return cached["output"]
@@ -137,20 +140,21 @@ def call_model(kind, context, role=None):
         conversation[0]["content"] += ("\n主持决策 decisions 必须对以下实际提案每条恰好写一次，"
             "proposal_id 原样完整复制，不得缩写、编造或省略，包含之前轮次："
             + json.dumps(proposal_ids, ensure_ascii=False))
-    for attempt in range(2):
+    max_attempts = 3 if kind == "detailed_design" else 2
+    for attempt in range(max_attempts):
         try:
             raw = provider.complete(conversation)
         except ProviderError as exc:
             message = str(exc)
             # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
-            if "截断" in message and attempt == 0:
+            if "截断" in message and attempt < max_attempts - 1:
                 provider.max_tokens = min(max(provider.max_tokens, 4096) * 2, 32768)
                 conversation += [
                     {"role": "user", "content": "上次输出因长度上限被截断。请把内容压缩到约 6000 字以内，确保返回完整、合法的 JSON。"}
                 ]
                 continue
             # 读超时通常来自长上下文或服务端排队，重试一次即可；PM_TIMEOUT 可调大。
-            if attempt == 0 and ("timed out" in message or "超时" in message):
+            if attempt < max_attempts - 1 and ("timed out" in message or "超时" in message):
                 continue
             raise
         try:
@@ -159,6 +163,8 @@ def call_model(kind, context, role=None):
             if kind == "proposal":
                 normalize_proposal(value, context)
                 validate_proposal(value, context)
+            if kind == "architecture_agenda":
+                validate_architecture_agenda(value)
             if kind == "ballot":
                 validate_ballot(value, context)
             if kind == "synthesis":
@@ -172,9 +178,16 @@ def call_model(kind, context, role=None):
             return value
         except (ValidationError, ValueError) as exc:
             details = "; ".join(".".join(map(str,item["loc"]))+": "+item["msg"] for item in exc.errors()[:4]) if isinstance(exc, ValidationError) else str(exc)
-            if attempt:
-                raise ProviderError(f"{kind} 返回格式无效（已自动修复一次）：{details}。可重试失败节点，已完成结果保留。") from exc
-            conversation += [{"role":"assistant","content":raw},{"role":"user","content":"只修复输出格式，保留内容和实际引用；返回完整 JSON。错误字段："+details}]
+            if attempt + 1 >= max_attempts:
+                raise ProviderError(f"{kind} 返回格式无效（已自动修复 {attempt} 次）：{details}。可重试失败节点，已完成结果保留。") from exc
+            snippet = ""
+            col_match = re.search(r"column (\d+)", details)
+            if col_match:
+                extracted = extract_json(raw)
+                pos = max(0, int(col_match.group(1)) - 1)
+                snippet = f"；报错位置附近文本：{extracted[max(0, pos - 80):pos + 80]}"
+            extra_hint = "（注意：字符串值内部禁止未转义英文双引号 \"，请改用单引号或中文引号「」；smoke_scenarios[].steps[].expect_status 必须为 100~599 整数如 200）" if kind == "detailed_design" else ""
+            conversation += [{"role":"assistant","content":raw},{"role":"user","content":f"只修复输出格式，保留内容和实际引用；返回完整 JSON{extra_hint}。错误字段：{details}{snippet}"}]
 
 
 
@@ -285,8 +298,17 @@ def collect_proposals(store, rid, key, participants, shared, discussion):
 
 def plan_discussion(store, rid, key, context):
     chair = member("coordinator")
-    agenda = operation(store, rid, key + ":agenda", "collaborate",
-                       lambda: model_turn(store, rid, "agenda", dict(context, team=LAB1_TEAM), chair), chair)
+    if context["stage"] == "requirements":
+        agenda = operation(store, rid, key + ":fixed:agenda", "collaborate", lambda: {
+            "summary": "协调 Agent 分发项目意图和人工意见，由需求与产品 Agent 并行梳理，再讨论分歧。",
+            "batches": [[
+                {"role": "requirements", "task": "挖掘需求、追问约束与疑点，拆解功能、非功能指标与验收标准"},
+                {"role": "product", "task": "评估业务价值，梳理用户场景和交互流程，裁剪 MVP 范围"},
+            ]],
+        }, chair)
+    else:
+        agenda = operation(store, rid, key + ":agenda", "collaborate",
+                           lambda: model_turn(store, rid, "agenda", dict(context, team=LAB1_TEAM), chair), chair)
     batches = [[dict(member(task["role"]), focus=task["task"]) for task in batch]
                for batch in agenda["batches"]]
     roles = [role for batch in batches for role in batch]
@@ -306,7 +328,7 @@ def publish_batch(store, rid, jobs, kind):
         s["stages"][stage]["thinking"] = roles
     db.change(store, rid, "roundtable.thinking", {"roles": roles}, thinking)
     try:
-        with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+        with ThreadPoolExecutor(max_workers=min(len(jobs), 6)) as pool:
             futures = {}
             for key, role, context in jobs:
                 if key not in cached and (state.get("step_remaining") is None or not futures):
@@ -319,6 +341,48 @@ def publish_batch(store, rid, jobs, kind):
     finally:
         db.change(store, rid, "roundtable.batch_closed",
                   mutate=lambda s: s["stages"][stage].update(thinking=[]))
+
+
+def validate_architecture_agenda(value):
+    seen = set()
+    for topic in value["topics"]:
+        if (topic["id"] in seen or len(set(topic["roles"])) != 2
+                or not set(topic["depends_on"]) <= seen):
+            raise ValueError("架构议题 ID 须唯一，每题必须有两名不同成员，依赖只能指向前置议题")
+        seen.add(topic["id"])
+
+
+ARCHITECTURE_ROLES = {
+    "architect": ("架构 Agent", "组件边界、接口与技术取舍"),
+    "data": ("数据 Agent", "数据归属、事务边界与一致性"),
+    "security": ("安全 Agent", "授权、审计和数据边界"),
+    "delivery": ("交付 Agent", "构建、外部依赖与可验证验收"),
+    "product": ("产品 Agent", "一期范围与用户验收"),
+}
+
+
+def architecture_turns(store, rid, key, topics, context, discussion):
+    round_no = context["discussion_round"]
+    completed = set()
+    collected = []
+    while len(completed) < len(topics):
+        batch = [topic for topic in topics if topic["id"] not in completed
+                 and (round_no or set(topic["depends_on"]) <= completed)]
+        jobs = []
+        for topic in batch:
+            own = [post for post in discussion if post["role"].get("topic_id") == topic["id"]]
+            upstream = [post for post in [*discussion, *collected]
+                        if post["role"].get("topic_id") in topic["depends_on"]]
+            for role_id in topic["roles"]:
+                name, focus = ARCHITECTURE_ROLES[role_id]
+                role = dict(id=role_id, name=name, focus=focus, topic_id=topic["id"])
+                scoped = dict(context, architecture_topic=topic,
+                              previous_discussion=own, upstream_topic_proposals=upstream,
+                              reply_targets=[post for post in own if post["role"]["id"] != role_id] if round_no else [])
+                jobs.append((f'{key}:topic:{topic["id"]}:{role_id}', role, scoped))
+        collected.extend(publish_batch(store, rid, jobs, "proposal"))
+        completed.update(topic["id"] for topic in batch)
+    return collected
 
 
 def validate_ballot(value, context):
@@ -460,9 +524,30 @@ def stage_work(store, rid):
         context["detailed_design"] = state["detailed_design"]
     seed = [] if context.get("roundtable") else (stage_state.get("seed_discussion") or [])
     batches = None
-    if state.get("coordinated") and context.get("roundtable"):
+    topics = []
+    topic_mode = stage == "architecture" and (state.get("coordinated") or state.get("imported_design"))
+    legacy_started = any(item["key"].startswith(prefix + ":") for item in state["executions"])
+    if topic_mode and (stage_state.get("architecture_topics") or not legacy_started
+                       or any(item["key"] == prefix + ":topic-agenda" for item in state["executions"])):
+        agenda = operation(store, rid, prefix + ":topic-agenda", "collaborate",
+                           lambda: model_turn(store, rid, "architecture_agenda", context, member("coordinator")),
+                           member("coordinator"))
+        topics = agenda["topics"]
+        validate_architecture_agenda(agenda)
+        context["architecture_topics"] = topics
+        context["prior_architecture_findings"] = [
+            {"role": item["role"]["name"], "summary": item["summary"]} for item in seed[-12:]
+        ]
+        seed = []
+        role_ids = dict.fromkeys(role_id for topic in topics for role_id in topic["roles"])
+        roles = [dict(id=role_id, name=ARCHITECTURE_ROLES[role_id][0], focus=ARCHITECTURE_ROLES[role_id][1])
+                 for role_id in role_ids]
+    elif state.get("coordinated") and context.get("roundtable"):
         batches = plan_discussion(store, rid, prefix, context)
         roles = [role for batch in batches for role in batch]
+    elif stage == "requirements":
+        roles = [member("requirements"), member("product")]
+        seed = [proposal for proposal in seed if proposal["role"]["id"] in {"requirements", "product"}]
     elif seed:
         roles = list({proposal["role"]["id"]: proposal["role"] for proposal in seed}.values())
     else:
@@ -472,7 +557,7 @@ def stage_work(store, rid):
             if role["id"] not in {r["id"] for r in roles}:
                 roles.append(role)
     db.change(store, rid, "collaboration.started", {"roles": roles},
-              lambda s: s["stages"].setdefault(stage, {}).update(roles=roles))
+              lambda s: s["stages"].setdefault(stage, {}).update(roles=roles, **({"architecture_topics": topics} if topics else {})))
     discussion = copy.deepcopy(seed)
     seeded = bool(discussion)
     context["human_draft"] = stage_state.get("human_draft")
@@ -497,8 +582,17 @@ def stage_work(store, rid):
                 unresolved_roles = {p["role"]["id"] for p in discussion if p["id"] in unresolved_ids}
                 if unresolved_roles:
                     participants = [role for role in roles if role["id"] in unresolved_roles]
-            discussion.extend(coordinated_turns(store, rid, round_key, batches, shared, discussion) if batches else
-                              collect_proposals(store, rid, round_key, participants, shared, discussion))
+            if topics:
+                active_topics = topics
+                if discussion_round > 1 and draft:
+                    by_proposal = {post["id"]: post["role"].get("topic_id") for post in discussion}
+                    unresolved = {by_proposal.get(decision["proposal_id"]) for decision in draft["decisions"]
+                                  if decision["disposition"] == "needs_evidence"}
+                    active_topics = [topic for topic in topics if topic["id"] in unresolved] or topics
+                discussion.extend(architecture_turns(store, rid, round_key, active_topics, shared, discussion))
+            else:
+                discussion.extend(coordinated_turns(store, rid, round_key, batches, shared, discussion) if batches else
+                                  collect_proposals(store, rid, round_key, participants, shared, discussion))
             if batches and discussion_round:
                 context["vote_results"] = vote_on_options(store, rid, round_key, batches, context, discussion)
             draft = operation(store, rid, round_key+":synthesis", "generate",

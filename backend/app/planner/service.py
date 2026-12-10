@@ -250,6 +250,7 @@ def generate(
     # Studio 单独传递本轮蓝图，独立规划调用仍可从规格读取。
     design = (proposal_handoff or {}).get("detailed_design") or spec.get("detailed_design")
     layout = design.get("repo_layout") if isinstance(design, dict) else None
+    windows = isinstance(design, dict) and (design.get("target_stack") or {}).get("backend") == "windows-desktop"
     allowed_files = None
     if isinstance(layout, list):
         allowed_files = {
@@ -269,7 +270,41 @@ def generate(
             if not all(isinstance(task, dict) for task in plan["tasks"]):
                 return plan, issues
             try:
-                plan["workstreams"] = validate_workstreams(payload.get("workstreams"), plan["tasks"], allowed_files=allowed_files)
+                groups = payload.get("workstreams")
+                try:
+                    plan["workstreams"] = validate_workstreams(
+                        groups, plan["tasks"], allowed_files=allowed_files, exclusive_files=windows,
+                    )
+                except ValueError as conflict:
+                    if not proposal_handoff or "存在 target_files 冲突" not in str(conflict):
+                        raise
+                    # Keep writes to the same file within one worktree.
+                    validate_workstreams(
+                        [dict(group, layer=None) if isinstance(group, dict) else group for group in groups],
+                        plan["tasks"], allowed_files=allowed_files,
+                    )
+                    groups = [dict(group) for group in groups]
+                    files = {task["id"]: set(task.get("target_files", [])) for task in plan["tasks"]}
+                    while True:
+                        owners = {}
+                        pair = None
+                        for index, group in enumerate(groups):
+                            for tid in group.get("task_ids", []):
+                                for path in files.get(tid, ()):
+                                    key = (group.get("layer"), path)
+                                    owner = owners.setdefault(key, index)
+                                    if owner != index and key[0] is not None:
+                                        pair = owner, index
+                                        break
+                                if pair:
+                                    break
+                            if pair:
+                                break
+                        if not pair:
+                            break
+                        owner, index = pair
+                        groups[owner]["task_ids"] = groups[owner]["task_ids"] + groups.pop(index)["task_ids"]
+                    plan["workstreams"] = validate_workstreams(groups, plan["tasks"], allowed_files=allowed_files)
                 validate_traceability(plan["tasks"], spec)
             except ValueError as exc:
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))

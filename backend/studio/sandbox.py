@@ -1,16 +1,19 @@
 """Local generated-project workspaces. Worktrees isolate files, not OS privileges."""
 from __future__ import annotations
+import base64
 import io
 import json
 import os
 from pathlib import Path, PureWindowsPath
 import queue
 import re
+import shutil
 import shlex
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -62,10 +65,48 @@ def clean_env():
             'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'GIT_TERMINAL_PROMPT': '0'}
 
 
+MAVEN_COMMANDS = {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd", "./mvnw"}
+
+
+def uses_maven(design):
+    stack = design.get("target_stack", {})
+    command = stack.get("test_command", "").split()
+    return len(command) == 2 and command[0] in MAVEN_COMMANDS and command[1] in ("test", "verify")
+
+
+def verification_command(design, options):
+    if uses_maven(design):
+        return "mvn verify"
+    if options.get("verify_command"):
+        return options["verify_command"]
+    stack = design["target_stack"]
+    if stack.get("backend") == "windows-desktop":
+        return "studio-windows verify"
+    if stack.get("backend") == "android-native":
+        return "gradle testDebugUnitTest"
+    return stack["test_command"]
+
+
 def command_args(command, preview=False):
     if not isinstance(command, str) or any(c in command for c in ('\n', '\r', '&', '|', ';', '`', '$', '<', '>')):
         raise ValueError("命令含不允许的 Shell 字符")
     args = shlex.split(command)
+    if not preview and args == ["studio-windows", "verify"]:
+        return args
+    if not preview and args and args[0] in ("gradle", "gradlew", "./gradlew", "gradlew.bat"):
+        if args[1:] not in (["testDebugUnitTest"], ["assembleDebug"], ["connectedDebugAndroidTest"]):
+            raise ValueError("Android 门禁仅接受固定的调试构建与测试任务")
+        gradle = os.environ.get("STUDIO_GRADLE") or shutil.which("gradle")
+        if not gradle or not Path(gradle).is_absolute() or not Path(gradle).is_file():
+            raise ValueError("请配置 STUDIO_GRADLE 为本机已安装的 Gradle 可执行文件")
+        return [gradle, "--no-daemon", "--rerun-tasks", args[1]]
+    if not preview and args and args[0] in MAVEN_COMMANDS:
+        if args[1:] not in (["test"], ["verify"]):
+            raise ValueError("Maven 门禁仅支持 test 和 verify")
+        maven = os.environ.get("STUDIO_MAVEN") or shutil.which("mvn")
+        if not maven or not Path(maven).is_absolute() or not Path(maven).is_file():
+            raise ValueError("请配置 STUDIO_MAVEN，指向本机安装的 Maven")
+        return [maven, "--batch-mode", "--no-transfer-progress", args[1]]
     prefixes = [('python', '-m', 'pytest'), ('python', '-m', 'ruff'), ('ruff', 'check')]
     if preview:
         prefixes = [('uvicorn',), ('python', '-m', 'uvicorn')]
@@ -115,12 +156,34 @@ class Sandbox:
     def initialize(self):
         if not (self.root / '.git').exists():
             self.git('init', '-b', 'main')
-            (self.root / '.gitignore').write_text('.worktrees/\n__pycache__/\n.pytest_cache/\n*.sqlite3\n*.db\n.preview.log\n.execution-metrics/\n', encoding='utf8')
+            (self.root / '.gitignore').write_text('.worktrees/\n__pycache__/\n.pytest_cache/\n*.sqlite3\n*.db\n.preview.log\n.gradle/\n**/build/\n.execution-metrics/\n', encoding='utf8')
         exclude = self.root / '.git/info/exclude'
         existing = exclude.read_text(encoding='utf8') if exclude.exists() else ''
-        if '.execution-metrics/' not in existing:
-            exclude.parent.mkdir(parents=True,exist_ok=True)
-            exclude.write_text(existing+'\n.execution-metrics/\n',encoding='utf8')
+        required = ('.execution-metrics/', '.studio-delivery/', '**/target/', '.worktrees/', '.gradle/', '**/build/')
+        missing = [pattern for pattern in required if pattern not in existing.splitlines()]
+        if missing:
+            exclude.parent.mkdir(parents=True, exist_ok=True)
+            exclude.write_text(existing + '\n' + '\n'.join(missing) + '\n', encoding='utf8')
+
+    def gradle_wrapper(self, declared):
+        wrapper = {"gradlew", "gradlew.bat", "gradle/wrapper/gradle-wrapper.properties",
+                   "gradle/wrapper/gradle-wrapper.jar"}
+        required = wrapper.intersection(declared)
+        if not required:
+            return
+        # Use the installed distribution in an empty build, never a model-written JAR.
+        gradle = command_args("gradle assembleDebug")[0]
+        with tempfile.TemporaryDirectory(prefix="studio-wrapper-") as directory:
+            build = Path(directory)
+            (build / "settings.gradle").write_text("rootProject.name='wrapper'", encoding="utf8")
+            env = clean_env()
+            env.update({k: os.environ[k] for k in ("JAVA_HOME", "GRADLE_USER_HOME", "USERPROFILE", "HOME") if k in os.environ})
+            subprocess.run([gradle, "--offline", "wrapper"], cwd=build, env=env,
+                           capture_output=True, check=True, timeout=120)
+            for name in required:
+                dest = resolve_file(self.root, name)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(build / name, dest)
 
     def write_files(self, files, allowed):
         if not files or len(files) > 80:
@@ -134,7 +197,10 @@ class Sandbox:
             seen.add(name)
         for path, content in prepared:
             path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(content, encoding='utf8')
+            if path.suffix.lower() in ('.png', '.ico') and content.startswith('base64:'):
+                path.write_bytes(base64.b64decode(content[7:], validate=True))
+            else:
+                path.write_text(content, encoding='utf8')
 
     def commit(self, message):
         self.git('add', '--all')
@@ -181,6 +247,25 @@ class Sandbox:
 
     def run(self, command, timeout=60, emit=lambda *_: None, measure_coverage=False, coverage_files=None):
         args = command_args(command)
+        if args == ["studio-windows", "verify"]:
+            return self.verify_windows(timeout, emit)
+        android = args[1:3] == ["--no-daemon", "--rerun-tasks"]
+        maven = args[1:3] == ["--batch-mode", "--no-transfer-progress"]
+        env = clean_env()
+        if maven:
+            measure_coverage = False
+            for key in ("USERPROFILE", "HOME"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
+            java_home = os.environ.get("STUDIO_JAVA_HOME") or os.environ.get("JAVA_HOME")
+            if java_home:
+                env["JAVA_HOME"] = java_home
+            report_start = time.time_ns()
+        if android:
+            measure_coverage = False
+            for key in ("ANDROID_HOME", "ANDROID_USER_HOME", "ANDROID_SERIAL", "JAVA_HOME", "GRADLE_USER_HOME", "USERPROFILE", "HOME"):
+                if key in os.environ:
+                    env[key] = os.environ[key]
         metrics = self.root / '.execution-metrics'
         if measure_coverage:
             if args[1:3] != ['-m','pytest']:
@@ -193,7 +278,7 @@ class Sandbox:
             args = [args[0], '-m','coverage','run','--rcfile='+os.devnull,'--branch',
                     '--data-file='+str(metrics/'coverage'),
                     '--include='+','.join(coverage_files or ['app/*']), '-m','pytest', *args[3:]]
-        proc = subprocess.Popen(args, cwd=self.root, env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = subprocess.Popen(args, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=os.name != 'nt', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0)
         chunks = queue.Queue()
         def reader(stream, label):
@@ -243,17 +328,96 @@ class Sandbox:
                 coverage_value = data['totals']['percent_covered']
             else:
                 coverage_error = report.stderr.decode('utf8', errors='replace')[-2000:]
-        return dict(**output, exit_code=proc.returncode, timed_out=timed_out, passed=count('passed'), failed=count('failed'),
+        passed, failed = count("passed"), count("failed")
+        if android and proc.returncode == 0 and args[-1] != "assembleDebug":
+            from xml.etree import ElementTree
+            passed = failed = 0
+            pattern = "*/build/test-results/testDebugUnitTest/TEST-*.xml" if args[-1] == "testDebugUnitTest" else "*/build/outputs/androidTest-results/connected/debug/**/TEST-*.xml"
+            for report in self.root.glob(pattern):
+                for case in ElementTree.parse(report).iter("testcase"):
+                    if case.find("failure") is not None or case.find("error") is not None:
+                        failed += 1
+                    elif case.find("skipped") is None:
+                        passed += 1
+        unit = integration = None
+        if maven:
+            from xml.etree import ElementTree
+
+            def reports(folder):
+                totals = dict(passed=0, failed=0)
+                for report in self.root.glob("**/target/" + folder + "/TEST-*.xml"):
+                    path = resolve_file(self.root, report.relative_to(self.root).as_posix())
+                    if path.stat().st_mtime_ns < report_start:
+                        continue
+                    for case in ElementTree.parse(path).iter("testcase"):
+                        if case.find("failure") is not None or case.find("error") is not None:
+                            totals["failed"] += 1
+                        elif case.find("skipped") is None:
+                            totals["passed"] += 1
+                return totals
+
+            unit = reports("surefire-reports")
+            integration = reports("failsafe-reports")
+            passed = unit["passed"] + integration["passed"]
+            failed = unit["failed"] + integration["failed"]
+        return dict(**output, exit_code=proc.returncode, timed_out=timed_out, passed=passed, failed=failed,
                     coverage=coverage_value, coverage_error=coverage_error,
+                    **(dict(unit_tests=unit, integration_tests=integration) if maven else {}),
                     coverage_source='coverage.py' if measure_coverage and coverage_value is not None else None)
 
-    def archive(self):
+    def verify_windows(self, timeout, emit):
+        compiler = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        output = resolve_file(self.root, ".studio-delivery/StudioApp.exe")
+        output.parent.mkdir(exist_ok=True)
+        output.unlink(missing_ok=True)
+        sources = sorted(path.relative_to(self.root).as_posix() for path in (self.root / "src").rglob("*.cs"))
+        if os.name != "nt" or not compiler.is_file() or not sources:
+            return dict(exit_code=1, passed=0, failed=1, coverage=None, stdout="", stderr="缺少 Windows C# 编译器或 src 下没有源码")
+        for path in sources:
+            resolve_file(self.root, path)
+        with tempfile.TemporaryDirectory(prefix="studio-exe-test-") as directory:
+            env = dict(clean_env(), STUDIO_APP_DATA=directory)
+            commands = [
+                [str(compiler), "/nologo", "/codepage:65001", "/reference:System.Runtime.Serialization.dll", "/target:winexe", "/out:" + str(output), *(str(self.root / path) for path in sources)],
+                [str(output), "--smoke-test"],
+            ]
+            logs = {"stdout": "", "stderr": ""}
+            for command in commands:
+                try:
+                    result = subprocess.run(command, cwd=self.root, env=env, capture_output=True, timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    return dict(exit_code=1, passed=0, failed=1, coverage=None, **{**logs, "stderr": logs["stderr"] + "Windows 验证超时"})
+                for stream in logs:
+                    log = getattr(result, stream).decode("utf8", errors="replace")
+                    logs[stream] += log
+                    if log:
+                        emit("terminal.chunk", dict(stream=stream, text=log))
+                if result.returncode:
+                    return dict(exit_code=result.returncode, passed=0, failed=1, coverage=None, **logs)
+            if not (Path(directory) / "smoke.ok").is_file():
+                return dict(exit_code=1, passed=0, failed=1, coverage=None, **{**logs, "stderr": logs["stderr"] + "缺少冒烟测试结果"})
+        return dict(exit_code=0, passed=1, failed=0, coverage=None, **logs)
+
+    def archive(self, apk=None, exe=None):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf, 'w', zipfile.ZIP_DEFLATED) as archive:
             for name in self.git('ls-files').splitlines():
                 path = resolve_file(self.root, name)
                 if path.is_file():
                     archive.write(path, name)
+            if apk:
+                import hashlib
+                path = resolve_file(self.root, "app/build/outputs/apk/debug/app-debug.apk")
+                content = path.read_bytes()
+                if hashlib.sha256(content).hexdigest() != apk["sha256"]:
+                    raise ValueError("APK 与验收报告摘要不符")
+                archive.writestr("artifacts/app-debug.apk", content)
+            if exe:
+                import hashlib
+                content = resolve_file(self.root, ".studio-delivery/StudioApp.exe").read_bytes()
+                if hashlib.sha256(content).hexdigest() != exe["sha256"]:
+                    raise ValueError("EXE 与验收报告摘要不符")
+                archive.writestr("artifacts/StudioApp.exe", content)
         return buf.getvalue()
 
 

@@ -24,6 +24,11 @@ ENV = {"PM_BASE_URL":"http://model.invalid", "PM_API_KEY":"test-only", "PM_MODEL
 
 
 def model(kind, context, role=None):
+    if kind == "architecture_agenda":
+        return {"topics": [
+            {"id": "A1", "question": "确定接口边界", "roles": ["architect", "product"], "depends_on": []},
+            {"id": "A2", "question": "选择存储与并发策略", "roles": ["data", "security"], "depends_on": ["A1"]},
+        ]}
     if kind == "specialists":
         return {"roles": []}
     if kind == "proposal":
@@ -174,7 +179,7 @@ class StudioTests(unittest.TestCase):
         exported=self.client.get(f"/plans/{ref['plan_id']}/export?revision=1")
         exported.raise_for_status()
         self.assertEqual(exported.json()['execution'],state['execution'])
-        self.assertEqual(self.mock.call_count,30) # 3 x (role selection + 3 proposals + synthesis + review)
+        self.assertEqual(self.mock.call_count,27) # Requirements uses two contributors and a fixed roster.
 
     def test_roundtable_input_memory_replies_and_versioned_proposal_reviews(self):
         posted_during_turn = False
@@ -417,15 +422,14 @@ class StudioTests(unittest.TestCase):
         rid=self.create();state=self.command(rid,'start')
         self.assertEqual(state['stages']['requirements']['questions'],['合并后的阻断问题'])
         review_call=next(c for c in self.mock.call_args_list if c.args[0]=='review')
-        self.assertEqual(len(review_call.args[1]['proposals']),6)
+        self.assertEqual(len(review_call.args[1]['proposals']),4)
         self.assertTrue(all(p['summary'] for p in review_call.args[1]['proposals']))
 
     def test_initial_proposals_are_independent(self):
         rid=self.create();self.command(rid,'start')
         calls=[c for c in self.mock.call_args_list if c.args[0]=='proposal' and c.args[1]['discussion_round']==0]
-        self.assertEqual(len(calls),3)
+        self.assertEqual({call.args[2]["id"] for call in calls}, {"requirements", "product"})
         self.assertTrue(all(c.args[1]['previous_discussion']==[] for c in calls))
-        self.assertEqual(len({c.args[2]['id'] for c in calls}),3)
 
     def test_requires_user_never_auto_confirms_or_revises(self):
         def ask(kind,context,role=None):
@@ -453,7 +457,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(state['feedback'][0]['target_node'],'collaborate')
         self.assertTrue(all(f['resolved'] for f in state['feedback']))
         self.assertEqual(sum(c.args[0]=='review' for c in self.mock.call_args_list),3)
-        self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),6)
+        self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),4)
 
     def test_explicit_risk_acceptance_keeps_failed_review_and_requires_confirmation(self):
         def fail_review(kind,context,role=None):
@@ -477,7 +481,7 @@ class StudioTests(unittest.TestCase):
         rid=self.create();state=self.command(rid,'start')
         self.assertEqual(state['status'],'awaiting_confirmation',state.get('error'))
         self.assertEqual(sum(c.args[0]=='synthesis' for c in self.mock.call_args_list),3)
-        self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),9)
+        self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),6)
         self.assertEqual(state['stages']['requirements']['discussion_notes'],['平台能力尚无证据'])
         self.assertTrue(state['stages']['requirements']['review']['passed'])
 
@@ -586,6 +590,28 @@ class StudioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing-id.*unknown-id"):
             validate_decisions({"decisions": [{"proposal_id": "unknown-id"}]}, [{"id": "missing-id"}])
 
+    def test_imported_architecture_topics_have_scoped_replies_and_pm_handoff(self):
+        rid = self.create()
+        storage.change(PlanStore(self.path), rid, "test.import", mutate=lambda s: s.update(
+            stage="architecture", imported_design={"name": "验收.md"},
+            detailed_design={"title": "验收蓝图"}))
+        ready = self.command(rid, "start")
+        self.assertEqual(ready["status"], "awaiting_confirmation", ready.get("error"))
+        discussion = ready["stages"]["architecture"]["discussion"]
+        self.assertEqual(len(discussion), 8)
+        self.assertEqual({item["role"]["topic_id"] for item in discussion}, {"A1", "A2"})
+        by_id = {item["id"]: item for item in discussion}
+        for item in discussion:
+            for reply in item["replies"]:
+                self.assertEqual(by_id[reply["proposal_id"]]["role"]["topic_id"], item["role"]["topic_id"])
+        data_slot = next(call.args[1] for call in self.mock.call_args_list
+                         if call.args[0] == "proposal" and call.args[1].get("architecture_topic", {}).get("id") == "A2")
+        self.assertEqual({item["role"]["topic_id"] for item in data_slot["upstream_topic_proposals"]}, {"A1"})
+        state = self.command(rid, "confirm")
+        from backend.studio.adapter import pm_handoff
+        handoff = pm_handoff(state)["architecture_decisions"]
+        self.assertEqual({item["topic_id"] for item in handoff["decisions"]}, {"A1", "A2"})
+
     def test_architecture_replan_refreshes_only_changed_blueprint(self):
         rid = self.create()
         for _ in range(3):
@@ -661,7 +687,7 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),1)
         state=self.command(rid,'resume')
         self.assertEqual(state['status'],'awaiting_confirmation')
-        self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),6)
+        self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),4)
         self.assertEqual(sum(f.get('trigger')=='peer_discussion' for f in state['feedback']),1)
 
     def test_bad_model_response_is_failed_not_silently_simulated(self):
@@ -697,8 +723,8 @@ class StudioTests(unittest.TestCase):
     def test_mandatory_peer_review_references_real_other_role_proposals(self):
         rid=self.create();state=self.command(rid,'start')
         rounds=[call for call in self.mock.call_args_list if call.args[0]=='proposal']
-        self.assertEqual([call.args[1]['discussion_round'] for call in rounds],[0,0,0,1,1,1])
-        for call in rounds[3:]:
+        self.assertEqual([call.args[1]['discussion_round'] for call in rounds],[0,0,1,1])
+        for call in rounds[2:]:
             self.assertTrue(call.args[1]['reply_targets'])
             self.assertTrue(all(proposal['role']['id']!=call.args[2]['id'] for proposal in call.args[1]['reply_targets']))
         self.assertEqual(state['status'],'awaiting_confirmation')

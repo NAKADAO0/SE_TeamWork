@@ -11,7 +11,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
 from .execution_core import ExecutionCore
-from .sandbox import PreviewManager
+from .sandbox import verification_command, PreviewManager
 from .documents import _load_plan_bundle
 from . import storage
 
@@ -82,14 +82,28 @@ def real_projection(store, rid, dsl):
     if not state:
         return dsl
     report = state.get('report') or {}
+    lanes = state.get('lanes') or {}
+    workstreams = (state.get('plan') or {}).get('workstreams') or []
     dsl['execution_state'] = dict(
         status=state['status'],
         checkpoint_id=state.get('checkpoint_id'),
         report=report,
         completed=state['status'] == 'complete',
+        workstreams=workstreams,
     )
     dsl['blackboard'].update(state.get('blackboard', {}))
-    _merge_execution_lanes(dsl, state.get('lanes'))
+    if workstreams and lanes:
+        planned = {lane['id']: lane for lane in dsl.get('swimlanes') or []}
+        planned_tasks = {task['id']: task for lane in planned.values() for task in lane.get('tasks', [])}
+        if {lane['id']: set(lane['task_ids']) for lane in workstreams} != {
+            key: {task['id'] for task in lane.get('tasks', [])} for key, lane in planned.items()
+        }:
+            dsl['swimlanes'] = [
+                {**planned.get(group['id'], {}), **group,
+                 'tasks': [dict(planned_tasks.get(task_id, {'id': task_id})) for task_id in group['task_ids']]}
+                for group in workstreams
+            ]
+    _merge_execution_lanes(dsl, lanes)
     for node in (dsl.get('blueprint') or {}).get('nodes') or []:
         if node.get('id') == 'BP-INTEGRATE':
             node['status'] = 'done' if report.get('passed') else (
@@ -98,6 +112,8 @@ def real_projection(store, rid, dsl):
     fanout = dsl.setdefault('fanout_state', {})
     fanout['integration_report'] = report
     fanout['execution_status'] = state['status']
+    if lanes and workstreams:
+        fanout['execution_lane_count'] = len(workstreams)
     fanout['execution_thread_id'] = f'execution:{rid}'
     # fanout.completed belongs to the fanout step; do not overwrite it with the
     # execution status or L2 becomes unreachable once execution starts.
@@ -155,7 +171,7 @@ def execution_router(store):
             options.pop('verify_command', None)
         from .sandbox import command_args
         try:
-            command_args(options.get('verify_command') or state['detailed_design']['target_stack']['test_command'])
+            command_args(verification_command(state['detailed_design'], options))
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         def work():
@@ -218,9 +234,10 @@ def execution_router(store):
     @router.get('/workspace-archive')
     def archive(rid: str):
         engine = core(rid)
-        if engine.read(rid).get('status') != 'complete':
+        state = engine.read(rid)
+        if state.get('status') != 'complete':
             raise HTTPException(409, '仅集成门禁通过的项目可导出')
-        return StreamingResponse(io.BytesIO(engine.workspace(rid).archive()), media_type='application/zip',
+        return StreamingResponse(io.BytesIO(engine.workspace(rid).archive((state.get('report') or {}).get('apk'), (state.get('report') or {}).get('exe'))), media_type='application/zip',
                                  headers={'Content-Disposition':f'attachment; filename="{rid}.zip"'})
 
     @router.post('/preview/start')

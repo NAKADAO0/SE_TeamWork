@@ -1,4 +1,5 @@
-import { bindDecisionAnswers } from "./content.js";
+import { architectureMarkup, architectureTaskBoard, architectureFinalMarkup } from "./architecture.js";
+import { bindDecisionAnswers, readDecisionAnswer } from "./content.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import {
   proposalsMarkup,
@@ -106,6 +107,7 @@ let definition,
   timer,
   plan;
 const provisionalAcknowledged = new Set();
+const architectureRoom = { runId: null, epoch: null, topicId: undefined, step: undefined, drafts: new Map() };
 let editing = false,
   editBase;
 let rid = new URL(location.href).searchParams.get("run");
@@ -118,6 +120,7 @@ const planForView = () =>
     : null;
 let runDocuments = [],
   orchestrationDsl = null,
+  realExecutionStatus = "",
   extrasKey = "",
   extrasRequest = 0;
 const activeDocTabs = {
@@ -143,6 +146,24 @@ async function syncRunExtras() {
     if (viewed) render();
   } catch {
     // Keep existing view responsive if optional summary endpoints fail.
+  }
+}
+
+async function syncRealExecutionStatus(id) {
+  try {
+    const res = await api(`/studio/runs/${encodeURIComponent(id)}/orchestration-execution`);
+    if (rid !== id) return;
+    const st = res?.state;
+    const nextStatus = st?.status === "complete" && st?.report?.passed ? "complete" : (st?.status || "");
+    if (nextStatus !== realExecutionStatus) {
+      realExecutionStatus = nextStatus;
+      if (viewed) render();
+    }
+  } catch {
+    if (rid === id && realExecutionStatus !== "") {
+      realExecutionStatus = "";
+      if (viewed) render();
+    }
   }
 }
 
@@ -280,7 +301,12 @@ function stageStatus(stage) {
   if (stage === "detailed_design" && viewed.detailed_design) return "done";
   if (stage === "planning" && viewed.plan_ref) return "done";
   if (stage === "confirmation" && viewed.status === "complete") return "done";
-  if (stage === "execution" && viewed.status === "complete") return "active";
+  if (stage === "execution" && viewed.status === "complete") {
+    return realExecutionStatus === "complete" ? "done" : "active";
+  }
+  if (stage === "delivery" && viewed.status === "complete") {
+    return realExecutionStatus === "complete" ? "done" : "waiting";
+  }
   if (stage === viewed.stage)
     return [
       "needs_input",
@@ -347,6 +373,7 @@ function renderFlowSubtabs() {
     nav.hidden = true;
     return;
   }
+  const isCp = isCheckpointStage(selectedStage);
   const group = groupForStage(selectedStage);
   const steps = visibleGroupStages(group);
   const cp = group.checkpoint;
@@ -359,21 +386,33 @@ function renderFlowSubtabs() {
   });
   const cpSt = checkpointStatus(cp.id);
   const cpItem = `<button type="button" class="flow-subtab is-checkpoint" data-stage="${cp.id}" data-status="${cpSt}" aria-current="${cp.id === selectedStage ? "step" : "false"}"><span class="flow-subtab-dot" aria-hidden="true"></span>⚑ ${h(cp.label)}<small>${cpText[cpSt]}</small></button>`;
+  const hasRoom = !isCp && Boolean(viewed.roundtable) && roomStages.includes(selectedStage);
+  const showRoom = hasRoom && !nodeDetailsOpen;
+  const executionStage = ["execution", "delivery"].includes(selectedStage);
+  const showInlineFlow = !executionStage && !showRoom && !isCp;
+  const flowOpen = !$("flow-structure").hidden;
+  const roomLabel = showRoom ? "查看节点详情" : selectedStage === "input" ? "返回输入简报" : "返回协作圆桌";
+  const utils = [
+    hasRoom ? `<button type="button" class="flow-subtab-util" data-inline-toggle-room>${h(roomLabel)}</button>` : "",
+    showInlineFlow ? `<button type="button" class="flow-subtab-util" data-inline-toggle-flow aria-pressed="${flowOpen}">${flowOpen ? "收起执行结构" : "执行结构"}</button>` : "",
+  ].filter(Boolean).join("");
   nav.hidden = false;
   nav.innerHTML =
-    `<span class="flow-subtabs-group">${h(group.label)}</span>` +
-    [...stepItems, cpItem].join(sep);
+    `<div class="flow-subtabs-steps">${[...stepItems, cpItem].join(sep)}</div>` +
+    (utils ? `<div class="flow-subtabs-utils">${utils}</div>` : "");
 }
 function render() {
   if (!viewed) return;
   syncRunExtras();
   const isCp = isCheckpointStage(selectedStage);
-  const hasRoom = !isCp && viewed.roundtable && roomStages.includes(selectedStage);
+  const isArchGroup = groupForStage(selectedStage).id === "arch_orch";
+  const hasRoom = !isCp && Boolean(viewed.roundtable) && roomStages.includes(selectedStage);
   const key = viewed.id + ":" + selectedStage;
   if (roomKey !== key) nodeDetailsOpen = false;
   roomKey = key;
   const showRoom = hasRoom && !nodeDetailsOpen;
   stageHeading.parentElement.classList.toggle("show-roundtable", showRoom);
+  stageHeading.parentElement.classList.add("is-arch-streamlined");
   $("toggle-room").hidden = !hasRoom;
   $("toggle-room").textContent = showRoom ? "查看节点详情" : selectedStage === "input" ? "返回输入简报" : "返回协作圆桌";
   document.body.dataset.runStatus = viewed.status;
@@ -495,10 +534,11 @@ function render() {
   } : null);
   compactExecutionHeading(selectedStage === "execution" && Boolean(currentPlan && viewed.execution));
   $("details").hidden = executionStage && Boolean(currentPlan && viewed.execution);
-  document.querySelector(".document-heading").hidden = executionStage && Boolean(currentPlan && viewed.execution);
+  document.querySelector(".document-heading").hidden = (executionStage && Boolean(currentPlan && viewed.execution)) || isCp;
   $("toggle-flow").hidden = executionStage || showRoom || isCp;
   if (executionStage || isCp) $("flow-structure").hidden = true;
   if (isCp) $("stage-steps").innerHTML = "";
+  renderFlowSubtabs();
   renderEvents();
 }
 function renderGlobalFeedback() {
@@ -525,9 +565,49 @@ function preferredNode(stage) {
   if (stage === "confirmation")
     return viewed?.execution ? "compile" : "validate";
   if (stage === "detailed_design") return "write_design";
+  if (stage === "architecture") {
+    const info = viewed?.stages?.architecture ?? {};
+    const hasPending = viewed?.stage === "architecture" && (["needs_input", "needs_resolution"].includes(viewed?.status) || info.provisional);
+    if (hasPending) return "discussion";
+    return info.draft ? "generate" : "discussion";
+  }
   if (stage === "planning") return viewed?.plan_ref ? "plan" : "spec_adapter";
   return viewed?.stages[stage]?.draft ? "generate" : "collaborate";
 }
+const architectureSteps = {
+  architecture: {
+    generate: "架构定稿",
+    discussion: "圆桌讨论过程",
+    confirm: "待决事项",
+  },
+  planning: { spec_adapter: "整理设计规格", plan: "生成任务计划" },
+  confirmation: { validate: "校验计划", compile: "资源配置与排程", confirm: "确认执行计划" },
+};
+const stepStates = {
+  waiting: { label: "待处理", icon: "·" },
+  running: { label: "进行中", icon: "…" },
+  succeeded: { label: "已完成", icon: "✓" },
+  failed: { label: "失败", icon: "!" },
+  blocked: { label: "需处理", icon: "!" },
+  approval: { label: "待确认", icon: "○" },
+};
+
+function architectureStepStatus(node, status) {
+  const info = stageInfo();
+  if (node === "confirm" && viewed.stage === selectedStage && status !== "succeeded") {
+    if (viewed.status === "awaiting_confirmation") return "approval";
+    if (["needs_input", "needs_resolution"].includes(viewed.status)) return "blocked";
+  }
+  if (node === "review" && info.review?.passed === false) return "blocked";
+  if (node === "compile" && viewed.execution?.compiled === false) return "blocked";
+  if (node === "validate" && viewed.validation?.errors?.length) return "blocked";
+  if (node === "discussion" && status === "waiting" && viewed.stage === selectedStage &&
+      viewed.status === "running" && nodeExecutions("collaborate").some(
+        call => call.status === "succeeded" && call.output?.replies?.length,
+      )) return "running";
+  return status;
+}
+
 function renderSteps() {
   const flow = definition.subworkflows[selectedStage];
   const labels = {
@@ -536,15 +616,36 @@ function renderSteps() {
     review: "审查结果",
     confirm: "人工确认与决策",
   };
-  const nodes = flow ? [...flow.nodes] : [];
-  if (["requirements", "product", "architecture"].includes(selectedStage))
+  let nodes = (flow?.nodes ?? []).filter(node => selectedStage !== "architecture" || node.id !== "review");
+  if (selectedStage === "architecture") {
+    const info = stageInfo();
+    const hasPending = viewed.stage === "architecture" &&
+      (["needs_input", "needs_resolution"].includes(viewed.status) || info.provisional || Boolean(info.questions?.length));
+    nodes = [{ id: "generate", label: "架构定稿" }, { id: "discussion", label: "圆桌讨论过程" }];
+    if (hasPending) nodes.push({ id: "confirm", label: "待决事项" });
+    if (!nodes.some(n => n.id === selectedNode)) selectedNode = preferredNode("architecture");
+  } else if (["requirements", "product"].includes(selectedStage)) {
     nodes.splice(1, 0, { id: "discussion", label: "讨论与决策" });
-  $("stage-steps").innerHTML = nodes
-    .map(
-      (node) =>
-        `<button type="button" class="step-tab" data-node="${node.id}" data-status="${node.id === "discussion" ? (stageInfo().draft?.decisions?.length ? "succeeded" : "waiting") : nodeStatus(node.id)}" aria-pressed="${selectedNode === node.id}"><span class="step-status" aria-hidden="true"></span>${h(selectedStage === "confirmation" ? ({validate:"计划校验",compile:"资源配置与排程",confirm:"确认执行计划"}[node.id] ?? node.label) : labels[node.id] ?? nodeLabels[node.id] ?? node.label)}</button>`,
-    )
-    .join("");
+  }
+  const steps = $("stage-steps");
+  const cards = architectureSteps[selectedStage];
+  steps.classList.toggle("architecture-steps", Boolean(cards || nodes.length > 1));
+  steps.innerHTML = nodes.map(node => {
+    const status = node.id === "discussion"
+      ? (stageInfo().draft?.decisions?.length ? "succeeded" : "waiting")
+      : nodeStatus(node.id);
+    const selected = selectedNode === node.id;
+    const label = cards?.[node.id] ?? labels[node.id] ?? nodeLabels[node.id] ?? node.label;
+    if (!cards) {
+      return `<button type="button" class="step-tab" data-node="${node.id}" data-status="${status}" aria-pressed="${selected}" aria-current="${selected ? "step" : "false"}"><span class="step-status" aria-hidden="true"></span>${h(label)}</button>`;
+    }
+    const cardStatus = architectureStepStatus(node.id, status);
+    const state = stepStates[cardStatus] ?? stepStates.waiting;
+    return `<button type="button" class="step-tab" data-node="${node.id}" data-status="${cardStatus}" aria-pressed="${selected}" aria-current="${selected ? "step" : "false"}">
+      <span class="step-icon" aria-hidden="true">${state.icon}</span>
+      <span class="step-copy"><strong>${h(label)}</strong><small>${state.label}</small></span>
+    </button>`;
+  }).join("");
 }
 function renderGraph() {
   if ($("flow-structure").hidden) {
@@ -631,20 +732,19 @@ function renderCheckpoint(cpId) {
     ? `<p class="checkpoint-sync-hint">当前工作流正好停在「${h(stageLabel(viewed.stage))}」等待确认；批准本检查点时可前往对应阶段或直接提交确认。</p>`
     : "";
 
+  const approveDisabled = cpStatus === "waiting" ? "disabled" : "";
+  const waitingTip = cpStatus === "waiting" ? '<p class="checkpoint-wait-hint">前置步骤尚未全部就绪，暂不可批准通过检查点。</p>' : "";
+
   $("detail-title").textContent = group.checkpoint.label;
   $("details").innerHTML = `
     <div class="checkpoint-view">
       <div class="checkpoint-banner" data-status="${cpStatus}">
         <div>
-          <span class="checkpoint-kicker">流程人工检查点 · ${h(group.label)}</span>
+          <span class="checkpoint-kicker">人工检查点 · ${h(group.label)}</span>
           <h3>${h(group.checkpoint.label)}</h3>
-          <p>请核查本流程全部步骤产出是否完整、边界是否清晰，并作出人类审查结论。</p>
+          <p>核查本流程全部产出是否完整、边界是否清晰，并作出放行或退回结论。</p>
         </div>
         <span class="subtask-badge" data-status="${cpStatus}">${h(cpLabel)}</span>
-      </div>
-      <div class="checkpoint-section">
-        <h4>流程步骤核对清单</h4>
-        <div class="checkpoint-steps-row">${stepLinksHtml}</div>
       </div>
       <div class="checkpoint-section">
         <h4>本流程产出总览</h4>
@@ -657,19 +757,23 @@ function renderCheckpoint(cpId) {
       </div>` : ""}
       ${!replaying ? `<form id="checkpoint-form" class="checkpoint-form" data-checkpoint-id="${cpId}">
         <h4>提交人工检查点审查</h4>
-        ${backendConfirmHint}
+        ${backendConfirmHint}${waitingTip}
         <div class="checkpoint-form-row">
           <label>审查人<input name="reviewer" maxlength="80" value="${h(saved?.reviewer || "项目负责人")}" required /></label>
           <label>审查意见<textarea name="note" rows="2" maxlength="2000" required placeholder="记录对本流程产出的核查结论、发现的风险或修改要求…">${h(saved?.note || "")}</textarea></label>
         </div>
         <div class="checkpoint-form-actions">
-          <button type="submit" class="primary" value="approved">批准通过检查点</button>
+          <button type="submit" class="primary" value="approved" ${approveDisabled}>批准通过检查点</button>
           <button type="submit" value="rejected">退回修订</button>
         </div>
       </form>` : ""}
     </div>`;
 }
 function renderDetail() {
+  if (architectureRoom.runId !== viewed.id) {
+    Object.assign(architectureRoom, { runId: viewed.id, topicId: undefined, step: undefined });
+    architectureRoom.drafts.clear();
+  }
   document.querySelector(".stage-document").classList.toggle("is-spec-reading", selectedStage === "planning" && selectedNode === "spec_adapter");
   if (isCheckpointStage(selectedStage)) {
     $("detail-state").textContent = replaying ? "历史只读" : "人类检查点";
@@ -685,6 +789,27 @@ function renderDetail() {
     $("details").innerHTML = task
       ? `<h3>${h(task.title)}</h3><p>${h(task.id)} · ${h(task.role)}</p><p>${h(task.description)}</p><h3>验收条件</h3>${list(Array.isArray(task.acceptance) ? task.acceptance : [task.acceptance])}<h3>依赖与交接</h3>${code(task.depends_on)}<h3>输入与产物</h3>${code({ inputs: task.inputs, outputs: task.outputs })}`
       : code(selectedTask);
+    return;
+  }
+  if (selectedStage === "architecture" && selectedNode === "discussion") {
+    $("detail-title").textContent = "圆桌讨论过程";
+    const epoch = viewed.stages.architecture?.epoch;
+    if (!replaying && architectureRoom.epoch !== epoch) {
+      architectureRoom.epoch = epoch;
+      architectureRoom.step = undefined;
+      architectureRoom.drafts.clear();
+    }
+    const architecture = viewed.stages.architecture;
+    const budget = viewed.stage_budgets?.architecture;
+    const writable = !replaying && viewed.stage === "architecture" && viewed.status === "needs_input" &&
+      !architecture?.confirmed && (!budget || budget.used < budget.limit);
+    const details = $("details");
+    const markup = architectureMarkup(viewed, { ...architectureRoom, writable, busy,
+      drafts: replaying ? new Map() : architectureRoom.drafts });
+    if (!details.querySelector(".arch-roundtable") || details.architectureMarkup !== markup) {
+      details.innerHTML = markup;
+      details.architectureMarkup = markup;
+    }
     return;
   }
   if (selectedStage === "detailed_design") {
@@ -787,8 +912,8 @@ function renderDetail() {
     return;
   }
   if (["execution", "delivery"].includes(selectedStage)) {
-    $("details").innerHTML =
-      "<p>完成任务规划并确认计划后，可在这里查看工作包、任务图谱和执行产物。</p>";
+    $("detail-title").textContent = selectedStage === "execution" ? "编排执行" : "验证交付";
+    $("details").innerHTML = `<div class="empty-guide-card"><strong>${selectedStage === "execution" ? "等待进入编排执行" : "等待进入验证交付"}</strong><p>请先完成上游系统架构、任务图谱规划与计划确认，随后在此处展开 React Flow L1 蓝图与 L2 并行泳道。</p></div>`;
     return;
   }
   if (selectedStage === "confirmation") {
@@ -803,13 +928,26 @@ function renderDetail() {
     $("details").innerHTML = editorMarkup(editBase, selectedStage);
     return;
   }
-  if (selectedNode === "collaborate") {
+  if (selectedStage === "architecture" && selectedNode === "collaborate") {
+    $("detail-title").textContent = "架构任务板";
+    content = architectureTaskBoard(viewed);
+  } else if (selectedStage === "architecture" && selectedNode === "generate") {
+    $("detail-title").textContent = "架构定稿";
+    content = architectureFinalMarkup(viewed);
+  } else if (selectedNode === "collaborate") {
     content = proposalsMarkup(executions);
   } else if (selectedNode === "discussion") {
     content = discussionMarkup(
       nodeExecutions("collaborate"),
       info.draft?.decisions ?? [],
     );
+  } else if (selectedStage === "architecture" && ["review", "confirm"].includes(selectedNode)) {
+    $("detail-title").textContent = "审查与确认";
+    const pending = (info.review?.issues ?? []).filter(issue => issue.requires_user || issue.severity === "blocking");
+    const status = info.confirmed ? "架构已确认。" : pending.length || info.questions?.length
+      ? "回答待决问题后，系统会重新审查。" : info.review?.passed ? "未发现待处理问题，可以确认本阶段产物。" : "等待架构审查结果。";
+    content = `<p>${h(status)}</p>`;
+    if (pending.length && (!info.questions?.length || replaying)) content += issues(pending);
   } else if (selectedNode === "review") {
     content = executions
       .filter((x) => x.output)
@@ -821,6 +959,8 @@ function renderDetail() {
     if (info.review)
       content +=
         "<h3>最终门禁（包含程序校验）</h3>" +
+        (!replaying && selectedStage === viewed.stage && ["needs_input", "needs_resolution"].includes(viewed.status)
+          ? '<p><button type="button" class="primary" data-open-confirm>处理阻断问题</button></p>' : "") +
         issues(info.review.issues) +
         `<p>${info.risk_accepted ? "用户已明确接受风险，等待确认" : info.review.passed ? "可提交人工确认" : "尚未满足确认条件"}</p>` +
         (info.risk_accepted ? "<p>" + h(info.risk_accepted.note) + "</p>" : "");
@@ -891,16 +1031,36 @@ function renderStageActions() {
   const front = ["requirements", "product", "architecture"].includes(
     selectedStage,
   );
+  const skipArchDiscussionFooter = selectedStage === "architecture" && selectedNode === "discussion";
   const handoff = viewed.artifacts.findLast(item => item.stage_id === viewed.stage && !item.superseded)?.requirements_handoff;
   if (!replaying && current && selectedNode === "confirm" &&
-      (viewed.status === "needs_input" || (handoff && ["needs_resolution", "awaiting_confirmation"].includes(viewed.status))))
-    html = `${questionMarkup(stageInfo(), handoff)}${list(stageInfo().draft?.disagreements)}<details><summary>审查问题与背景</summary>${issues(stageInfo().review?.issues)}</details>`;
+      (["needs_input", "needs_resolution"].includes(viewed.status) ||
+        (handoff && viewed.status === "awaiting_confirmation")))
+    html = `${questionMarkup(stageInfo(), handoff)}${selectedStage === "architecture" ? "" :
+      `${list(stageInfo().draft?.disagreements)}<details><summary>审查问题与背景</summary>${issues(stageInfo().review?.issues)}</details>`}`;
+
+  let revisionToolsHtml = "";
   if (
+    !skipArchDiscussionFooter &&
     !replaying &&
     front &&
     !["running", "pausing", "confirming"].includes(liveRun.status)
   ) {
-    html += `<details ${current && viewed.status === "needs_input" ? "open" : ""}><summary>${current && viewed.status === "needs_input" ? "回答问题并重新审查" : "请求修订本阶段"}</summary><p class="muted">本阶段及下游结果将失效，历史记录保留。不会自动改变需求范围。</p><label for="answer">回答或修改原因</label><textarea id="answer" rows="3" maxlength="12000"></textarea><details><summary>直接编辑规格 JSON（可选）</summary><p class="muted">提交内容视为你明确提出的基线变更，仍需重新审查与确认。</p><textarea id="edited-spec" rows="8" aria-label="修改后的规格 JSON"></textarea></details><div class="actions"><button data-replan>提交并重新审查</button>${current && viewed.status === "needs_input" && !stageInfo().questions?.length && !stageInfo().review?.issues?.some((i) => i.requires_user) ? "<button data-accept-risk>明确接受当前风险</button>" : ""}</div></details>`;
+    revisionToolsHtml += `<details class="stage-revise-details" ${current && viewed.status === "needs_input" && selectedStage !== "architecture" ? "open" : ""}><summary>${current && viewed.status === "needs_input" ? "回答问题并重新审查" : "请求修订本阶段"}</summary><p class="muted">本阶段及下游结果将失效，历史记录保留。不会自动改变需求范围。</p><label for="answer">回答或修改原因</label><textarea id="answer" rows="3" maxlength="12000"></textarea><details><summary>直接编辑规格 JSON（可选）</summary><p class="muted">提交内容视为你明确提出的基线变更，仍需重新审查与确认。</p><textarea id="edited-spec" rows="8" aria-label="修改后的规格 JSON"></textarea></details><div class="actions"><button data-replan>提交并重新审查</button>${current && viewed.status === "needs_input" && !stageInfo().questions?.length && !stageInfo().review?.issues?.some((i) => i.requires_user) ? "<button data-accept-risk>明确接受当前风险</button>" : ""}</div></details>`;
+  }
+  if (
+    !skipArchDiscussionFooter &&
+    current &&
+    front &&
+    !replaying &&
+    ["needs_resolution", "needs_input", "awaiting_confirmation"].includes(
+      viewed.status,
+    )
+  )
+    revisionToolsHtml += '<button type="button" class="stage-extend-btn" data-extend>主动追加一轮澄清</button>';
+
+  if (revisionToolsHtml) {
+    html += `<div class="stage-revision-bar">${revisionToolsHtml}</div>`;
   }
   if (
     viewed.status === "complete" &&
@@ -925,13 +1085,13 @@ function renderStageActions() {
     html =
       '<div class="issue warning"><p>没有列出待回答问题。可使用已保存的审查结果重新检查推进条件；不会调用模型、消耗答疑额度或代你确认。</p><button data-reassess>重新检查推进条件</button></div>' +
       html;
-  if (info.discussion_notes?.length)
+  if (!skipArchDiscussionFooter && info.discussion_notes?.length)
     html =
-      `<details><summary>讨论保留事项与后续验证</summary><p class="muted">本轮审查未将这些事项判为阻断；保留记录，不代表已经完成技术验证。</p>${list(info.discussion_notes)}</details>` +
+      `<details class="ai-decisions-collapse"><summary><span>讨论保留事项与后续验证</span><small>${info.discussion_notes.length} 项</small></summary><p class="muted">本轮审查未将这些事项判为阻断；保留记录，不代表已经完成技术验证。</p>${list(info.discussion_notes)}</details>` +
       html;
-  if (info.ai_decisions?.length)
+  if (!skipArchDiscussionFooter && info.ai_decisions?.length)
     html =
-      `<section class="ai-decisions"><h3>${info.provisional ? "AI 暂定方案与影响" : "AI 自主处理记录"}</h3>${info.ai_decisions.map((item) => `<article class="discussion-decision"><strong>${h(item.question)}</strong><p>采用：${h(item.choice)}</p><p>依据：${h(item.reason)}</p><p class="muted">影响：${h(item.impact)}</p></article>`).join("")}</section>` +
+      `<details class="ai-decisions-collapse"><summary><span>${info.provisional ? "AI 暂定方案与影响" : "AI 自主处理记录"}</span><small>${info.ai_decisions.length} 项</small></summary><div class="ai-decisions-grid">${info.ai_decisions.map((item) => `<article class="discussion-decision"><strong>${h(item.question)}</strong><p>采用：${h(item.choice)}</p><p>依据：${h(item.reason)}</p><p class="muted">影响：${h(item.impact)}</p></article>`).join("")}</div></details>` +
       html;
   if (current && info.provisional) {
     html =
@@ -945,17 +1105,11 @@ function renderStageActions() {
       '<div class="issue"><strong>明确约束或程序校验仍冲突</strong><p>请编辑方案以保留明确要求，或主动追加一轮澄清。系统不会自行推翻约束。</p></div>' +
       issues(info.hard_conflicts) +
       html;
-  if (
-    current &&
-    front &&
-    !replaying &&
-    ["needs_resolution", "needs_input", "awaiting_confirmation"].includes(
-      viewed.status,
-    )
-  )
-    html +=
-      '<div class="editor-toolbar"><button data-extend>主动追加一轮澄清</button></div>';
-  $("stage-actions").innerHTML = html;
+  const actions = $("stage-actions");
+  if (actions.renderedMarkup !== html) {
+    actions.innerHTML = html;
+    actions.renderedMarkup = html;
+  }
   const documentPanel = document.querySelector(".stage-document");
   if (
     current &&
@@ -972,12 +1126,17 @@ function renderDag() {
 function renderResources() {
   if (selectedNode === "validate") {
     $("detail-title").textContent = "计划校验";
+    if (!viewed.plan_ref || !viewed.validation) {
+      $("details").innerHTML = `<div class="empty-guide-card"><strong>前置步骤尚未完成</strong><p>确认「1. 系统架构」并在「2. 任务图谱规划(DAG)」生成任务计划后，这里将展示契约与依赖校验报告。</p></div>`;
+      return;
+    }
     $("details").innerHTML = `<h3>${viewed.validation?.errors?.length ? "计划校验未通过" : "计划校验通过"}</h3><p>检查任务字段、需求覆盖与依赖结构。</p>${list(viewed.validation?.errors)}<details><summary>查看完整校验报告</summary>${code(viewed.validation)}</details>`;
     return;
   }
   const execution = viewed.execution;
   if (!execution) {
-    $("details").innerHTML = "<p>任务计划正在校验，完成后可设置执行资源。</p>";
+    $("detail-title").textContent = selectedNode === "confirm" ? "确认执行计划" : "资源配置与排程";
+    $("details").innerHTML = `<div class="empty-guide-card"><strong>等待任务图谱生成</strong><p>${selectedNode === "confirm" ? "完成计划生成与资源排程后，可在此最终核对范围并确认进入编排执行。" : "任务图谱规划完成后，可在此设置最大并发数与角色容量并计算执行批次。"}</p></div>`;
     return;
   }
   if (selectedNode === "confirm") {
@@ -1084,15 +1243,22 @@ async function readRun(id, { initial = false, initialStage } = {}) {
       viewed = state;
       const destination = state.status === "complete" ? "execution" : state.stage;
       if (initial || (follow && selectedStage !== destination)) {
-        selectedStage = follow ? destination : (initialStage ?? destination);
+        selectedStage = initialStage ?? destination;
         selectedTask = null;
         selectedNode = preferredNode(selectedStage);
       }
       render();
     }
   }
+  if (state.status === "complete" && (initial || changed || realExecutionStatus !== "complete")) {
+    syncRealExecutionStatus(id);
+  }
 }
 async function openRun(id, { initialStage } = {}) {
+  if (initialStage) {
+    follow = false;
+    $("follow").checked = false;
+  }
   editing = false;
   editBase = null;
   clearTimeout(timer);
@@ -1100,10 +1266,13 @@ async function openRun(id, { initialStage } = {}) {
   rid = id;
   replaying = false;
   liveRun = null;
+  realExecutionStatus = "";
   events = [];
   selectedTask = null;
   const url = new URL(location.href);
   url.searchParams.set("run", id);
+  if (initialStage) url.searchParams.set("stage", initialStage);
+  else url.searchParams.delete("stage");
   if (new URLSearchParams(url.hash.slice(1)).has("handoff")) url.hash = "";
   history.replaceState(null, "", url);
   await loadRun(id, { initial: true, initialStage });
@@ -1143,7 +1312,7 @@ async function command(action, extra = {}) {
     await refreshRuns();
     return true;
   } catch (e) {
-    notice(e.message);
+    notice(action === "answer" ? "回答提交失败：" + e.message : e.message);
     await loadRun(rid).catch(() => {});
     return false;
   } finally {
@@ -1151,6 +1320,12 @@ async function command(action, extra = {}) {
     render();
   }
 }
+function compactRunTitle(text) {
+  const raw = String(text || "未命名项目").trim();
+  const shortHead = raw.split(/[：:—\-]/)[0].trim() || raw;
+  return shortHead.length > 20 ? shortHead.slice(0, 20) + "…" : shortHead;
+}
+
 async function refreshRuns() {
   const runs = await api("/studio/runs");
   $("runs").innerHTML =
@@ -1158,7 +1333,7 @@ async function refreshRuns() {
     runs
       .map(
         (r) =>
-          `<option value="${h(r.id)}" ${r.id === rid ? "selected" : ""}>${h(r.product)} · ${h(labels[r.status])}</option>`,
+          `<option value="${h(r.id)}" title="${h(r.product || "")}" ${r.id === rid ? "selected" : ""}>${h(compactRunTitle(r.product))} · ${h(labels[r.status] || r.status)}</option>`,
       )
       .join("");
 }
@@ -1222,13 +1397,13 @@ $("source").addEventListener("input", () => showIntakeProposal());
 $("runs").onchange = () => {
   if ($("runs").value) openRun($("runs").value).catch((e) => notice(e.message));
 };
-function bindSampleLoader(buttonId, endpoint) {
+function bindSampleLoader(buttonId, endpoint, initialStage) {
   $(buttonId).onclick = async (event) => {
     const button = event.currentTarget;
     button.disabled = true;
     try {
       const sample = await api(endpoint, {});
-      await openRun(sample.id);
+      await openRun(sample.id, { initialStage });
       await refreshRuns();
     } catch (error) {
       notice(error.message);
@@ -1237,8 +1412,10 @@ function bindSampleLoader(buttonId, endpoint) {
     }
   };
 }
+bindSampleLoader("load-erp-desktop", "/studio/samples/erp-desktop/load");
 bindSampleLoader("load-wechat", "/studio/samples/wechat/load");
 bindSampleLoader("load-xiaohongshu", "/studio/samples/xiaohongshu/load");
+bindSampleLoader("load-architecture-demo", "/studio/samples/xiaohongshu/load", "architecture");
 $("new-run").onclick = () => {
   attachmentSelection++;
   intakeAttachments = [];
@@ -1246,6 +1423,7 @@ $("new-run").onclick = () => {
   $("attachments").setCustomValidity("");
   roundtable.update(null);
   executionWorkspace.update(null);
+  realExecutionStatus = "";
   compactExecutionHeading(false);
   $("run-failure").hidden = true;
   setEventsOpen(false);
@@ -1296,6 +1474,15 @@ $("stages").onclick = (e) => {
   document.querySelector(".stage-document").scrollTop = 0;
 };
 $("flow-subtabs").onclick = (e) => {
+  if (e.target.closest("[data-inline-toggle-room]")) {
+    $("toggle-room").click();
+    return;
+  }
+  if (e.target.closest("[data-inline-toggle-flow]")) {
+    $("toggle-flow").click();
+    renderFlowSubtabs();
+    return;
+  }
   const button = e.target.closest("[data-stage]");
   if (!button || !viewed) return;
   follow = false;
@@ -1400,13 +1587,18 @@ $("stage-actions").onclick = (e) => {
     ...(spec ? { spec } : {}),
   });
 };
+function openStageDecision(questionId) {
+  selectedNode = "confirm";
+  editing = false;
+  render();
+  const actions = $("stage-actions");
+  const card = questionId && actions.querySelector('[data-question="' + CSS.escape(questionId) + '"]');
+  const field = (card || actions).querySelector("[data-answer-free], #answer");
+  field?.focus({ preventScroll: true });
+  (card || actions).scrollIntoView({ block: "start" });
+}
 $("stage-alert").onclick = (event) => {
-  if (event.target.closest("[data-open-confirm]")) {
-    selectedNode = "confirm";
-    editing = false;
-    render();
-    document.querySelector(".stage-document").scrollTop = 0;
-  }
+  if (event.target.closest("[data-open-confirm]")) openStageDecision();
 };
 $("toggle-flow").onclick = () => {
   const expanded = $("flow-structure").hidden;
@@ -1416,6 +1608,49 @@ $("toggle-flow").onclick = () => {
   renderGraph();
 };
 $("details").onclick = async (event) => {
+  const topicLink = event.target.closest("[data-open-arch-topic]");
+  if (topicLink && selectedStage === "architecture") {
+    selectedNode = "discussion";
+    architectureRoom.topicId = topicLink.dataset.openArchTopic;
+    architectureRoom.step = undefined;
+    render();
+    $("arch-room-title")?.focus({ preventScroll: true });
+    $("arch-room-title")?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const replayControl = event.target.closest("[data-arch-step]");
+  if (replayControl) {
+    const step = replayControl.dataset.archStep;
+    const buttonLabel = replayControl.textContent;
+    architectureRoom.step = step === "all" ? undefined : Number(step);
+    renderDetail();
+    const buttons = [...$("details").querySelectorAll("[data-arch-step]:enabled")];
+    (buttons.find(button => button.textContent === buttonLabel) ?? buttons[0])?.focus({ preventScroll: true });
+    const log = $("details").querySelector(".arch-turn-log");
+    if (log) log.scrollTop = log.scrollHeight;
+    return;
+  }
+  const architectureTurn = event.target.closest("[data-architecture-turn]");
+  if (architectureTurn) {
+    event.preventDefault();
+    if (!$(architectureTurn.dataset.architectureTurn)) {
+      architectureRoom.topicId = architectureTurn.dataset.architectureRoom;
+      architectureRoom.step = undefined;
+      renderDetail();
+    }
+    const card = $(architectureTurn.dataset.architectureTurn);
+    for (let parent = card?.parentElement; parent && parent !== $("details"); parent = parent.parentElement) {
+      if (parent instanceof HTMLDetailsElement) parent.open = true;
+    }
+    card?.focus({ preventScroll: true });
+    card?.scrollIntoView({ block: "nearest" });
+    return;
+  }
+  const confirmLink = event.target.closest("[data-open-confirm]");
+  if (confirmLink) {
+    openStageDecision(confirmLink.dataset.openConfirm);
+    return;
+  }
   const jumpBtn = event.target.closest("[data-jump-stage]");
   if (jumpBtn && viewed) {
     selectedStage = jumpBtn.dataset.jumpStage;
@@ -1513,6 +1748,21 @@ $("details").addEventListener("submit", event => {
     command("compile", { config: resourceDraft.config });
 });
 bindDecisionAnswers($("stage-actions"), payload => command("answer", { ...payload, target_stage: selectedStage }), notice);
+bindDecisionAnswers($("details"), payload => command("answer", { ...payload, target_stage: "architecture" }), notice,
+  () => [...architectureRoom.drafts.values()]);
+
+function saveArchitectureAnswer(event) {
+  const card = event.target.closest(".arch-conference [data-question]");
+  if (!card || !event.target.matches("[data-answer-option], [data-answer-free]")) return;
+  const answer = readDecisionAnswer(card);
+  if (answer.selected || answer.free_text.trim()) architectureRoom.drafts.set(answer.question_id, answer);
+  else architectureRoom.drafts.delete(answer.question_id);
+  const count = architectureRoom.drafts.size;
+  $("details").querySelector("[data-arch-answer-count]").textContent =
+    count ? "已填写 " + count + " 项" : "可切换议题填写，统一提交";
+}
+$("details").addEventListener("click", saveArchitectureAnswer);
+$("details").addEventListener("input", saveArchitectureAnswer);
 $("follow").onchange = () => {
   follow = $("follow").checked;
   if (follow) {
@@ -1705,7 +1955,10 @@ try {
   $("connection").textContent = health.live_llm_configured
     ? "模型服务已配置 · 启动后调用真实 API"
     : "模型尚未配置 · 可先创建运行";
-  if (rid) await openRun(rid);
+  if (rid) {
+    const stage = new URL(location.href).searchParams.get("stage");
+    await openRun(rid, { initialStage: stage === "architecture" ? stage : undefined });
+  }
 } catch (e) {
   notice("无法连接工作流服务：" + e.message);
   $("connection").textContent = "请通过 Python 后端打开本页";

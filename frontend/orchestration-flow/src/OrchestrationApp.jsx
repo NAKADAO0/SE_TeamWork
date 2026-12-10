@@ -140,7 +140,14 @@ function FlowCanvasInner(props) {
     if (Array.isArray(propDsl?.custom_edges)) setCustomEdges(propDsl.custom_edges);
   }, [propDsl]);
 
-  const workstreams = useMemo(() => (plan ? makeWorkstreams(plan) : { groups: [], edges: [] }), [plan]);
+  const executionWorkstreams = localDsl?.execution_state?.workstreams;
+  const workstreams = useMemo(() => {
+    if (!plan) return { groups: [], edges: [] };
+    const displayedPlan = view === "packages" && executionWorkstreams?.length
+      ? { ...plan, workstreams: executionWorkstreams }
+      : plan;
+    return makeWorkstreams(displayedPlan);
+  }, [plan, view, executionWorkstreams]);
   const groups = workstreams.groups ?? [];
   const batchIndexMap = useMemo(() => {
     const map = new Map();
@@ -319,7 +326,7 @@ function FlowCanvasInner(props) {
     complete: "执行完成",
     failed: "执行失败",
   }[execStatus] || "尚未执行";
-  const canStartExecution = Boolean(localDsl?.fanout_state?.completed) && !readonly && !execBusy &&
+  const canStartExecution = Boolean(localDsl?.fanout_state?.completed || localDsl?.fanout_state?.execution_lane_count) && !readonly && !execBusy &&
     !["running", "pause_requested", "complete"].includes(execStatus);
   const canPauseExecution = !readonly && !execBusy && ["running"].includes(execStatus);
 
@@ -512,7 +519,7 @@ function FlowCanvasInner(props) {
 
   const bb = localDsl?.blackboard;
   const fanoutState = localDsl?.fanout_state;
-  const fanoutCompleted = Boolean(fanoutState?.completed);
+  const fanoutCompleted = Boolean(fanoutState?.completed || fanoutState?.execution_lane_count);
   const totalTasks = groups.reduce((s, g) => s + (g.tasks?.length ?? 0), 0);
   const doneTasks = groups.reduce((s, g) => s + workstreamProgress(g, run).complete, 0);
   const allCollapsed = groups.length > 0 && groups.every((g) => Boolean(collapsedNodes[g.id]));
@@ -574,7 +581,7 @@ function FlowCanvasInner(props) {
                   </div>
                   <p>{bb.design_summary}</p>
                   {bb.active_constraints?.length ? (
-                    <ul>{bb.active_constraints.map((c, i) => <li key={i}>{c}</li>)}</ul>
+                    <ul>{bb.active_constraints.map((constraint, index) => <li key={index}>{typeof constraint === "string" ? constraint : [constraint?.task_id, constraint?.comment].filter(Boolean).join(" · ")}</li>)}</ul>
                   ) : null}
                   {fanoutState?.trace?.length ? (
                     <div className="rf-trace-list">
