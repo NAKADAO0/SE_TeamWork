@@ -1,0 +1,53 @@
+name: Studio checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Studio frontend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm test
+  backend:
+    name: Studio backend
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r backend/requirements.txt
+      - run: python -m pytest -q tests/test_studio.py tests/test_execution_core.py tests/test_execution_projection.py tests/test_release_gate.py
+  windows:
+    name: Studio Windows EXE
+    runs-on: windows-latest
+    env:
+      STUDIO_WINDOWS_CI_ARTIFACTS: ci-windows
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Build and run the fixed EXE through Studio
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force ci-windows | Out-Null
+          python -m pytest -v -rs tests/test_execution_core.py -k windows_build_preserves_parallel_workstreams 2>&1 | Tee-Object ci-windows/test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (!(Test-Path ci-windows/Studio-candidate.zip)) { throw "Windows fixture did not produce a ZIP" }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-windows-verification
+          path: ci-windows/

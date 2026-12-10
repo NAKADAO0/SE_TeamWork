@@ -1,0 +1,26 @@
+name: Studio live validation
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  real-model:
+    runs-on: ubuntu-latest
+    env:
+      E2E_ALLOW_REAL: "1"
+      PM_BASE_URL: ${{ vars.PM_BASE_URL }}
+      PM_MODEL: ${{ vars.PM_MODEL }}
+      PM_API_KEY: ${{ secrets.PM_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install -r backend/requirements.txt
+      - name: Run live Studio pipeline
+        run: |
+          test -n "$PM_API_KEY" && test -n "$PM_BASE_URL" && test -n "$PM_MODEL" || exit 1
+          python -m pytest -v tests/test_e2e_full_pipeline.py -k FullPipelineE2E

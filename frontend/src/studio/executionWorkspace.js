@@ -19,6 +19,9 @@ export function mountExecutionWorkspace(root) {
 
   // 交付操作状态：源码导出 / 预览进程 / 真实 Git Diff 审查
   const deliverState = {
+    release: null,
+    releaseError: "",
+    releaseRequest: 0,
     preview: null,
     previewLoading: false,
     previewError: "",
@@ -32,7 +35,7 @@ export function mountExecutionWorkspace(root) {
     agentState = state;
     if (context) draw();
   });
-  const review = mountReview(el(".execution-review"));
+  const review = mountReview(el(".execution-review"), refreshRelease);
   const scopeForTask = (task) =>
     makeWorkstreams(context.plan).groups.find((g) => g.task_ids.includes(task.id));
 
@@ -88,6 +91,22 @@ export function mountExecutionWorkspace(root) {
 
   const deliverUrl = (path) =>
     `/studio/runs/${encodeURIComponent(context?.runId ?? "")}/${path}`;
+
+  async function refreshRelease() {
+    if (context?.stage !== "delivery" || context.readonly || !context.confirmed) return;
+    const request = ++deliverState.releaseRequest;
+    try {
+      const result = await deliverRequest("release", "GET");
+      if (request !== deliverState.releaseRequest) return;
+      deliverState.release = result;
+      deliverState.releaseError = "";
+    } catch (error) {
+      if (request !== deliverState.releaseRequest) return;
+      deliverState.release = null;
+      deliverState.releaseError = error.message;
+    }
+    renderDeliverables();
+  }
 
   async function deliverRequest(path, method = "POST") {
     const res = await fetch(deliverUrl(path), { method });
@@ -158,6 +177,23 @@ export function mountExecutionWorkspace(root) {
       return;
     }
     box.hidden = false;
+    const data = deliverState.release;
+    const tests = data?.test;
+    const outcome = value => value == null ? "待执行" : value ? "通过" : "失败";
+    const releaseMarkup = data ? `<section aria-label="交付流水线">
+      <h3>交付流水线</h3>
+      <ol><li>构建 · ${outcome(tests?.build_passed ?? (data.exe ? true : null))}</li>
+      <li>自动化测试 · ${outcome(tests?.smoke_passed ?? (tests ? tests.exit_code === 0 && tests.passed > 0 : null))}</li>
+      <li>预发布 · ${data.candidate ? "候选包已就绪" : "暂无候选包"}</li>
+      <li>正式发布 · ${data.approval ? "已放行" : "待放行"}</li></ol>
+      ${data.commit_sha ? `<p>提交 <code>${escapeHtml(data.commit_sha)}</code></p>` : ""}
+      ${data.exe ? `<p>EXE SHA-256 <code>${escapeHtml(data.exe.sha256)}</code></p>` : ""}
+      ${data.candidate ? `<p>ZIP SHA-256 <code>${escapeHtml(data.candidate.sha256)}</code></p>
+      <a href="${deliverUrl("release/candidate")}">下载候选版 ZIP</a>` : ""}
+      ${data.approval ? `<p>批准人 ${escapeHtml(data.approval.reviewer)}</p>
+      <a class="primary" href="${deliverUrl("release/published")}">下载正式版 ZIP</a>` : ""}
+      ${tests ? `<details><summary>查看构建与测试日志</summary><pre>${escapeHtml([tests.stdout, tests.stderr].filter(Boolean).join("\n") || "无额外输出")}</pre></details>` : ""}
+      </section>` : "";
     const pv = deliverState.preview;
     const previewBtn =
       pv && pv.url
@@ -169,8 +205,11 @@ export function mountExecutionWorkspace(root) {
 
     const health = pv && pv.health_ok === false ? `<span class="deliver-warn">健康检查未通过</span>` : "";
 
-    box.innerHTML = `<div class="deliver-bar">
-      <button type="button" data-deliver-zip>📦 下载完整源码 (.zip)</button>
+    box.innerHTML = `${releaseMarkup}
+    ${deliverState.releaseError ? `<p class="deliver-error">${escapeHtml(deliverState.releaseError)}</p>` : ""}
+    <div class="deliver-bar">
+      ${data?.exe ? "" : '<button type="button" data-deliver-zip>下载完整源码 (.zip)</button>'}
+      <button type="button" data-refresh-release>刷新交付状态</button>
       ${previewBtn}
       <button type="button" data-review-submit ${deliverState.reviewLoading ? "disabled" : ""}>${
         deliverState.reviewLoading ? "提交中…" : "一键提交真实 Git Diff 审查"
@@ -316,6 +355,10 @@ export function mountExecutionWorkspace(root) {
       return;
     }
 
+    if (e.target.closest("[data-refresh-release]")) {
+      refreshRelease();
+      return;
+    }
     if (e.target.closest("[data-deliver-zip]")) {
       downloadArchive();
       return;
@@ -350,7 +393,13 @@ export function mountExecutionWorkspace(root) {
 
   return {
     update(next) {
-      const key = next ? `${next.plan.plan_id}:${next.plan.revision}:${next.readonly}` : null;
+      const key = next ? `${next.runId}:${next.plan.plan_id}:${next.plan.revision}:${next.readonly}` : null;
+      const enteredDelivery = next?.stage === "delivery" && (context?.stage !== "delivery" || context.key !== key);
+      if (enteredDelivery || next?.stage !== "delivery") {
+        deliverState.releaseRequest++;
+        deliverState.release = null;
+        deliverState.releaseError = "";
+      }
       if (key !== context?.key) {
         run = null;
         view = "blueprint";
@@ -366,6 +415,7 @@ export function mountExecutionWorkspace(root) {
       agents.update(api, context?.confirmed && !context.readonly ? context.plan : null);
       review.update(api, context?.confirmed && !context.readonly && context.stage === "delivery" ? context.plan : null);
       if (context) draw();
+      if (enteredDelivery) refreshRelease();
     },
   };
 }
