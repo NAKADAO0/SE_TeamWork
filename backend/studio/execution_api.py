@@ -1,5 +1,6 @@
 """REST/SSE contract for the real local execution core."""
 import asyncio
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -13,6 +14,7 @@ from pydantic import BaseModel, Field, ValidationError
 from .execution_core import ExecutionCore
 from .sandbox import verification_command, PreviewManager
 from .documents import _load_plan_bundle
+from .release import approved_commit, candidate_archive
 from . import storage
 
 _init_lock = threading.Lock()
@@ -237,8 +239,47 @@ def execution_router(store):
         state = engine.read(rid)
         if state.get('status') != 'complete':
             raise HTTPException(409, '仅集成门禁通过的项目可导出')
+        if state['report'].get('exe'):
+            return release_download(rid, 'candidate')
         return StreamingResponse(io.BytesIO(engine.workspace(rid).archive((state.get('report') or {}).get('apk'), (state.get('report') or {}).get('exe'))), media_type='application/zip',
                                  headers={'Content-Disposition':f'attachment; filename="{rid}.zip"'})
+
+    def release_snapshot(rid):
+        from ..review import review_router
+
+        engine = core(rid)
+        execution = engine.read(rid)
+        report = execution.get('report') or {}
+        result = dict(execution_status=execution.get('status'), commit_sha=report.get('commit_sha'),
+                      test=report.get('test_summary'), smoke=report.get('smoke_scenarios', []),
+                      exe=report.get('exe'), candidate=None, approval=None)
+        if execution.get('status') != 'complete' or not report.get('passed') or not report.get('exe'):
+            return result, None
+        ref = storage.read(store, rid).get('plan_ref')
+        try:
+            data = candidate_archive(Path(store.path).parent / 'release-candidates', engine.workspace(rid), report)
+        except (OSError, ValueError, RuntimeError) as exc:
+            raise HTTPException(409, '无法生成候选包：' + str(exc)) from exc
+        result['candidate'] = dict(sha256=hashlib.sha256(data).hexdigest(), size=len(data))
+        if ref:
+            read_review = next(route.endpoint for route in review_router(store).routes if 'GET' in route.methods)
+            result['approval'] = approved_commit(read_review(ref['plan_id'], ref['revision']), report['commit_sha'])
+        return result, data
+
+    @router.get('/release')
+    def release_status(rid: str):
+        return release_snapshot(rid)[0]
+
+    @router.get('/release/{channel}')
+    def release_download(rid: str, channel: str):
+        if channel not in ('candidate', 'published'):
+            raise HTTPException(404, '交付渠道不存在')
+        snapshot, data = release_snapshot(rid)
+        if data is None or (channel == 'published' and not snapshot['approval']):
+            raise HTTPException(409, '当前提交尚未满足该渠道的交付条件')
+        return StreamingResponse(io.BytesIO(data), media_type='application/zip',
+                                 headers={'Content-Disposition': f'attachment; filename="{rid}-{channel}.zip"',
+                                          'Cache-Control': 'no-store'})
 
     @router.post('/preview/start')
     def preview(rid: str):

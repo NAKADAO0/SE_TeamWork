@@ -372,7 +372,7 @@ class Sandbox:
         output.unlink(missing_ok=True)
         sources = sorted(path.relative_to(self.root).as_posix() for path in (self.root / "src").rglob("*.cs"))
         if os.name != "nt" or not compiler.is_file() or not sources:
-            return dict(exit_code=1, passed=0, failed=1, coverage=None, stdout="", stderr="缺少 Windows C# 编译器或 src 下没有源码")
+            return dict(exit_code=1, passed=0, failed=1, coverage=None, build_passed=False, smoke_passed=None, stdout="", stderr="缺少 Windows C# 编译器或 src 下没有源码")
         for path in sources:
             resolve_file(self.root, path)
         with tempfile.TemporaryDirectory(prefix="studio-exe-test-") as directory:
@@ -382,21 +382,22 @@ class Sandbox:
                 [str(output), "--smoke-test"],
             ]
             logs = {"stdout": "", "stderr": ""}
-            for command in commands:
+            for index, command in enumerate(commands):
+                gates = dict(build_passed=index == 1, smoke_passed=False if index == 1 else None)
                 try:
                     result = subprocess.run(command, cwd=self.root, env=env, capture_output=True, timeout=timeout)
                 except subprocess.TimeoutExpired:
-                    return dict(exit_code=1, passed=0, failed=1, coverage=None, **{**logs, "stderr": logs["stderr"] + "Windows 验证超时"})
+                    return dict(exit_code=1, passed=0, failed=1, coverage=None, **gates, **{**logs, "stderr": logs["stderr"] + "Windows 验证超时"})
                 for stream in logs:
                     log = getattr(result, stream).decode("utf8", errors="replace")
                     logs[stream] += log
                     if log:
                         emit("terminal.chunk", dict(stream=stream, text=log))
                 if result.returncode:
-                    return dict(exit_code=result.returncode, passed=0, failed=1, coverage=None, **logs)
+                    return dict(exit_code=result.returncode, passed=0, failed=1, coverage=None, **gates, **logs)
             if not (Path(directory) / "smoke.ok").is_file():
-                return dict(exit_code=1, passed=0, failed=1, coverage=None, **{**logs, "stderr": logs["stderr"] + "缺少冒烟测试结果"})
-        return dict(exit_code=0, passed=1, failed=0, coverage=None, **logs)
+                return dict(exit_code=1, passed=0, failed=1, coverage=None, build_passed=True, smoke_passed=False, **{**logs, "stderr": logs["stderr"] + "缺少冒烟测试结果"})
+        return dict(exit_code=0, passed=1, failed=0, coverage=None, build_passed=True, smoke_passed=True, **logs)
 
     def archive(self, apk=None, exe=None):
         buf = io.BytesIO()

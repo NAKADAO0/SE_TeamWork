@@ -2,6 +2,7 @@
 import copy
 import io
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -13,6 +14,7 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 
 from backend.studio.execution_core import ExecutionCore, merge_order
+from backend.studio.release import candidate_archive
 from backend.studio.sandbox import Sandbox, resolve_file, command_args, PreviewManager
 from backend.studio.codegen.context_retriever import retrieve
 
@@ -146,6 +148,14 @@ internal class Program {
 
         core = self.engine(WindowsModel())
         result = core.execute("RUN-WINDOWS-DAG", design, plan, {"max_retries": 0})
+        artifact_dir = os.environ.get("STUDIO_WINDOWS_CI_ARTIFACTS")
+        if artifact_dir:
+            directory = Path(artifact_dir)
+            directory.mkdir(parents=True, exist_ok=True)
+            (directory / "verification.json").write_text(
+                json.dumps(result.get("report") or {"status": result["status"]}, ensure_ascii=False, indent=2),
+                encoding="utf8",
+            )
         self.assertEqual(result["status"], "complete")
         self.assertEqual(result["plan"]["workstreams"], plan["workstreams"])
         self.assertEqual(set(result["lanes"]), {"WP0", "WP1", "WP2", "WP3", "WP4"})
@@ -154,7 +164,13 @@ internal class Program {
         self.assertTrue(result["report"]["passed"])
         self.assertGreater(result["report"]["test_summary"]["passed"], 0)
         sandbox = core.workspace("RUN-WINDOWS-DAG")
-        with zipfile.ZipFile(io.BytesIO(sandbox.archive(exe=result["report"]["exe"]))) as archive:
+        self.assertTrue(result["report"]["test_summary"]["build_passed"])
+        self.assertTrue(result["report"]["test_summary"]["smoke_passed"])
+        with tempfile.TemporaryDirectory() as candidate_dir:
+            package = candidate_archive(candidate_dir, sandbox, result["report"])
+        if artifact_dir:
+            (directory / "Studio-candidate.zip").write_bytes(package)
+        with zipfile.ZipFile(io.BytesIO(package)) as archive:
             self.assertEqual(archive.read("artifacts/StudioApp.exe")[:2], b"MZ")
 
     def test_real_failure_reflection_then_passes(self):
