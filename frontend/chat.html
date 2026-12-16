@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>SE Studio · 项目对话</title>
+    <link rel="icon" href="./src/chat/logo.svg" />
+    <link rel="stylesheet" href="./src/chat/chat.css" />
+    <link rel="stylesheet" href="./src/chat/versions.css" />
+  </head>
+  <body>
+    <div id="app">
+      <aside id="sidebar" aria-label="对话历史">
+        <div class="brand">
+          <img src="./src/chat/logo.svg" width="32" height="32" alt="" />SE Studio
+          <button class="icon" data-do="menu" title="收起侧栏" data-icon="panel"></button>
+        </div>
+        <button class="new" data-do="new"><span data-icon="plus"></span>新建对话</button>
+        <div class="recents">
+          <span>最近对话</span
+          ><button class="icon" data-do="search" title="搜索对话" data-icon="search"></button>
+        </div>
+        <input id="search" type="search" aria-label="搜索项目" placeholder="搜索项目…" hidden />
+        <nav id="projects"></nav>
+        <footer>
+          <a id="classic" href="./studio.html" target="_blank" rel="noopener"
+            ><span data-icon="grid"></span>经典工作台<span data-icon="external"></span
+          ></a>
+          <div class="env">
+            <span data-icon="box"></span>
+            <div><b>本地沙盒</b><small id="connection">正在连接</small></div>
+          </div>
+        </footer>
+      </aside>
+      <main>
+        <header>
+          <button data-do="menu" class="icon open-menu" data-icon="panel" title="展开侧栏"></button>
+          <div id="steps" aria-label="项目流程"></div>
+          <button data-do="outputs" class="results">
+            <span data-icon="folder"></span><span>项目产物</span><i id="count"></i>
+          </button>
+        </header>
+        <section id="route" aria-label="版本与架构编排"></section>
+        <div id="scroll">
+          <section id="welcome">
+            <img src="./src/chat/flight.svg" alt="" width="310" height="150" />
+            <h1>今天想构建什么？</h1>
+            <p>描述你的想法，和 Agent 团队一起从需求走到交付。</p>
+          </section>
+          <div id="thread"></div>
+        </div>
+        <div id="dock">
+          <div id="error" role="alert" hidden></div>
+          <div id="gate" aria-live="polite"></div>
+          <form id="composer">
+            <div id="uploads"></div>
+            <textarea
+              id="prompt"
+              rows="2"
+              maxlength="60000"
+              placeholder="描述你的项目需求，或添加一份需求文档…"
+              aria-label="发送需求或补充说明"
+            ></textarea>
+            <div class="tools">
+              <button
+                type="button"
+                class="icon"
+                data-do="upload"
+                title="添加文本附件"
+                data-icon="clip"
+              ></button>
+              <input type="file" id="upload" hidden multiple accept=".txt,.md,.json,.csv" />
+              <button type="button" id="start-dir" data-do="directory">
+                <span data-icon="folder"></span>工作目录
+              </button>
+              <span class="mode"><span data-icon="users"></span>多 Agent 圆桌</span>
+              <span class="shortcut">Enter 发送</span>
+              <button id="send" title="发送" aria-label="发送" data-icon="up" disabled></button>
+            </div>
+          </form>
+          <div id="ideas"></div>
+          <small id="hint"></small>
+        </div>
+      </main>
+      <div class="scrim" data-do="dismiss"></div>
+      <aside id="inspector" hidden aria-label="项目产物">
+        <div id="bar"></div>
+        <div id="content"></div>
+      </aside>
+    </div>
+    <script type="module" src="./src/chat/main.js"></script>
+  </body>
+</html>

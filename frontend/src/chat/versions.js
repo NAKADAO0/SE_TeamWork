@@ -1,0 +1,124 @@
+import { escapeHtml as h } from "../shared/dom.js";
+import { icon } from "./icons.js";
+import { stageOf, phases, phaseOf, dependencies } from "./workflow.js";
+import { graph } from "./artifacts.js";
+
+export function routeBar({ run, execution, plan }, runs = []) {
+  if (!run) return "";
+  const current = stageOf(run, execution);
+  const history = runs
+    .filter((r) => (r.project_id || r.id) === (run.project_id || run.id))
+    .sort((a, b) => b.version - a.version);
+  const path = run.workspace || execution?.blackboard?.workspace_root;
+  const show = phaseOf(current) >= 1;
+  const nav = ["architecture", "planning", "execution"];
+  const index =
+    current === "delivery"
+      ? nav.length
+      : current === "confirmation"
+        ? 1
+        : current === "checkpoint"
+          ? 2
+          : nav.indexOf(current);
+  const blocked =
+    ["failed", "awaiting_approval", "paused"].includes(execution?.status) ||
+    ["failed", "needs_resolution", "needs_input", "paused"].includes(run.status);
+  const names = ["系统架构", "任务计划", "L1 / L2 编排执行"];
+  const steps = nav
+    .map((id, i) => {
+      const status =
+        i < index
+          ? "已完成"
+          : i > index
+            ? "待开始"
+            : blocked
+              ? "待处理"
+              : current === "checkpoint"
+                ? "待审查"
+                : current === "confirmation" || run.status === "awaiting_confirmation"
+                  ? "待确认"
+                  : (id === "execution" && !execution) || run.status === "ready"
+                    ? "待启动"
+                    : "进行中";
+      return `<button data-step="${id}" class="${i < index ? "finished" : i === index ? "here" : ""}" ${i > index ? "disabled" : ""}>
+      <i>${i < index ? icon("check") : i + 1}</i><span>${names[i]}<small>${status}</small></span></button>`;
+    })
+    .join("");
+  return `<div class="tools-line"><select id="switch-version" aria-label="切换项目版本">${(history.length && history.some((r) => r.id === run.id) ? history : [run]).map((r) => `<option value="${h(r.id)}" ${r.id === run.id ? "selected" : ""}>V1.${r.version || 0}</option>`).join("")}</select>
+    ${run.iteration ? `<button data-file="delta">${icon("graph")}增量 DAG</button>` : ""}
+    <button class="dir" data-do="directory" title="${h(path || "选择工作目录")}">${icon("folder")}<span>${h(path || "选择工作目录")}</span></button>
+    ${show ? `<div class="levels"><button data-level="l1">L1 蓝图</button><button data-level="l2">L2 泳道</button></div>` : ""}
+    ${current === "delivery" && (execution.report.exe || run.detailed_design?.target_stack?.backend === "fastapi") ? `<button class="iterate" data-do="iterate">${icon("plus")}新迭代</button>` : ""}</div>
+    ${show ? `<nav class="milestones">${steps}</nav>` : ""}`;
+}
+
+export function deltaPlan({ run, plan }) {
+  const { tasks, regression } = run.iteration.delta;
+  const ids = new Set([...tasks, ...regression]);
+  return {
+    ...plan,
+    tasks: plan.tasks
+      .filter((t) => ids.has(t.id))
+      .map((t) => ({
+        ...t,
+        title: (tasks.includes(t.id) ? "修改 · " : "回归 · ") + t.title,
+        depends_on: dependencies(t)
+          .filter((id) => ids.has(id))
+          .map((task_id) => ({ task_id })),
+      })),
+  };
+}
+export function deltaView(data, selected, compact = false) {
+  const { change, baseline, parent, delta } = data.run.iteration;
+  return `<div class="delta"><button data-run="${h(parent)}">${icon("back")} 基线 ${h(baseline.slice(0, 9))}</button>
+    <h3>${h(change)}</h3><p>${h(delta.summary)}</p><p>${delta.tasks.length} 项修改 · ${delta.regression.length} 项下游回归 · ${delta.reused.length} 个工作包复用</p>
+    <details><summary>修改文件与复用范围</summary>${delta.files.map((f) => `<p>${h(f)}</p>`).join("")}<p>复用 ${h(delta.reused.join("、") || "无")}</p>
+    <p>下游只读回归复用基线代码，最终执行集成构建与冒烟测试。</p></details></div>${graph(deltaPlan(data), selected, compact)}`;
+}
+
+export function configuration({ run, plan, execution }, level) {
+  const cfg = run.orchestration_config || {},
+    locked = !!execution;
+  const opts = execution?.options || {};
+  const defaults = {
+    token_budget: 16000,
+    max_retries: 2,
+    timeout: 60,
+    parallelism: 4,
+    qa_budget: 3,
+    ...cfg["BP-PARSE"],
+    ...cfg["BP-FANOUT"],
+    ...opts,
+  };
+  const field = (id, key, label, min, max) =>
+    `<label>${label}<input type="number" name="${key}" data-node="${h(id)}" min="${min}" max="${max}" required value="${h(opts.lane_config?.[id]?.[key] ?? cfg[id]?.[key] ?? defaults[key])}"></label>`;
+  const global = level === "l1";
+  const lanes = (plan?.workstreams || [])
+    .map((w, i) => {
+      const reused = run.iteration?.delta.reused.includes(w.id);
+      const tasks = plan.tasks.filter((t) =>
+        (execution?.options?.flow?.lanes?.[w.id]?.tasks || w.task_ids).includes(t.id),
+      );
+      const lane = execution?.lanes?.[w.id];
+      return `<details ${!i ? "open" : ""}><summary>${h(w.id)}　${h(w.title || "工作包")} <small>${reused ? "基线复用" : lane?.status === "merged" ? "已合并" : tasks.length + " 项"}</small></summary>
+      ${tasks.map((t) => `<p>${h(t.id)} · ${h(t.title)}</p>`).join("")}
+      ${reused ? "" : field(w.id, "max_retries", "生成重试次数", 0, 5) + field(w.id, "token_budget", "上下文预算", 256, 16000)}
+    </details>`;
+    })
+    .join("");
+  return `<div class="cfg">
+    <div class="levels"><button data-level="l1" class="${global ? "selected" : ""}">L1 全局蓝图</button><button data-level="l2" class="${!global ? "selected" : ""}">L2 工作包泳道</button></div>
+    <p>${locked ? "本版已启动，以下是执行时的配置。新版本确认执行前可调整。" : "设置随当前版本保存，在启动编排时生效。"}</p>
+    <form id="cfg-form"><fieldset ${locked ? "disabled" : ""}>${
+      global
+        ? `<h3>上下文与调度</h3>${field("BP-PARSE", "token_budget", "默认上下文预算", 256, 16000)}${field("BP-FANOUT", "parallelism", "同时运行的工作包", 1, 4)}${field("BP-FANOUT", "max_retries", "默认生成重试次数", 0, 5)}
+       <h3>集成验证</h3>${field("BP-FANOUT", "timeout", "验证超时（秒）", 1, 300)}${field("BP-FANOUT", "qa_budget", "QA 自动返工上限", 0, 3)}
+       <p>从 0 到 3 次。编译或冒烟失败后保留证据，仅修复允许范围内的实现。无法安全修改时转人工。</p>`
+        : lanes || "<p>任务图谱生成后，这里将显示可配置的工作包。</p>"
+    }
+    </fieldset>
+    ${!locked && (global || lanes) ? '<button class="primary">保存编排配置</button>' : ""}<p role="status" id="config-status"></p></form>
+    <div class="actions">${plan ? '<button class="secondary" data-file="dag">查看完整 DAG</button>' : ""}
+    ${plan && (global || Object.keys(execution?.lanes || {}).length) ? `<a class="secondary" href="./studio.html?run=${encodeURIComponent(run.id)}&amp;stage=execution&amp;level=${level}" target="_blank" rel="noopener">打开 ${global ? "L1 蓝图" : "L2 泳道"}画布 ${icon("external")}</a>` : ""}</div>
+  </div>`;
+}

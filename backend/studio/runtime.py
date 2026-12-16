@@ -19,7 +19,13 @@ from .models import OUTPUTS
 from .convergence import budget, remaining_requests, auto_records, topic_key
 from .prompts import STAGES, ROLES, VERSION, messages
 from .requirements_handoff import artifacts as requirement_artifacts, build as build_handoff, confirmed as confirmed_handoff
-from .roundtable import Agenda, LAB1_TEAM, member, InputBrief, message_ids, model_context, remember
+from .roundtable import Agenda, member, InputBrief, message_ids, model_context, remember, design_checks
+
+
+def document_role(stage, writing):
+    if stage == "requirements":
+        return member("requirements" if writing else "product")
+    return member("product" if writing else "reviewer")
 
 class Paused(Exception):
     pass
@@ -39,10 +45,7 @@ def operation(store, rid, key, node, invoke, role=None):
     state = checkpoint(store, rid)
     if state.get("coordinated") and state["stage"] in ("input", "requirements", "product") and not role:
         if node in ("generate", "review"):
-            if state["stage"] == "requirements":
-                role = member("requirements" if node == "generate" else "product")
-            else:
-                role = member("coordinator" if node == "generate" else "reviewer")
+            role = document_role(state["stage"], node == "generate")
     cached = next((item for item in reversed(state["executions"]) if item["key"] == key and item["status"] == "succeeded"), None)
     if cached:
         return cached["output"]
@@ -135,6 +138,12 @@ def call_model(kind, context, role=None):
     selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
     provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
     conversation = messages(kind, context, role)
+    if kind == "proposal" and context.get("discussion_round") and context.get("reply_targets"):
+        targets = [item["id"] for item in context["reply_targets"]]
+        conversation[0]["content"] += (
+            "\n本轮必须在 replies 中明确评议至少一个同伴方案。即使完全同意，也要给出理由。"
+            "每条回复的 proposal_id 只能完整照抄以下 ID，不能使用议题号或角色名："
+            + json.dumps(targets, ensure_ascii=False))
     if kind == "synthesis":
         proposal_ids = [item["id"] for item in context["proposals"]]
         conversation[0]["content"] += ("\n主持决策 decisions 必须对以下实际提案每条恰好写一次，"
@@ -143,7 +152,10 @@ def call_model(kind, context, role=None):
     max_attempts = 3 if kind == "detailed_design" else 2
     for attempt in range(max_attempts):
         try:
-            raw = provider.complete(conversation)
+            if isinstance(provider, HttpProvider):
+                raw = provider.complete(conversation, json_object=True)
+            else:
+                raw = provider.complete(conversation)
         except ProviderError as exc:
             message = str(exc)
             # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
@@ -238,6 +250,7 @@ def save_artifact(store, rid, synthesis, round_no):
                                    spec=synthesis["spec"], summary=synthesis["summary"],
                                    requirement_keywords=synthesis.get("requirement_keywords", []),
                                    product_keywords=synthesis.get("product_keywords", []),
+                                   ui_acceptance=synthesis.get("ui_acceptance", []),
                                    assumptions=synthesis["assumptions"], decisions=synthesis["decisions"], vote_results=synthesis.get("vote_results", []), diff=diff, created_at=db.now(), superseded=False))
     db.change(store, rid, "artifact.created", {"round": round_no}, mutate)
 
@@ -267,7 +280,7 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
         role_id = role["id"] if role else {"synthesis": "@host", "review": "@reviewer"}.get(kind)
         state = snapshot or db.read(store, rid)
         if state.get("coordinated") and role_id in ("@host", "@reviewer"):
-            role = member("coordinator" if role_id == "@host" else "reviewer")
+            role = document_role(context["stage"], role_id == "@host")
             role_id = role["id"]
         context = model_context(state, context, role_id)
     value = call_model(kind, context, role) if role else call_model(kind, context)
@@ -277,6 +290,8 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
         validate_proposal(value, context)
     elif kind == "synthesis":
         validate_decisions(value, context["proposals"])
+        if context["stage"] == "product":
+            value["ui_acceptance"] = design_checks(context["proposals"], value["decisions"])
         if context.get("vote_results"):
             value["vote_results"] = context["vote_results"]
         if context.get("roundtable"):
@@ -307,14 +322,16 @@ def plan_discussion(store, rid, key, context):
             ]],
         }, chair)
     else:
-        agenda = operation(store, rid, key + ":agenda", "collaborate",
-                           lambda: model_turn(store, rid, "agenda", dict(context, team=LAB1_TEAM), chair), chair)
+        agenda = operation(store, rid, key + ":agenda", "collaborate", lambda: {
+            "summary": "产品与交互设计 Agent 并行设计。初稿交给设计 QA Agent 检查，再由产品 Agent 回应并定稿，评审 Agent 独立把关。",
+            "batches": [[
+                {"role": "product", "task": "把已确认需求映射到用户任务、页面流转和模块边界，负责最终设计文档"},
+                {"role": "interaction", "task": member("interaction")["focus"]},
+            ], [{"role": "design_qa", "task": member("design_qa")["focus"]}]],
+        }, chair)
     batches = [[dict(member(task["role"]), focus=task["task"]) for task in batch]
                for batch in agenda["batches"]]
-    roles = [role for batch in batches for role in batch]
-    db.change(store, rid, "collaboration.started", {"roles": roles},
-              lambda s: s["stages"].setdefault(context["stage"], {}).update(roles=roles, agenda=agenda))
-    return batches
+    return agenda, batches
 
 
 def publish_batch(store, rid, jobs, kind):
@@ -402,11 +419,20 @@ def vote_on_options(store, rid, key, batches, context, discussion):
             motions[(post["role"]["id"], slate["issue"])] = dict(id=post["id"], **slate)
     if not motions:
         return []
-    ballot_context = dict(context, motions=list(motions.values()), proposals=discussion)
+    # A modified slate receives a new proposal ID. Keep the earlier result
+    # only when the vote passed and the exact slate is still current.
+    passed = {m["id"]: m for m in context.get("vote_results", []) if m["outcome"] == "通过"}
+    pending = [m for m in motions.values() if m["id"] not in passed]
+    if not pending:
+        return [passed[m["id"]] for m in motions.values()]
+    ballot_context = dict(context, motions=pending, proposals=discussion)
     jobs = [(key + ":vote:" + role["id"], role, ballot_context) for batch in batches for role in batch]
     ballots = publish_batch(store, rid, jobs, "ballot")
     results = []
     for motion in motions.values():
+        if motion["id"] in passed:
+            results.append(passed[motion["id"]])
+            continue
         counts = [0] * (1 + len(motion["options"]))
         for ballot in ballots:
             choice = next(v["choice"] for v in ballot["votes"] if v["motion"] == motion["id"])
@@ -421,35 +447,43 @@ def vote_on_options(store, rid, key, batches, context, discussion):
     return operation(store, rid, key + ":tally", "collaborate", announce, chair)["results"]
 
 
-def coordinated_turns(store, rid, key, batches, context, discussion):
+def coordinated_turns(store, rid, key, batches, context, discussion, participants):
     history = list(discussion)
     start = len(history)
     peer_round = context["discussion_round"] > 0
-    groups = [[role for batch in batches for role in batch]] if peer_round else batches
+    groups = [participants] if peer_round else batches
+    design_review = any(r["id"] == "design_qa" for batch in batches for r in batch)
+    if design_review and context["discussion_round"] == 0:
+        groups = batches[:1]
+    elif design_review and context["discussion_round"] == 1:
+        # QA needs a concrete draft. Its author then answers the audit directly.
+        groups = [batches[1], [batches[0][0]]]
     for group in groups:
         jobs = []
         for role in group:
             targets = [p for p in history if p["role"]["id"] != role["id"]]
+            if design_review and context["discussion_round"] == 1 and role["id"] == "product":
+                targets = history[-1:]
             shared = dict(context, deliberation=True, discussion_round=int(bool(targets)),
                           previous_discussion=list(history), reply_targets=targets)
             jobs.append((key + ":" + role["id"], role, shared))
         history.extend(publish_batch(store, rid, jobs, "proposal"))
-    if peer_round:
+    if peer_round and not (design_review and context["discussion_round"] == 1):
         # A challenge goes straight to the author. Each member has one extra
         # answer per exchange so open questions still reach the stage Proposal.
-        addressed = set()
+        challenges = {}
         by_id = {post["id"]: post for post in history}
-        jobs = []
         for post in history[start:]:
             for reply in post["replies"]:
                 target = by_id[reply["proposal_id"]]["role"]
-                if reply["position"] != "object" or target["id"] in addressed:
-                    continue
-                addressed.add(target["id"])
-                answer_key = key + ":answer:" + target["id"]
-                answer_context = dict(context, discussion_round=1, previous_discussion=list(history),
-                                      reply_targets=[post], direct_question=reply["reason"])
-                jobs.append((answer_key, target, dict(answer_context, deliberation=True)))
+                if reply["position"] == "object":
+                    challenges.setdefault(target["id"], []).append((target, post, reply["reason"]))
+        jobs = []
+        for role_id, objections in challenges.items():
+            answer_context = dict(context, discussion_round=1, previous_discussion=list(history),
+                                  reply_targets=list({p["id"]: p for _, p, _ in objections}.values()),
+                                  direct_question="\n".join(reason for _, _, reason in objections))
+            jobs.append((key + ":answer:" + role_id, objections[0][0], dict(answer_context, deliberation=True)))
         if jobs:
             history.extend(publish_batch(store, rid, jobs, "proposal"))
     return history[start:]
@@ -543,7 +577,7 @@ def stage_work(store, rid):
         roles = [dict(id=role_id, name=ARCHITECTURE_ROLES[role_id][0], focus=ARCHITECTURE_ROLES[role_id][1])
                  for role_id in role_ids]
     elif state.get("coordinated") and context.get("roundtable"):
-        batches = plan_discussion(store, rid, prefix, context)
+        agenda, batches = plan_discussion(store, rid, prefix, context)
         roles = [role for batch in batches for role in batch]
     elif stage == "requirements":
         roles = [member("requirements"), member("product")]
@@ -557,7 +591,9 @@ def stage_work(store, rid):
             if role["id"] not in {r["id"] for r in roles}:
                 roles.append(role)
     db.change(store, rid, "collaboration.started", {"roles": roles},
-              lambda s: s["stages"].setdefault(stage, {}).update(roles=roles, **({"architecture_topics": topics} if topics else {})))
+              lambda s: s["stages"].setdefault(stage, {}).update(roles=roles,
+                  **({"architecture_topics": topics} if topics else {}),
+                  **({"agenda": agenda} if batches else {})))
     discussion = copy.deepcopy(seed)
     seeded = bool(discussion)
     context["human_draft"] = stage_state.get("human_draft")
@@ -591,7 +627,7 @@ def stage_work(store, rid):
                     active_topics = [topic for topic in topics if topic["id"] in unresolved] or topics
                 discussion.extend(architecture_turns(store, rid, round_key, active_topics, shared, discussion))
             else:
-                discussion.extend(coordinated_turns(store, rid, round_key, batches, shared, discussion) if batches else
+                discussion.extend(coordinated_turns(store, rid, round_key, batches, shared, discussion, participants) if batches else
                                   collect_proposals(store, rid, round_key, participants, shared, discussion))
             if batches and discussion_round:
                 context["vote_results"] = vote_on_options(store, rid, round_key, batches, context, discussion)
@@ -601,7 +637,8 @@ def stage_work(store, rid):
                 continue  # One peer-review round is mandatory after independent designs.
             if any(r["outcome"] != "通过" for r in context.get("vote_results", [])):
                 continue
-            if draft["questions"] or not draft["disagreements"]:
+            if draft["questions"] or (not draft["disagreements"] and not any(
+                    d["disposition"] == "needs_evidence" for d in draft["decisions"])):
                 break
         # Artifact creation is idempotent across pause/resume.
         artifact_key = f"{prefix}:v{revision}:artifact"
@@ -740,7 +777,7 @@ def normalize_proposal(value, context):
 def validate_proposal(value, context):
     allowed = {proposal["id"] for proposal in context.get("reply_targets", [])}
     if context["discussion_round"] and not value.get("replies"):
-        raise ValueError("相互评议必须明确回应其他角色的实际提案")
+        raise ValueError("相互评议必须明确回应其他角色的实际提案。replies 不能为空，proposal_id 请原样复制：" + "、".join(sorted(allowed)))
     if any(reply["proposal_id"] not in allowed for reply in value.get("replies", [])):
         raise ValueError("回应引用须复制同伴提案的完整 ID。当前允许引用：" + "、".join(sorted(allowed)) if allowed else "本轮没有同伴提案，请返回空 replies 数组")
 
@@ -766,8 +803,20 @@ def detailed_design_work(store, rid):
     state = checkpoint(store, rid)
     epoch = state.get("planning_epoch", 1)
     context = dict(design_spec=state["spec"], approved_proposals=pm_handoff(state))
-    document = operation(store, rid, f"detailed_design:{epoch}", "write_design",
-                         lambda: call_model("detailed_design", context, member("architect")), member("architect"))
+    revision = next((a for a in reversed(state["answers"]) if a.get("action") == "revise_design"
+                     and a.get("epoch") == epoch), None)
+    if revision:
+        context.update(revision_note=revision["text"], previous_design=next(
+            (e["output"] for e in reversed(state["executions"])
+             if e["node_id"] == "write_design" and e["status"] == "succeeded"), None))
+
+    def write_design():
+        doc = call_model("detailed_design", context, member("architect"))
+        checks = (context["approved_proposals"] or {}).get("ui_acceptance")
+        if checks:
+            doc["ui_acceptance"] = checks
+        return doc
+    document = operation(store, rid, f"detailed_design:{epoch}", "write_design", write_design, member("architect"))
     db.change(store, rid, "detailed_design.created", mutate=lambda s:
               s.update(detailed_design=document, stage="planning" if s["stages"].get("architecture", {}).get("confirmed") else "architecture", status="ready"))
 

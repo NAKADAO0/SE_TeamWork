@@ -56,6 +56,8 @@ def pm_handoff(state):
         artifact = next((a for a in reversed(state["artifacts"]) if a["stage_id"] == stage and not a.get("superseded")), None)
         if not artifact or not info.get("confirmed"):
             raise ValueError("PM 规划需要已确认的需求与产品设计 Proposal")
+        if stage == "product" and info.get("draft", {}).get("ui_acceptance"):
+            packet["ui_acceptance"] = info["draft"]["ui_acceptance"]
         packet["proposals"].append({**{k: artifact[k] for k in ("stage_id", "version", "summary", "requirement_keywords", "product_keywords", "spec", "assumptions", "decisions", "vote_results") if k in artifact},
                                     "confirmation_note": info.get("confirmation_note", ""),
                                     "confirmed_at": info.get("confirmed_at"),

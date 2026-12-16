@@ -8,6 +8,8 @@ from .prompts import STAGES
 LAB1_TEAM = {
     "coordinator": ("协调 Agent", "主持议题、安排并行与接力任务并收束提案"),
     "product": ("产品 Agent", "明确目标人群、产品范围和排除项"),
+    "interaction": ("交互设计 Agent", "设计主任务页面的信息层级、布局、视觉规范和交互状态"),
+    "design_qa": ("设计 QA Agent", "对照需求检查产品初稿，为可用性、视觉一致性与异常恢复给出可验收的修正方案"),
     "requirements": ("需求 Agent", "提炼需求来源、业务规则和验收条件"),
     "planner": ("规划 Agent", "分析交付依赖、实施顺序与任务边界"),
     "developer": ("开发 Agent", "说明实现边界、技术风险与可行条件"),
@@ -24,7 +26,7 @@ def member(role_id):
 
 
 class Assignment(BaseModel):
-    role: Literal["product", "requirements", "planner", "developer", "tester", "delivery", "architect"]
+    role: Literal["product", "requirements", "planner", "developer", "tester", "delivery", "architect", "interaction", "design_qa"]
     task: str = Field(min_length=1, max_length=500)
 
 
@@ -87,6 +89,14 @@ def remember(state, execution):
 
 def message_ids(messages, stage):
     return [message["id"] for message in messages if message["stage"] == stage]
+
+
+def design_checks(proposals, decisions):
+    """Only accepted QA proposals are implementation constraints."""
+    accepted = {d["proposal_id"] for d in decisions if d["disposition"] == "accepted"}
+    return [section for post in proposals
+            if post["role"]["id"] == "design_qa" and post["id"] in accepted
+            for section in post.get("sections", [])]
 
 
 def model_context(state, context, role_id=None):

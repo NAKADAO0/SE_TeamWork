@@ -1,7 +1,7 @@
 """Prompts only for the new front-of-workflow collaboration roles."""
 import json
 
-VERSION = "studio-v9"
+VERSION = "studio-v10"
 STAGES = ("requirements", "product", "architecture")
 LABELS = {"requirements": "需求分析", "product": "产品设计", "architecture": "系统架构"}
 ROLES = {
@@ -49,6 +49,24 @@ def messages(kind, context, role=None):
         "review": SPEC + '\n你是独立审查者。检查范围守恒、基线一致、来源、可行性证据和本阶段完整性。返回 {"summary":"结论","passed":true,"issues":[{"id":"ISSUE-1","severity":"blocking|warning","category":"ordinary|scope|acceptance|constraint|technical","message":"问题","requires_user":false}]}。输入的 proposals 含实际提案原文，decisions 通过 proposal_id 引用它们。直接核对，不得忽略输入后声称来源不存在。问题确实存在才列出，阻断项存在时 passed 必须为 false。仅要求用户决定真正阻止本阶段推进的问题。普通改进建议 severity=warning 且 requires_user=false。需求范围或验收缺失、冲突需 requires_user=true。技术验证尚未完成必须保留为风险或后续验证任务，不能假装验证通过。',
     }
     instruction = BASE + instructions[kind]
+    if kind == "proposal" and role and role["id"] == "interaction":
+        instruction += ("\n围绕最高频的实际操作，具体描述首屏内容、视觉焦点、主次按钮、字号间距与色彩层级，"
+                        "给出适配目标平台的布局、键盘路径、缩放及空白、加载、失败、恢复状态。避免堆砌面板。无图形界面时只设计实际输入输出。")
+    if kind == "proposal" and role and role["id"] == "design_qa":
+        instruction += ("\n以 draft 为评审对象，按关键任务走查首屏、导航、信息密度、文字对比度、焦点与操作可达性、"
+                        "窗口缩小及错误恢复。replies 指明具体缺陷与风险。sections 只写项目专属、可直接落地的最终验收标准，"
+                        "每条包含场景、操作、可观察结果，关联真实需求。最多 5 条，每条不超过 180 字。"
+                        "无图形界面时检查实际输出的可读性。不得声称已看过截图或运行过程序。")
+    if kind == "proposal" and any(p["role"]["id"] == "design_qa" for p in context.get("reply_targets", [])):
+        instruction += "\n逐项回应设计 QA 意见，给出调整后的具体方案和不采纳的依据。"
+    if kind in ("synthesis", "review") and context.get("stage") == "product":
+        instruction += ("\n核对用户主任务是否能从入口走到反馈，将具体页面层级、视觉参数、异常恢复与可验证交互写入 design_items。"
+                        "设计 QA 的 sections 作为一组验收标准，全部适用才采纳，不适用时明确理由并将可用部分改写入页面设计。"
+                        "不得采纳与已确认范围冲突的建议。")
+    if kind == "detailed_design":
+        instruction += "\n把 approved_proposals.ui_acceptance 中的验收标准落实到对应页面、文件职责和流程异常分支，保持目标平台一致。"
+        instruction += ("技术栈字段按实际方案填写，示例值不能照抄。逐项核对存储方式与数据结构、依赖、文件清单是否一致，"
+                        "使用本地文件时 database 写实际文件格式。若有 previous_design，根据 revision_note 修订该稿，保留其他已确认约束，仍输出完整文档。")
     if context.get("roundtable"):
         instruction += "\n你在同一次项目圆桌中工作。roundtable_messages 是按时间排列的人类发言；结合其 stage、reply_to 和提案理解上下文，逐条落实新增的澄清、反例、约束和纠正，有冲突时列出待选择项。role_memory 是你此前公开发表过的观点，请交代哪些判断沿用、修正或已被新证据推翻。approved_outcomes 记录上游人工确认的结论及对你提案的处置。input_brief 的事实、假设和未决问题应分别处理，以 source 和已确认 baseline 为依据。首次发言独立陈述其依据，相互评议须写明对方哪一个具体论点影响了自己的方案，避免泛泛附和。"
         if context.get("stage") == "requirements" and context.get("input_brief"):

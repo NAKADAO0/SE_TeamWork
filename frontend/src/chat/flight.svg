@@ -1,0 +1,27 @@
+<svg viewBox="0 0 310 150" xmlns="http://www.w3.org/2000/svg" fill="none">
+  <defs>
+    <linearGradient id="a" x2=".6" y2="1"><stop stop-color="#b5cdff"/><stop offset="1" stop-color="#5262fa"/></linearGradient>
+    <linearGradient id="b" x1="1" y1="0" x2=".5" y2="1"><stop stop-color="#8b95ff"/><stop offset="1" stop-color="#414cf0"/></linearGradient>
+    <linearGradient id="c" x2=".8" y2=".5"><stop stop-color="#f5f8ff"/><stop offset="1" stop-color="#e8ebff"/></linearGradient>
+    <filter id="shadow" x="-50%" y="-50%" width="200%" height="220%"><feDropShadow dx="0" dy="7" stdDeviation="7" flood-color="#4656c6" flood-opacity=".14"/></filter>
+  </defs>
+  <path d="M17 102C67 120 87 80 76 72 50 54 59 124 135 99M180 48Q242 14 275 68C295 107 238 132 214 110" stroke="#a7aff6" stroke-width="1.3" stroke-dasharray="4 5" stroke-linecap="round"/>
+  <g filter="url(#shadow)">
+    <g transform="translate(44 33) rotate(-14)">
+      <rect width="35" height="42" rx="7" fill="url(#c)" stroke="#c8d3ff"/>
+      <path d="M9 12H19M9 20H26M9 27H23" stroke="#8497fa" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <g transform="translate(231 73) rotate(14)">
+      <rect width="41" height="38" rx="8" fill="#eff1ff" stroke="#c8d3ff"/>
+      <path d="M12 25V13M12 22C12 17 28 22 28 13" stroke="#7b82fa" stroke-width="2.4"/>
+      <g stroke="#7b82fa" stroke-width="2.6" fill="#fff"><circle cx="12" cy="26" r="3"/><circle cx="12" cy="11" r="3"/><circle cx="28" cy="11" r="3"/></g>
+    </g>
+    <path d="M96 67Q90 64 98 61L210 20Q217 18 215 26L185 123Q184 129 178 125L148 100 128 114 127 80Z" fill="url(#a)"/>
+    <path d="M127 80L212 22 144 90 128 114Z" fill="#3748c7"/>
+    <path d="M128 114L144 90 152 98Z" fill="#93a9ff"/>
+    <path d="M144 90L213 21Q217 19 215 26L185 123Q184 129 178 125Z" fill="url(#b)"/>
+    <path d="M128 79L211 23M145 90L212 23" stroke="#fff" stroke-opacity=".55" stroke-width="1.5"/>
+  </g>
+  <path d="M125 15Q126 27 137 28Q126 29 125 40Q124 29 113 28Q124 27 125 15M289 86Q289 94 297 95Q289 96 289 104Q288 96 280 95Q288 94 289 86" fill="#8192ff"/>
+  <g fill="#bec9ff"><circle cx="34" cy="61" r="3"/><circle cx="100" cy="116" r="3"/><circle cx="262" cy="27" r="3"/></g>
+</svg>

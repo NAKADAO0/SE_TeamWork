@@ -111,11 +111,14 @@ class HttpProvider:
             raise ProviderError("缺少环境变量：" + "、".join(missing))
         return cls(base, key, model, timeout=_env_int("PM_TIMEOUT", 180))
 
-    def complete(self, messages: list[dict]) -> str:
+    def complete(self, messages: list[dict], *, json_object: bool = False) -> str:
         self._usage_local.value = None
         payload = {"model": self.model, "messages": messages, "temperature": 0.2}
-        if urllib.parse.urlsplit(self.base_url).hostname in {"api.deepseek.com", "api.xiaomimimo.com"}:
+        host = urllib.parse.urlsplit(self.base_url).hostname
+        if host in {"api.deepseek.com", "api.xiaomimimo.com"}:
             payload["thinking"] = {"type": "disabled"}
+            if json_object:
+                payload["response_format"] = {"type": "json_object"}
         if self.max_tokens:
             payload["max_tokens"] = self.max_tokens
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")

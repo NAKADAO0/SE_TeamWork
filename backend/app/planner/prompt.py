@@ -88,6 +88,10 @@ def build_messages(spec: dict, template: dict, config: dict, proposal_handoff=No
     if (design.get("target_stack") or {}).get("backend") == "windows-desktop":
         system += (
             "\nWindows 桌面应用保留多个工作包。跨工作包的 target_files 和 test_files 不能有重复路径，"
+            "先按 repo_layout 为每个源文件确定唯一工作包，然后分配任务。每个小型应用最多为每个文件创建一个实现任务。"
+            "例如 MainForm.cs 只归界面包，Program.cs 只归入口包，Counter.cs 只归逻辑包，"
+            "SmokeTestRunner.cs 只归测试包（仅使用实际声明的路径）。入口包放在依赖的逻辑、界面和测试之后，"
+            "项目文件引用其他源码不代表负责修改它们。纯验收任务两个文件数组均为空，避免工作包循环依赖。"
             "包括不同 layer。需要读取或验证其他包产物时，用 depends_on 引用原任务，"
             "不重复声明文件。基座、独立模块和集成工作分别按真实依赖排程。"
             "单个工作包只准备自己负责的交付物，整个 WinForms 应用在所有工作包合并后统一构建并运行冒烟测试。"

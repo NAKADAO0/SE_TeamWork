@@ -402,7 +402,8 @@ export function mountExecutionWorkspace(root) {
       }
       if (key !== context?.key) {
         run = null;
-        view = "blueprint";
+        const params = new URLSearchParams(location.search);
+        view = next?.runId === params.get("run") && params.get("level") === "l2" ? "packages" : "blueprint";
         graph.reset();
         deliverState.preview = null;
         deliverState.previewError = "";

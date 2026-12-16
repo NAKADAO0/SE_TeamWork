@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import atexit
 import operator
+import os
 import threading
 import sqlite3
 from pathlib import Path
@@ -427,7 +428,10 @@ class LangGraphOrchestrator:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._batch_lock = threading.Lock()
-        path = Path(__file__).resolve().parents[2] / '.local' / 'langgraph_projection_checkpoints.sqlite3'
+        folder = Path(__file__).resolve().parents[2] / '.local'
+        if os.getenv("STUDIO_CHAT_SANDBOX") == "1":
+            folder = folder / 'chat-sandbox' / 'state'
+        path = folder / 'langgraph_projection_checkpoints.sqlite3'
         path.parent.mkdir(parents=True, exist_ok=True)
         self._checkpoint_connection = sqlite3.connect(path, check_same_thread=False)
         atexit.register(self._checkpoint_connection.close)

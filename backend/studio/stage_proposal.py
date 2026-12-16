@@ -60,6 +60,11 @@ def proposal_html(state, artifact):
         section("产品方案关键词", keywords)
         section("模块职责", [f"{m.get('id', '')} · {m.get('responsibility', '')}" for m in spec.get("modules", [])])
         section("产品设计", [f"{item.get('id', '')} · {item.get('description', '')}" for item in spec.get("design_items", [])])
+        checks = artifact.get("ui_acceptance", [])
+        draft = state.get("stages", {}).get("product", {}).get("draft") or {}
+        if "ui_acceptance" not in artifact and not artifact.get("superseded") and draft.get("spec") == spec:
+            checks = draft.get("ui_acceptance", [])
+        section("设计 QA · 界面验收标准", [f"{item['title']} · {item['content']}" for item in checks])
     section("约束", [c.get("detail") if isinstance(c, dict) else c for c in spec.get("constraints", [])])
     section("待验证假设", artifact.get("assumptions", []))
     proposals = {e["key"]: e for e in state["executions"] if e.get("role") and e.get("output")}
@@ -104,6 +109,11 @@ def detailed_design_html(state):
             )
             sections.append(f"<li><strong>术语定义</strong>：<ul>{term_items}</ul></li>")
         sections.append("</ul>")
+
+        if doc.get("ui_acceptance"):
+            sections.append("<h2>设计 QA · 界面验收标准</h2>")
+            for item in doc["ui_acceptance"]:
+                sections.append(f"<h3>{escape(item['title'])}</h3><p>{escape(item['content'])}</p>")
 
         sections.append("<h2>2. 模块概述</h2><ul>")
         sections.append(f"<li><strong>职责范围</strong>：{escape(overview['scope'])}</li>")

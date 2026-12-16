@@ -29,7 +29,8 @@ with TestClient(app) as client:
             expected=step.get('assert_json',step.get('expect_json',{}))
             if expected:
                 data=response.json()
-                ok=ok and all(data.get(k)==v for k,v in expected.items())
+                ok=ok and (all(data.get(k)==v for k,v in expected.items())
+                           if isinstance(data,dict) and isinstance(expected,dict) else data==expected)
             try:
                 data=response.json()
                 if isinstance(data,dict):
@@ -39,7 +40,9 @@ with TestClient(app) as client:
             except (ValueError,AttributeError,TypeError): pass
             passed=passed and ok
             details.append(dict(path=step['path'],status=response.status_code,passed=ok))
-        results.append(dict(name=scenario['name'],passed=passed and bool(details),steps=details,registered_routes=sorted({r.path for r in app.routes})))
+        routes = {r.path for r in app.routes if hasattr(r,'path')}
+        routes.update(app.openapi().get('paths',{}))
+        results.append(dict(name=scenario['name'],passed=passed and bool(details),steps=details,registered_routes=sorted(routes)))
 print('SMOKE_RESULT='+json.dumps(results))
 '''
 

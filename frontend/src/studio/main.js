@@ -1957,7 +1957,7 @@ try {
     : "模型尚未配置 · 可先创建运行";
   if (rid) {
     const stage = new URL(location.href).searchParams.get("stage");
-    await openRun(rid, { initialStage: stage === "architecture" ? stage : undefined });
+    await openRun(rid, { initialStage: ["architecture", "execution"].includes(stage) ? stage : undefined });
   }
 } catch (e) {
   notice("无法连接工作流服务：" + e.message);

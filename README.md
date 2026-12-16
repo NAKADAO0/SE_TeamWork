@@ -7,7 +7,13 @@
 
 ## 工作流控制台（新增主入口）
 
-运行 `python -m backend`（Python 3.11+），打开 <http://127.0.0.1:8010/frontend/studio.html>。
+运行 `python -m backend`（Python 3.11+），打开 <http://127.0.0.1:8010/> 进入对话工作台。默认使用正式数据库 .local/plans.sqlite3。经典工作台保留在 <http://127.0.0.1:8010/frontend/studio.html>。本机设置 STUDIO_CHAT_ENABLED=0 可恢复原入口。
+
+### 对话式 Studio 沙盒
+
+在已安装 `backend/requirements.txt` 的 Python 环境中运行 `python -m backend.chat_sandbox`，打开 <http://127.0.0.1:8015/>。可通过 `STUDIO_CHAT_PORT` 调整端口。沙盒复用本地模型配置，工作区、数据库、执行检查点与发布候选保存在 `.local/chat-sandbox/`。这是项目数据隔离，代码执行仍使用本机权限。
+
+在对话框发送项目目标。需求与产品方案均需人工确认，输入修改意见可退回重审。产品初稿由设计 QA Agent 走查，已采纳的界面验收标准随详细设计传给代码生成。打开「项目产物」可阅读文档、选择 DAG 节点查看依赖。确认执行计划后再启动真实代码生成与测试。验证交付环节可提交 Git 差异审查，正式包仍须人工批准当前提交。
 本机现有兼容环境可用 `.venv-new/bin/python -m backend`。主页主按钮已指向新入口，原 `/frontend/` 编排工作台继续保留。
 
 新控制台覆盖原始需求 / 规格导入、需求分析、产品设计、系统架构、原 PM 规划、原校验与编排、人工确认和计划导出。

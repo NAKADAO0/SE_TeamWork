@@ -10,7 +10,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field, StringConstraints, ValidationError
 
 from .workflow import transaction
-from .ai_code_review import generate_code_review
+from .ai_code_review import MAX_REVIEW_DIFF, generate_code_review
 from .app.planner.models import ProviderError
 
 Check = Literal["quality", "logic", "dependencies"]
@@ -33,7 +33,7 @@ class Submission(Snapshot):
     author: Name
     change_ref: Name
     mode: Literal['demo', 'live'] = 'demo'
-    diff: str | None = Field(default=None,max_length=28000)
+    diff: str | None = Field(default=None,max_length=MAX_REVIEW_DIFF)
 
 
 class Finding(BaseModel):
