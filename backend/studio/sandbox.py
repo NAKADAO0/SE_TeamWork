@@ -138,6 +138,10 @@ def command_args(command, preview=False):
     return args
 
 
+# Git scans sibling worktree metadata while adding a branch. Serialize registration only.
+_worktree_lock = threading.Lock()
+
+
 class Sandbox:
     def __init__(self, root):
         self.root = Path(root).resolve()
@@ -212,15 +216,17 @@ class Sandbox:
     def worktree(self, lane):
         safe_name(lane)
         target = self.root / '.worktrees' / lane
-        if not target.exists():
-            self.git('worktree', 'add', '-b', f'feat/{lane}', str(target), 'main')
+        with _worktree_lock:
+            if not target.exists():
+                self.git('worktree', 'add', '-b', f'feat/{lane}', str(target), 'main')
         return Sandbox(target)
 
     def remove_worktree(self, lane):
         target = (self.root / '.worktrees' / safe_name(lane)).resolve()
         target.relative_to(self.root / '.worktrees')
-        self.git('worktree', 'remove', '--force', str(target))
-        self.git('branch', '-D', f'feat/{lane}')
+        with _worktree_lock:
+            self.git('worktree', 'remove', '--force', str(target))
+            self.git('branch', '-D', f'feat/{lane}')
 
     def merge(self, lane):
         lane = safe_name(lane)
