@@ -1,5 +1,7 @@
 """Run queries and explicit commands. Browsing never changes execution."""
 import json
+import os
+from backend.chat_mode import chat_enabled
 from typing import Any, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from fastapi.responses import HTMLResponse, PlainTextResponse
@@ -48,7 +50,7 @@ def record_review(state, stage, action, note):
             stage=stage, action=action, note=note, version=artifact["version"], timestamp=db.now()))
 
 class Command(BaseModel):
-    action: Literal["start", "resume", "step", "pause", "confirm", "answer", "replan", "accept_risk", "extend_clarification", "reassess", "compile"]
+    action: Literal["start", "resume", "step", "pause", "confirm", "answer", "replan", "revise_design", "accept_risk", "extend_clarification", "reassess", "compile"]
     expected_sequence: int = Field(ge=1)
     note: str = Field(default="", max_length=12000)
     target_stage: Literal["requirements", "product", "architecture"] | None = None
@@ -70,6 +72,7 @@ class DslNodeUpdate(BaseModel):
 
 
 class OrchestrationHitlBody(BaseModel):
+    defer_resume: bool = False
     task_id: str = Field(min_length=1, max_length=80)
     file_path: str = Field(default="", max_length=255)
     line_number: int = Field(default=1, ge=1, le=50000)
@@ -105,6 +108,9 @@ def definitions():
 def studio_router(store, workflow, delivery):
     router = APIRouter(prefix="/studio", tags=["Observable workflow"])
     adapter = PlanningAdapter(workflow, delivery)
+    if chat_enabled():
+        from .iteration_api import iteration_router
+        router.include_router(iteration_router(store, adapter))
 
     @router.post("/samples/wechat/load", status_code=201)
     def load_wechat_sample():
@@ -124,7 +130,15 @@ def studio_router(store, workflow, delivery):
 
     @router.get("/runs")
     def runs():
-        return [{key: s[key] for key in ("id", "status", "stage", "updated_at", "sequence")} | {"product": s["spec"].get("product", "未命名项目")} for s in db.list_runs(store)]
+        summaries = []
+        for s in db.list_runs(store):
+            summary = {key: s[key] for key in ("id", "status", "stage", "updated_at", "sequence")}
+            name = s["spec"].get("product")
+            if not name and s.get("roundtable") and s.get("input_mode") == "requirements":
+                name = s.get("source", "").strip().partition("\n")[0][:32].strip()
+            summaries.append(dict(summary, product=name or "未命名项目", project_id=s.get('project_id', s['id']),
+                                  version=s.get('version', 0)))
+        return summaries
 
     @router.post("/runs", status_code=201)
     def create(body: NewRun, background: BackgroundTasks):
@@ -215,6 +229,11 @@ def studio_router(store, workflow, delivery):
 
     @router.put("/runs/{rid}/orchestration-dsl")
     def update_orchestration_dsl(rid: str, body: DslNodeUpdate):
+        if chat_enabled():
+            if body.custom_nodes or body.custom_edges:
+                raise HTTPException(422, '工作台仅接受已注册的可执行节点，请使用三级编排')
+            if core_for(store).read(rid):
+                raise HTTPException(409,'已启动的编排不可修改')
         def mutate(state):
             cfg = state.setdefault("orchestration_config", {})
             if body.node_id and isinstance(body.config, dict):
@@ -286,9 +305,11 @@ def studio_router(store, workflow, delivery):
         core = core_for(store)
         if core.read(rid):
             try:
-                core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number)
+                pending = core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number)
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
+            if body.defer_resume:
+                return pending
             background.add_task(core.execute, rid)
             return {"status": "running", "thread_id": f"execution:{rid}"}
         raise HTTPException(409,'尚无真实执行；请先启动执行。仅预览批注请使用 orchestration-preview-hitl')
@@ -353,7 +374,7 @@ def studio_router(store, workflow, delivery):
         status = state["status"]
         stage = state["stage"]
         launch = False
-        if action in ("start", "resume", "step", "answer", "replan", "extend_clarification") and not live_llm_env_ready():
+        if action in ("start", "resume", "step", "answer", "replan", "revise_design", "extend_clarification") and not live_llm_env_ready():
             raise HTTPException(503, "请先配置 PM_BASE_URL、PM_API_KEY、PM_MODEL，再启动真实 Agent")
         if action == "compile":
             if stage != "confirmation" or status != "awaiting_confirmation" or body.config is None:
@@ -389,6 +410,8 @@ def studio_router(store, workflow, delivery):
                 s.update(status="running", pause_requested=False, error=None, step_remaining=1 if action == "step" else None)
                 launch = True
             elif action == "confirm":
+                if chat_enabled() and stage == "requirements" and not body.note.strip():
+                    raise HTTPException(422, "请填写需求文档的人工审核意见")
                 human_decision = (s.get("roundtable") and stage in ("requirements", "product")
                                   and status in ("needs_input", "needs_resolution")
                                   and bool(s["stages"].get(stage, {}).get("draft")))
@@ -432,6 +455,20 @@ def studio_router(store, workflow, delivery):
                     s.update(status="complete")
                 else:
                     raise HTTPException(409, "此阶段不能确认")
+            elif action == "revise_design":
+                if (stage != "architecture" or status != "ready" or not s.get("coordinated")
+                        or not s.get("detailed_design") or s.get("imported_design") or s.get("plan_ref")
+                        or not s["stages"].get("product", {}).get("confirmed")):
+                    raise HTTPException(409, "仅在产品确认后、架构讨论开始前可单独修订详细设计")
+                if not body.note.strip():
+                    raise HTTPException(422, "请说明详细设计需要修订的内容")
+                epoch = s.get("planning_epoch", 1) + 1
+                s["answers"].append(dict(stage_id="detailed_design", text=body.note.strip(),
+                                         action=action, epoch=epoch, timestamp=db.now()))
+                s.pop("detailed_design")
+                s.update(stage="detailed_design", status="running", planning_epoch=epoch,
+                         step_remaining=None, pause_requested=False, error=None)
+                launch = True
             elif action == "reassess":
                 reassess_stage(s)
             elif action == "accept_risk":

@@ -39,7 +39,7 @@ export function BlueprintNode({ data, selected }) {
         onSelect?.();
       }}
     >
-      <Handle type="target" position={Position.Left} className="rf-handle-dot" />
+      {data.ports ?? <Handle type="target" position={Position.Left} className="rf-handle-dot" />}
 
       <div className="rf-card-head">
         <span
@@ -52,7 +52,7 @@ export function BlueprintNode({ data, selected }) {
           {node.status ? (
             <span className="rf-bp-status-chip" data-status={statusDotKey}>
               <i className="rf-status-dot" data-status={statusDotKey} />
-              {NODE_STATUS_LABELS[nodeStatus] || nodeStatus}
+              {data.statusLabel ?? (NODE_STATUS_LABELS[nodeStatus] || nodeStatus)}
             </span>
           ) : null}
           {node.custom ? <span className="rf-custom-tag">自定义</span> : null}
@@ -96,6 +96,7 @@ export function BlueprintNode({ data, selected }) {
         </div>
       ) : null}
 
+      {data.footer}
       {isCompound ? (
         <div className={`rf-bp-fanout-cta${fanoutCompleted ? " is-done" : ""}`}>
           {fanoutCompleted ? (
@@ -131,7 +132,7 @@ export function BlueprintNode({ data, selected }) {
         </div>
       ) : null}
 
-      <Handle type="source" position={Position.Right} className="rf-handle-dot" />
+      {!data.ports && <Handle type="source" position={Position.Right} className="rf-handle-dot" />}
     </div>
   );
 }

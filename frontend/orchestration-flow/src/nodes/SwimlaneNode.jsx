@@ -21,12 +21,12 @@ function effectiveLaneStatus(progress, lane) {
 
 export function SwimlaneNode({ data, selected }) {
   const { index, group, lane, run, batchIndexMap, isCollapsed, isSelected, selectedTaskId, onSelectGroup, onSelectTask, onToggleCollapse } = data;
-  const progress = workstreamProgress(group, run);
+  const progress = data.progress ?? workstreamProgress(group, run);
   const laneTasksById = new Map((lane?.tasks ?? []).map((t) => [t.id, t]));
-  const laneStatus = effectiveLaneStatus(progress, lane);
+  const laneStatus = data.status ?? effectiveLaneStatus(progress, lane);
   const stMeta = STATUS_META[laneStatus] ?? STATUS_META.waiting;
   const pct = progress.total ? Math.round((progress.complete / progress.total) * 100) : 0;
-  const sandbox = lane?.sandbox?.worktree ?? `wt/${group.id.toLowerCase()}`;
+  const sandbox = data.badge ?? lane?.sandbox?.worktree ?? `wt/${group.id.toLowerCase()}`;
 
   const retryCountTotal = (lane?.tasks ?? []).reduce((acc, t) => acc + (t.retry?.count ?? 0), 0);
 
@@ -39,18 +39,18 @@ export function SwimlaneNode({ data, selected }) {
         onSelectGroup?.();
       }}
     >
-      <Handle type="target" position={Position.Left} className="rf-handle-dot" />
+      {data.ports ?? <Handle type="target" position={Position.Left} className="rf-handle-dot" />}
 
       <div className="rf-card-head">
         <div className="rf-lane-ident">
           <span className="rf-lane-num">{String(index + 1).padStart(2, "0")}</span>
           <code className="rf-lane-id">{group.id}</code>
-          <span className="rf-sandbox-badge" title="独立 Git Worktree 沙箱">{sandbox}</span>
+          <span className="rf-sandbox-badge" title={data.badge ?? "独立 Git Worktree 沙箱"}>{sandbox}</span>
         </div>
         <div className="rf-card-head-right">
           <span className="rf-status-pill" data-status={laneStatus}>
             <i className="rf-status-dot" data-status={laneStatus} />
-            {stMeta.label}
+            {data.statusLabel ?? stMeta.label}
           </span>
           <button
             type="button"
@@ -70,7 +70,7 @@ export function SwimlaneNode({ data, selected }) {
 
       <div className="rf-lane-progress">
         <div className="rf-lane-progress-meta">
-          <span>{progress.total} 子任务{retryCountTotal ? ` · 自愈重试 ${retryCountTotal}` : ""}</span>
+          <span>{progress.total} 子任务{data.schedule}{retryCountTotal ? ` · 自愈重试 ${retryCountTotal}` : ""}</span>
           <strong>{progress.complete} / {progress.total} · {pct}%</strong>
         </div>
         <div className="rf-segments">
@@ -81,6 +81,7 @@ export function SwimlaneNode({ data, selected }) {
         </div>
       </div>
 
+      {data.beforeTasks}
       {isCollapsed ? (
         <div className="rf-lane-collapsed-bar">
           <span>已折叠 {progress.total} 个小任务</span>
@@ -96,7 +97,7 @@ export function SwimlaneNode({ data, selected }) {
           </button>
         </div>
       ) : (
-        <div className="rf-subtask-list">
+        data.taskContent ?? <div className="rf-subtask-list">
           {progress.tasks.map((t) => {
             const meta = laneTasksById.get(t.id);
             const eff = effectiveTaskStatus(t, meta);
@@ -108,7 +109,7 @@ export function SwimlaneNode({ data, selected }) {
               <button
                 key={t.id}
                 type="button"
-                className={`rf-subtask-chip nodrag${focused ? " is-focused" : ""}`}
+                className={`rf-subtask-chip${data.ports ? "" : " nodrag"}${focused ? " is-focused" : ""}`}
                 data-status={eff}
                 onClick={(e) => {
                   e.stopPropagation();
@@ -131,7 +132,8 @@ export function SwimlaneNode({ data, selected }) {
         </div>
       )}
 
-      <Handle type="source" position={Position.Right} className="rf-handle-dot" />
+      {data.footer}
+      {!data.ports && <Handle type="source" position={Position.Right} className="rf-handle-dot" />}
     </div>
   );
 }

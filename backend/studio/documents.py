@@ -237,6 +237,7 @@ def _overview_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         lines.append("暂无交互条目记录。")
     lines.append("")
 
+    lines.extend(_ui_checks(draft))
     arch_art = _latest_artifact(state, "architecture")
     lines.append("## 4. 架构演进与技术约束")
     if arch_art:
@@ -256,6 +257,16 @@ def _overview_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
     return "\n".join(lines), ready, list(keywords)
 
 
+def _ui_checks(document):
+    checks = document.get("ui_acceptance") or []
+    if not checks:
+        return []
+    lines = ["## 设计 QA · 界面验收标准", ""]
+    for item in checks:
+        lines.extend([f"### {item['title']}", "", item["content"], ""])
+    return lines
+
+
 def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
     product = _product_name(state)
     doc = state.get("detailed_design")
@@ -273,6 +284,7 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         f"> {doc.get('summary', '')}",
         "",
     ]
+    lines.extend(_ui_checks(doc))
     if doc.get("introduction"):
         intro = doc["introduction"]
         overview = doc.get("overview") or {}

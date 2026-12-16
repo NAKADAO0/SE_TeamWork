@@ -172,6 +172,12 @@ internal class Program {
             (directory / "Studio-candidate.zip").write_bytes(package)
         with zipfile.ZipFile(io.BytesIO(package)) as archive:
             self.assertEqual(archive.read("artifacts/StudioApp.exe")[:2], b"MZ")
+        with self.assertRaises(ValueError):
+            core.reopen_review("RUN-WINDOWS-DAG", "wrong-commit")
+        core.reopen_review("RUN-WINDOWS-DAG", result["report"]["commit_sha"])
+        reopened = core.execute("RUN-WINDOWS-DAG")
+        self.assertEqual(reopened["status"], "awaiting_approval")
+        self.assertFalse(reopened["report"])
 
     def test_real_failure_reflection_then_passes(self):
         core = self.engine(FakeModel(fail_first=True))

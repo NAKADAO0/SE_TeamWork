@@ -27,6 +27,8 @@ def _load_dotenv(path: Path) -> None:
 def main() -> None:
     _load_dotenv(ROOT / ".env")
     host = os.environ.get("HOST", "127.0.0.1")
+    if host in ("127.0.0.1", "localhost"):
+        os.environ.setdefault("STUDIO_CHAT_ENABLED", "1")
     port = int(os.environ.get("PORT", "8010"))
     uvicorn.run("backend.api:app", host=host, port=port)
 

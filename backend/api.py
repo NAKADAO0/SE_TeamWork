@@ -1,5 +1,6 @@
 from contextlib import asynccontextmanager
 import os
+from backend.chat_mode import chat_enabled
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -117,17 +118,20 @@ def create_app(path=None, planner=None, validator=None, compiler=None):
         return RedirectResponse(f"/frontend/{query}")
 
     # 同源静态资源托管：一条 uvicorn 命令即可完整运行前端工作台、图谱与后端接口
+    if chat_enabled():
+        @app.get("/", include_in_schema=False)
+        def chat_home():
+            return RedirectResponse("/frontend/chat.html")
+
     for page in ("index.html", "graph.html", "examples.html", "guide.html"):
         page_path = ROOT / page
         if page_path.exists():
-            route = "/" if page == "index.html" else f"/{page}"
-
             def _make_handler(target=page_path):
                 return lambda: FileResponse(target)
 
-            app.add_api_route(route, _make_handler(), methods=["GET"], include_in_schema=False)
-            if page == "index.html":
-                app.add_api_route("/index.html", _make_handler(), methods=["GET"], include_in_schema=False)
+            app.add_api_route(f"/{page}", _make_handler(), methods=["GET"], include_in_schema=False)
+            if page == "index.html" and not chat_enabled():
+                app.add_api_route("/", _make_handler(), methods=["GET"], include_in_schema=False)
 
     for folder, html_mode in (("frontend", True), ("demo", False), ("examples", False), ("templates", False)):
         folder_path = ROOT / folder

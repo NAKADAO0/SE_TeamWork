@@ -153,10 +153,11 @@ class Sandbox:
             raise RuntimeError(result.stderr or result.stdout)
         return result.stdout.strip() if strip else result.stdout
 
-    def initialize(self):
+    def initialize(self, create_ignore=True):
         if not (self.root / '.git').exists():
             self.git('init', '-b', 'main')
-            (self.root / '.gitignore').write_text('.worktrees/\n__pycache__/\n.pytest_cache/\n*.sqlite3\n*.db\n.preview.log\n.gradle/\n**/build/\n.execution-metrics/\n', encoding='utf8')
+            if create_ignore:
+                (self.root / '.gitignore').write_text('.worktrees/\n__pycache__/\n.pytest_cache/\n*.sqlite3\n*.db\n.preview.log\n.gradle/\n**/build/\n.execution-metrics/\n', encoding='utf8')
         exclude = self.root / '.git/info/exclude'
         existing = exclude.read_text(encoding='utf8') if exclude.exists() else ''
         required = ('.execution-metrics/', '.studio-delivery/', '**/target/', '.worktrees/', '.gradle/', '**/build/')
@@ -200,7 +201,8 @@ class Sandbox:
             if path.suffix.lower() in ('.png', '.ico') and content.startswith('base64:'):
                 path.write_bytes(base64.b64decode(content[7:], validate=True))
             else:
-                path.write_text(content, encoding='utf8')
+                # Browser edits and Windows clients may already contain CRLF.
+                path.write_text(content.replace('\r\n', '\n'), encoding='utf8')
 
     def commit(self, message):
         self.git('add', '--all')
@@ -277,7 +279,7 @@ class Sandbox:
                 resolve_file(self.root, name)
             args = [args[0], '-m','coverage','run','--rcfile='+os.devnull,'--branch',
                     '--data-file='+str(metrics/'coverage'),
-                    '--include='+','.join(coverage_files or ['app/*']), '-m','pytest', *args[3:]]
+                    '--include='+','.join(coverage_files or ['app/*']), '-m','pytest', *args[3:], '-rA']
         proc = subprocess.Popen(args, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=os.name != 'nt', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0)
         chunks = queue.Queue()
@@ -378,7 +380,7 @@ class Sandbox:
         with tempfile.TemporaryDirectory(prefix="studio-exe-test-") as directory:
             env = dict(clean_env(), STUDIO_APP_DATA=directory)
             commands = [
-                [str(compiler), "/nologo", "/codepage:65001", "/reference:System.Runtime.Serialization.dll", "/target:winexe", "/out:" + str(output), *(str(self.root / path) for path in sources)],
+                [str(compiler), "/nologo", "/utf8output", "/codepage:65001", "/reference:System.Runtime.Serialization.dll", "/target:winexe", "/out:" + str(output), *(str(self.root / path) for path in sources)],
                 [str(output), "--smoke-test"],
             ]
             logs = {"stdout": "", "stderr": ""}

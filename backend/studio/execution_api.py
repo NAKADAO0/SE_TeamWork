@@ -3,11 +3,13 @@ import asyncio
 import hashlib
 import io
 import json
+import os
+from backend.chat_mode import chat_enabled
 from pathlib import Path
 import threading
 from contextlib import closing
 
-from fastapi import APIRouter, HTTPException, Request, Query
+from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field, ValidationError
 
@@ -123,6 +125,7 @@ def real_projection(store, rid, dsl):
 
 
 class ExecuteBody(BaseModel):
+    flow_digest: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
     max_retries: int = Field(default=2, ge=0, le=5)
     timeout: int = Field(default=60, ge=1, le=300)
     token_budget: int = Field(default=4000, ge=256, le=16000)
@@ -135,6 +138,29 @@ class PauseBody(BaseModel):
     note: str = Field(default="", max_length=500)
 
 
+class LaneSettings(BaseModel):
+    token_budget: int = Field(default=16000, ge=256, le=16000)
+    max_retries: int = Field(default=2, ge=0, le=5)
+    timeout: int = Field(default=60, ge=1, le=300)
+
+
+class DispatchSettings(BaseModel):
+    parallelism: int = Field(default=4, ge=1, le=4)
+    qa_budget: int = Field(default=3, ge=0, le=3)
+
+
+def sandbox_options(state, plan, options):
+    config = state.get('orchestration_config', {})
+    if 'token_budget' not in config.get('BP-PARSE', {}) and options.get('token_budget') == 4000:
+        options['token_budget'] = 16000
+    options.update(DispatchSettings.model_validate(config.get('BP-FANOUT', {})).model_dump())
+    options['lane_config'] = {w['id']: LaneSettings.model_validate(config[w['id']]).model_dump(exclude_unset=True)
+                              for w in plan['workstreams'] if w['id'] in config}
+    if state.get('iteration'):
+        options['iteration'] = state['iteration']
+    return options
+
+
 def execution_router(store):
     router = APIRouter(prefix='/studio/runs/{rid}', tags=['Real execution'])
 
@@ -142,6 +168,52 @@ def execution_router(store):
         storage.read(store, rid)
         value = core_for(store)
         return value
+
+    def compile_canvas(state, plan, options, cfg):
+        from .flow import compile_flow
+        from .execution_core import android_build_plan
+        design = state['detailed_design']
+        try:
+            return compile_flow(android_build_plan(design, plan), design, options, cfg)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(422, '编排定义无效：'+str(exc)) from exc
+
+    @router.get('/workflow')
+    def flow(rid: str):
+        engine = core(rid)
+        state = storage.read(store,rid)
+        saved = engine.read(rid)
+        frozen = (saved.get('options') or {}).get('flow')
+        if saved and not frozen:
+            return dict(legacy=True,locked=True)
+        if not frozen:
+            plan = _load_plan_bundle(state, store)['plan']
+            if not plan:
+                raise HTTPException(409,'需先生成任务计划')
+            opts = sandbox_options(state,plan,{})
+            frozen = compile_canvas(state,plan,opts,state.get('flow_config',{}))
+        return dict(**frozen, locked=bool(saved),sequence=state['sequence'])
+
+    @router.put('/workflow')
+    def save_flow(rid: str, body: dict, request: Request):
+        from .iteration_api import require_local
+        require_local(request)
+        if not chat_enabled():
+            raise HTTPException(403,'请启用对话工作台')
+        engine = core(rid)
+        with _init_lock:
+            thread=store._execution_threads.get(rid)
+            if engine.read(rid) or (thread and thread.is_alive()):
+                raise HTTPException(409,'运行已锁定，请新建版本')
+            state = storage.read(store,rid)
+            if body.get('sequence') != state['sequence']:
+                raise HTTPException(409,'计划已更新，请刷新')
+            plan = _load_plan_bundle(state,store)['plan']
+            cfg = body.get('config')
+            compiled = compile_canvas(state,plan,sandbox_options(state,plan,{}),cfg)
+            updated = storage.change(store,rid,'workflow.updated',dict(digest=compiled['digest']),
+                                     lambda s:s.update(flow_config=cfg),state['sequence'])
+            return dict(**compiled,locked=False,sequence=updated['sequence'])
 
     def launch(rid, body):
         engine = core(rid)
@@ -167,6 +239,11 @@ def execution_router(store):
         options.update(body.model_dump(exclude_unset=True))
         try:
             options = ExecuteBody.model_validate({k:v for k,v in options.items() if k != 'scope_paths'}).model_dump() | ({'scope_paths':options['scope_paths']} if 'scope_paths' in options else {})
+            if chat_enabled():
+                sandbox_options(state, plan, options)
+                options['flow'] = compile_canvas(state,plan,options,state.get('flow_config',{}))
+                if body.flow_digest and body.flow_digest != options['flow']['digest']:
+                    raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')
         except ValidationError as exc:
             raise HTTPException(422, '蓝图执行配置不合法：'+str(exc)) from exc
         if not options.get('verify_command'):
@@ -187,6 +264,8 @@ def execution_router(store):
             thread = store._execution_threads.get(rid)
             if thread and thread.is_alive():
                 raise HTTPException(409,'执行已启动')
+            if storage.read(store,rid)['sequence'] != state['sequence']:
+                raise HTTPException(409,'配置已变化，请重新执行')
             thread = threading.Thread(target=work, daemon=True)
             store._execution_threads[rid] = thread
             thread.start()
@@ -211,6 +290,9 @@ def execution_router(store):
         state = engine.read(rid)
         if not state:
             raise HTTPException(404, '尚未启动真实执行')
+        worker = getattr(store, '_execution_threads', {}).get(rid)
+        if worker and worker.is_alive() and state.get('status') == 'failed' and not state.get('last_error'):
+            state['status'] = 'running'
         # Prompt and context are bounded and contain no server credential values.
         return dict(state=state, checkpoints=engine.history(rid))
 
@@ -305,9 +387,13 @@ def execution_router(store):
             raise HTTPException(409, '集成未通过，不能提交审查')
         state = storage.read(store, rid)
         ref, report = state['plan_ref'], result['report']
+        if chat_enabled():
+            from .iteration_api import checked_report
+            checked_report(engine, rid, (state.get('architecture_checkpoint') or {}).get('commit_sha'))
         diff = report['diff']
-        if len(diff) > 28000:
-            raise HTTPException(422, '真实 diff 超过现有审查接口 28000 字符限制，已保留完整差异；请分批审查，不截断提交')
+        from ..ai_code_review import MAX_REVIEW_DIFF
+        if len(diff) > MAX_REVIEW_DIFF:
+            raise HTTPException(422, f'真实 Git Diff 超过审查预算 {MAX_REVIEW_DIFF} 字符，已保留完整差异')
         from ..review import review_router, Submission, Snapshot
         routes = {(route.path, method): route.endpoint for route in review_router(store).routes for method in route.methods}
         current = routes[('/plans/{pid}/review', 'GET')](ref['plan_id'], ref['revision'])['current']
@@ -315,5 +401,25 @@ def execution_router(store):
         submitted(ref['plan_id'], Submission(revision=ref['revision'], commit_sha=report['commit_sha'],
                   previous_sha=(current or {}).get('commit_sha'), author='Execution Core', change_ref=rid, mode='live', diff=diff))
         return routes[('/plans/{pid}/review/ai', 'POST')](ref['plan_id'], Snapshot(revision=ref['revision'], commit_sha=report['commit_sha']))
+
+    @router.post('/execution-review/reopen', status_code=202)
+    def reopen_review(rid: str, background: BackgroundTasks):
+        from ..review import review_router
+
+        engine = core(rid)
+        ref = storage.read(store, rid).get('plan_ref')
+        if not ref:
+            raise HTTPException(409, '缺少审查计划')
+        read_review = next(route.endpoint for route in review_router(store).routes if 'GET' in route.methods)
+        review = read_review(ref['plan_id'], ref['revision'])
+        current = review.get('current') or {}
+        if review.get('stale') or current.get('mode') != 'live' or current.get('status') != 'changes_requested':
+            raise HTTPException(409, '当前版本没有真实审查返工要求')
+        try:
+            engine.reopen_review(rid, current['commit_sha'])
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from exc
+        background.add_task(engine.execute, rid)
+        return dict(status='running')
 
     return router

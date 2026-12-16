@@ -107,6 +107,17 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(received)
         self.assertTrue(all(packet == latest["requirements_handoff"] for packet in received))
 
+    def test_chat_sandbox_entry_preserves_classic_studio(self):
+        with patch.dict("os.environ", {"STUDIO_CHAT_SANDBOX":"1"}):
+            with TestClient(create_app(Path(self.temp.name) / "chat.sqlite3")) as client:
+                response = client.get("/")
+                self.assertEqual(response.url.path, "/frontend/chat.html")
+                self.assertEqual(client.get("/index.html").status_code, 200)
+                self.assertEqual(client.get("/frontend/studio.html").status_code, 200)
+                self.assertEqual(client.get("/studio/runs").json(), [])
+                client.post("/studio/runs", json={"source":"灵感笔记，做给谁用待讨论。","roundtable":True,"coordinated":False})
+                self.assertIn("灵感笔记", client.get("/studio/runs").json()[0]["product"])
+
     def test_non_chat_answer_requires_new_spec_and_independent_review(self):
         spec = dict(product="实验室储物柜", requirements=[
             dict(id="LOCKER-7", goal="归还钥匙后处理柜位", acceptance="归还后更新记录"),
@@ -283,6 +294,104 @@ class StudioTests(unittest.TestCase):
         state = self.command(rid, "confirm")
         self.assertEqual((state["stage"],state["status"]), ("product","awaiting_confirmation"),state.get("error"))
         self.assertEqual(self.client.get("/studio/runs/"+rid+"/proposals/product").status_code,200)
+
+    def test_design_qa_inspects_draft_then_owner_responds_and_passes_criteria_to_codegen(self):
+        def meeting(kind, context, role=None):
+            if kind == "input_brief":
+                return dict(summary="预约", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            if kind == "agenda":
+                return dict(summary="讨论", batches=[[dict(role="product", task="流程"), dict(role="tester", task="测试")]])
+            if kind == "detailed_design":
+                return dict(title="预约详细设计", summary="预约")
+            result = model(kind, context, role)
+            if kind == "proposal" and role["id"] == "design_qa":
+                if not context.get("draft"):
+                    raise ValueError("设计 QA 缺少初稿")
+                result["sections"] = [dict(title="预约表单", content="冲突时保留已选日期并聚焦时间框。", requirement_ids=["R1"])]
+            return result
+
+        self.mock.side_effect = meeting
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        state = self.command(rid, "confirm")
+        self.assertEqual(state["status"], "awaiting_confirmation", state.get("error"))
+        posts = state["stages"]["product"]["discussion"]
+        self.assertEqual([p["role"]["id"] for p in posts], ["product", "interaction", "design_qa", "product"])
+        self.assertEqual(posts[-1]["replies"][0]["proposal_id"], posts[-2]["id"])
+        self.assertEqual({e["role"]["id"] for e in state["executions"] if e["stage_id"] == "requirements"
+                          and e.get("role")}, {"requirements", "product", "coordinator"})
+        state = self.command(rid, "confirm")
+        self.assertEqual(state["detailed_design"]["ui_acceptance"][0]["content"], "冲突时保留已选日期并聚焦时间框。")
+        self.assertIn("冲突时保留已选日期并聚焦时间框。", self.client.get(f"/studio/runs/{rid}/proposals/product").text)
+        for doc in ("overview_design", "detailed_design"):
+            response = self.client.get(f"/studio/runs/{rid}/documents/{doc}")
+            self.assertIn("冲突时保留已选日期并聚焦时间框。", response.text)
+
+        def rewrite(kind, context, role=None):
+            return {"title":"预约详细设计", "summary":context["revision_note"]}
+
+        self.mock.side_effect = rewrite
+        updated = self.command(rid, "revise_design", note="使用 XML，不引入数据库")
+        self.assertEqual(updated["stage"], "architecture")
+        self.assertEqual(updated["detailed_design"]["summary"], "使用 XML，不引入数据库")
+        self.assertEqual(updated["detailed_design"]["ui_acceptance"], state["detailed_design"]["ui_acceptance"])
+        self.assertEqual(updated["stages"]["product"], state["stages"]["product"])
+        self.assertEqual(updated["stages"]["requirements"], state["stages"]["requirements"])
+        self.assertEqual(updated["review_history"], state["review_history"])
+        self.assertEqual(self.client.get(f"/studio/runs/{rid}?sequence={state['sequence']}").json()["detailed_design"],
+                         state["detailed_design"])
+
+    def test_design_revision_cannot_skip_product_or_reopen_execution(self):
+        rid = self.create()
+        for stage,status in (("product","awaiting_confirmation"),("confirmation","complete"),("architecture","running")):
+            state = storage.change(PlanStore(self.path),rid,"test",mutate=lambda s:s.update(
+                stage=stage,status=status,coordinated=True,detailed_design={"title":"旧方案"}))
+            r = self.client.post(f"/studio/runs/{rid}/commands",json={
+                "action":"revise_design","expected_sequence":state["sequence"],"note":"修订"})
+            self.assertEqual(r.status_code,409)
+
+    def test_rejected_design_notes_do_not_become_ui_constraints(self):
+        from backend.studio.roundtable import design_checks
+        posts = [{"id": key, "role": {"id": "design_qa"}, "sections": [{"title": key}]}
+                 for key in ("bad", "open", "ok")]
+        decisions = [{"proposal_id": key, "disposition": outcome}
+                     for key, outcome in (("bad", "rejected"), ("open", "needs_evidence"), ("ok", "accepted"))]
+        self.assertEqual(design_checks(posts, decisions), [{"title": "ok"}])
+
+    def test_only_unresolved_owner_returns_for_third_round(self):
+        def meeting(kind, context, role=None):
+            if kind == "input_brief":
+                return dict(summary="预约", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            result = model(kind, context, role)
+            if kind == "synthesis" and len(context["proposals"]) == 4:
+                result["decisions"][-1]["disposition"] = "needs_evidence"
+                result["disagreements"] = ["补充产品范围依据"]
+            return result
+        self.mock.side_effect = meeting
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        state = self.read(rid)
+        self.assertEqual([p["role"]["id"] for p in state["stages"]["requirements"]["discussion"]
+                          if ":d2:" in p["id"]], ["product"])
+
+    def test_only_unresolved_options_are_voted_on_again(self):
+        def meeting(kind, context, role=None):
+            if kind == "input_brief":
+                return dict(summary="预约", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            if kind == "ballot":
+                return dict(summary="投票", votes=[
+                    dict(motion=m["id"], choice=1 if m["issue"]=="时段" or context.get("vote_results") else 0,
+                         reason="采用一小时时段") for m in context["motions"]])
+            result = model(kind, context, role)
+            if kind == "proposal" and not context["discussion_round"]:
+                result["alternatives"] = dict(issue="时段" if role["id"]=="product" else "提醒",
+                                              options=["方案一","方案二"])
+            return result
+        self.mock.side_effect = meeting
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        state = self.read(rid)
+        ballots = [e["output"]["votes"] for e in state["executions"] if ":d2:vote:" in e["key"]]
+        self.assertEqual([len(votes) for votes in ballots], [1,1])
+        self.assertEqual({r["issue"]:r["winner"] for r in state["stages"]["requirements"]["draft"]["vote_results"]},
+                         {"时段":1,"提醒":1})
 
     def test_intake_normal_entry_and_requirements_handoff(self):
         group = "给班级做一个 Android 群聊应用，首版只支持文字消息。"
@@ -941,6 +1050,17 @@ class StudioTests(unittest.TestCase):
             ],
         }).model_dump(by_alias=True)
         html = detailed_design_html({"spec": {"product": "订单系统"}, "detailed_design": sample})
+        design = dict(sample, ui_acceptance=[{"title":"焦点顺序","content":"提交后返回订单列表 <test>"}])
+        self.assertIn("提交后返回订单列表 &lt;test&gt;", detailed_design_html({"detailed_design":design}))
+        # Exercise the HTTP payload as well as the output schema. Free text
+        # from this provider can contain invalid quotes in long specifications.
+        with patch.dict("os.environ", {"PM_BASE_URL":"https://api.xiaomimimo.com/v1", "LLM_PROVIDER":"http"}), \
+                patch("urllib.request.urlopen") as request:
+            reply = {"choices":[{"message":{"content":json.dumps(sample)}}]}
+            request.return_value.__enter__.return_value.read.return_value = json.dumps(reply).encode()
+            self.assertEqual(call_model("detailed_design", {}), sample)
+            body = json.loads(request.call_args.args[0].data)
+            self.assertEqual(body.get("response_format"), {"type":"json_object"})
         for expected in ("1. 引言", "2. 模块概述", "3. 数据结构设计", "4. 接口设计", "5. 处理流程与核心逻辑", "<th>字段名</th>", "<code>BIGINT</code>", "POST /api/v1/orders"):
             self.assertIn(expected, html)
 
