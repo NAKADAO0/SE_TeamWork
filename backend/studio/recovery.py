@@ -1,5 +1,10 @@
 """Sandbox-only scheduling. Readiness and UI share a single dependency calculation."""
+import hashlib
+import json
+import re
 from pathlib import PurePosixPath
+
+from .iterations import ask
 
 
 def schedule(state, deps):
@@ -31,10 +36,6 @@ def schedule(state, deps):
             reserved[key] = files
     return ready, waits
 
-import hashlib
-import json
-import re
-from .iterations import ask
 
 
 def digest(value):
@@ -152,8 +153,7 @@ def verified_commit(core,state,sandbox,revision,summary):
     parent=sandbox.git('rev-parse','HEAD')
     if digest([digest(contract(state)),sandbox.diff(),parent])!=revision:
         raise ValueError('审查后代码或契约发生变化，必须复验')
-    record(core,run,lane,'precommit',revision,dict(parent=parent,tests=summary,
-           tree=sandbox.git('write-tree') if not sandbox.git('status','--porcelain') else None))
+    record(core,run,lane,'precommit',revision,dict(parent=parent,tests=summary))
     sha=sandbox.commit('Verified workstream '+lane+' ['+revision+']')
     record(core,run,lane,'verified',revision,dict(commit=sha,rollback=parent,
            tests={k:summary.get(k) for k in ('exit_code','verification','passed','failed','coverage','checked_files')},

@@ -1,5 +1,8 @@
 import pytest
 
+from backend.studio import recovery
+from test_execution_core import blueprint, FakeModel
+
 from backend.studio.execution_core import ExecutionCore
 
 
@@ -36,8 +39,6 @@ def test_file_conflict_is_not_independent(engine,monkeypatch):
     s['plan']['tasks'][-1]['target_files']=['stock.py']
     assert engine._route(s)=='human'
 
-from backend.studio import recovery
-from test_execution_core import blueprint, FakeModel
 
 
 class Reviewed(FakeModel):
@@ -176,7 +177,6 @@ def test_partial_retest_does_not_clear_sibling(engine):
 
 
 def test_wrong_fixture_goes_to_qa_without_editing_source(engine):
-    from backend.studio.sandbox import Sandbox
     import json
     class TestRepair:
         def complete(self,messages):
@@ -257,3 +257,16 @@ def test_context_contains_bounded_original_passage():
     assert any('PMS stock' in row['text'] for row in rows)
     assert sum(len(row['text']) for row in rows)<=9000
     assert all(text.startswith(row['text'],row['offset']) for row in rows)
+
+
+def test_sandbox_decision_rechecks_same_snapshot(engine):
+    engine.provider=Reviewed()
+    engine.provider.high=True
+    s=engine.execute('decision',*blueprint(),dict(recovery=True))
+    event=next(x for x in s['recovery_log'] if x['kind']=='review')
+    assert s['status']=='awaiting_approval'
+    recovery.decide(engine,'decision',event['lane'],event['revision'],True)
+    engine.provider.high=False
+    result=engine.execute('decision')
+    assert result['status']=='complete',result['recovery_log'][-2:]
+    assert result['report']['passed']
