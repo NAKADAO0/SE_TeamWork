@@ -331,3 +331,31 @@ def test_line_reference_resolves_exact_source_or_fails():
     for invalid in ("@2", "@5", "@1-3", "value 16", " "):
         with pytest.raises(ValueError):
             resolve_reference(raw, invalid)
+
+
+def test_execution_contract_revision_preserves_scope_and_checks_business_results():
+    from copy import deepcopy
+    from backend.studio.runtime import revise_execution_contract
+
+    api = dict(name="order", method="POST", path="/orders")
+    step = dict(method="POST", path="/orders", json={"qty": 2},
+                expect_status=200, assert_json={"stock": 8})
+    previous = dict(
+        title="inventory", summary="preserve", introduction=dict(purpose="sale"),
+        overview=dict(scope="stock"), interfaces=[dict(**api, output_result="stock")],
+        entities=[dict(name="order", fields=[dict(name="n", type="int", description="quantity")])],
+        flows=[dict(name="sale", steps=["submit"])], target_stack=dict(backend="windows-desktop"),
+        repo_layout=[dict(path="src/Db.cs", role="backend", owner_module="M1", responsibility="Db")],
+        api_contracts=[api], db_ddl=[dict(table="orders", sql="create table orders(n int)")],
+        smoke_scenarios=[dict(name=str(i), steps=[deepcopy(step)]) for i in range(3)])
+    patch = {k: deepcopy(previous[k]) for k in ("repo_layout", "target_stack", "smoke_scenarios")}
+    patch["repo_layout"][0]["responsibility"] = "Db.Save(int n)"
+    assert revise_execution_contract(previous, patch)["summary"] == "preserve"
+    with pytest.raises(ValueError, match="仅返回"):
+        revise_execution_contract(previous, dict(patch, summary="replace"))
+    patch["smoke_scenarios"][0]["steps"][0]["assert_json"] = {}
+    with pytest.raises(ValueError, match="断言"):
+        revise_execution_contract(previous, patch)
+    patch["repo_layout"][0]["owner_module"] = "M2"
+    with pytest.raises(ValueError, match="遗漏"):
+        revise_execution_contract(previous, patch)
