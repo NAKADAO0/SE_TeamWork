@@ -73,6 +73,8 @@ class DslNodeUpdate(BaseModel):
 
 class OrchestrationHitlBody(BaseModel):
     defer_resume: bool = False
+    checkpoint: str | None = None
+    recheck: bool = False
     task_id: str = Field(min_length=1, max_length=80)
     file_path: str = Field(default="", max_length=255)
     line_number: int = Field(default=1, ge=1, le=50000)
@@ -308,7 +310,7 @@ def studio_router(store, workflow, delivery):
         core = core_for(store)
         if core.read(rid):
             try:
-                pending = core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number)
+                pending = core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number, body.recheck, body.checkpoint)
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
             if body.defer_resume:

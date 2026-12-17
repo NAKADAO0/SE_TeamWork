@@ -960,6 +960,9 @@ class ExecutionCore:
             raise ValueError('运行中不能修改文件，请等待门禁暂停')
         try:
             state = self.read(rid)
+            if state['options'].get('recovery') and checkpoint:
+                if any(x['kind']=='takeover' and x['revision']==checkpoint and x['task']==task_id for x in state['recovery_log']):
+                    raise ValueError('该操作已提交，请刷新')
             if checkpoint and checkpoint!=state.get('checkpoint_id'):
                 raise ValueError('检查点已变化，请刷新')
             if state.get('status') != 'awaiting_approval':
@@ -974,6 +977,11 @@ class ExecutionCore:
                 lane_sandbox.git('merge', '--no-edit', 'main')
             cfg = self.config(rid, lane['id'])
             worker = self.worker.get_state(cfg).values
+            if state['options'].get('recovery'):
+                if not worker or state['lanes'].get(lane['id'],{}).get('status') not in ('awaiting_approval','merged'):
+                    raise ValueError('请选择可接管的任务')
+                if edited_code is not None and file_path in worker['lane']['gate_tests']:
+                    raise ValueError('冻结测试需要先变更契约')
             if edited_code is not None:
                 sandbox = self.workspace(rid).worktree(lane['id'])
                 sandbox.write_files([dict(path=file_path, content=edited_code)], worker['lane']['allowed_files'])
