@@ -707,6 +707,8 @@ class ExecutionCore:
         file_gate = s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design']) or lane.get('deferred')
         if s.get('error'):
             result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr=s['error'])
+        elif file_gate and guarded and not lane['allowed_files']:
+            result = sandbox.run(verification_command(s['design'],s['options']),s['options']['timeout'],callback)
         elif file_gate:
             missing = [path for path in lane['allowed_files'] if not resolve_file(sandbox.root, path).is_file()]
             result = dict(exit_code=1 if missing else 0, passed=0, failed=len(missing), coverage=None,

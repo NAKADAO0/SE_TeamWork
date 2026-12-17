@@ -135,6 +135,8 @@ internal class Program {
 
         class WindowsModel:
             def complete(self, messages):
+                if 'Code Review Agent' in messages[0]['content']:
+                    return json.dumps(dict(passed=True,risk='normal',reason='fixture'))
                 payload = json.loads(messages[1]["content"])
                 task = payload["task"]
                 calls.append(task["id"])
@@ -147,7 +149,7 @@ internal class Program {
                 ]})
 
         core = self.engine(WindowsModel())
-        result = core.execute("RUN-WINDOWS-DAG", design, plan, {"max_retries": 0})
+        result = core.execute("RUN-WINDOWS-DAG", design, plan, {"max_retries": 0, "recovery": True})
         artifact_dir = os.environ.get("STUDIO_WINDOWS_CI_ARTIFACTS")
         if artifact_dir:
             directory = Path(artifact_dir)
