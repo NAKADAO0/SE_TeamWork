@@ -90,3 +90,102 @@ def save(job):
 def record(job,action,reason,**evidence):
     job['events'].append(dict(time=datetime.now(timezone.utc).isoformat(),action=action,reason=reason,**evidence))
     save(job)
+
+
+def verify(job,box,node,stage,tests):
+    code,log=command(box.root,sys.executable,'-m','pytest','-q','-rA',*tests,test=True)
+    ok=code==0 and bool(re.search(r'\b[1-9]\d* passed',log))
+    if stage=='red':
+        ok=code==1 and 'FAILED ' in log and 'ERROR collecting' not in log
+    record(job,stage,node['id'],passed=ok,exit_code=code,tests=tests,log=log[-5500:],
+           tree=box.git('rev-parse','HEAD'),diff=box.git('diff','--stat'))
+    return ok,log[-2400:]
+
+
+def model(job,node,role,prompt,context):
+    def usage(data):
+        record(job,role,node['id'],usage=data)
+    return ask(None,prompt,dict(goal=node['goal'],**context),usage)
+
+
+def commit(box,paths,title):
+    if set(box.git('diff','--name-only').splitlines())!=set(paths) or box.git('ls-files','--others','--exclude-standard'):
+        raise ValueError('变更文件越界或没有有效修改')
+    box.git('diff','--check')
+    box.git('add','--',*paths)
+    box.git('commit','-m',title,'--',*paths)
+    return box.git('rev-parse','HEAD')
+
+
+def execute_feature(job,box,n):
+    src,test=n['source'],n['test']
+    read=lambda f: resolve_file(box.root,f).read_text(encoding='utf8')
+    n['status']='testing'
+    record(job,'Router',n['id']+' 输入已就绪，先执行基线测试',deps=n['deps'])
+    if not verify(job,box,n,'baseline',[test])[0]:
+        raise ValueError('基线失败，暂停修改')
+    result=model(job,n,'QA Agent','仅输出 JSON {"code":"..."}。为 pytest 文件追加独立回归测试，覆盖需求的正反例。只定义新的 test_ 函数，复用已有辅助函数，不改旧测试，不执行外部命令。代码必须能直接追加到文件。',
+                 dict(source=read(src),tests=read(test)))
+    code=result['code'].strip()
+    if not code.startswith('def test_') or len(code)>5000:
+        raise ValueError('QA 未生成有效测试函数')
+    resolve_file(box.root,test).write_text(read(test).rstrip()+'\n\n\n'+code+'\n',encoding='utf8')
+    ok,feedback=verify(job,box,n,'red',[test])
+    if not ok:
+        raise ValueError('未复现预期失败，暂停并检查测试')
+    n['test_commit']=commit(box,[test],'test: '+n['goal'][:70])
+    n['status']='implementing'
+    for attempt in range(3):
+        record(job,'Router',n['id']+' '+('旧版失败已复现，冻结测试并分派实现' if not attempt else '仅重试当前功能，保留测试与前序提交'),attempt=attempt+1)
+        result=model(job,n,'DEV Agent','仅修改指定 source 文件，按失败测试做最小实现，不改测试、禁止绕过校验。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。片段尽量短，不包含无关代码。',
+                     dict(path=src,source=read(src),tests=read(test),failure=feedback))
+        try:
+            apply_edits(box,[src],result['edits'])
+        except ValueError as exc:
+            feedback=str(exc)
+            continue
+        ok,feedback=verify(job,box,n,'green',[test])
+        if ok:
+            break
+    else:
+        raise ValueError('修复预算耗尽，需要人工处理')
+    n['commit']=commit(box,[src],'fix: '+n['goal'][:70])
+    n['status']='done'
+    record(job,'commit',n['id'],commit=n['commit'],diff=box.git('diff',n['test_commit']+'^','HEAD','--stat'))
+
+
+def run(job):
+    try:
+        box=checkout(job)
+        record(job,'Router','增量开发模板 · 逐个验证功能，每项最多三轮修复',base=job['base'])
+        done=set()
+        while len(done)<len(job['nodes']):
+            ready=[n for n in job['nodes'] if n['id'] not in done and set(n['deps'])<=done]
+            if not ready:
+                raise ValueError('任务依赖无法满足')
+            execute_feature(job,box,ready[0])
+            done.add(ready[0]['id'])
+        job['head']=box.git('rev-parse','HEAD')
+        tests=sorted({n['test'] for n in job['nodes']}|{'tests/test_agent_routes.py','tests/test_sandbox_flow.py'})
+        if not verify(job,box,dict(id='集成'),'regression',tests)[0] or box.git('status','--porcelain'):
+            raise ValueError('回归未通过或工作区发生变化')
+        job['status']='verified'
+        record(job,'Gate','回归通过',commit=job['head'],diff=box.git('diff',job['base'],'HEAD')[:18000])
+        if job['publish']:
+            publish(job,box)
+    except Exception as exc:
+        job['status']='blocked'
+        record(job,'阻断',str(exc)[:1200])
+
+
+def publish(job,box):
+    if box.git('rev-parse','HEAD')!=job['head'] or binding()!=job['remote']:
+        raise ValueError('提交或仓库已变化')
+    if command(box.root,'git','ls-remote','origin','refs/heads/main')[1].split()[0]!=job['base']:
+        raise ValueError('远端基线已更新，请重新验证')
+    command(box.root,'git','push','origin','HEAD:refs/heads/'+job['branch'])
+    repo=job['remote'].split('github.com/')[1]
+    job['pr']=command(box.root,'gh','pr','create','--repo',repo,'--head',job['branch'],'--base','main',
+                      '--title',job['title'],'--body','由 SE Studio 增量流水线生成。已验证旧版测试失败、实现修复和集成回归。\n\n'+'\n'.join('- '+n['goal'] for n in job['nodes']))[1].splitlines()[-1]
+    job['status']='ci'
+    record(job,'PR',job['pr'])
