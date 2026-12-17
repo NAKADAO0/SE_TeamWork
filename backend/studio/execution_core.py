@@ -20,6 +20,7 @@ from .sandbox import uses_maven, verification_command
 from .codegen import contract_synthesizer, module_coder
 from .codegen.context_retriever import retrieve
 from .codegen.reflector import reflect
+from .codegen.policy import project_policy
 from .agent_routes import run_route
 from . import collaboration
 from .flow import execute_check, reconcile, lane_ledger, execution_trace
@@ -306,6 +307,8 @@ class ExecutionCore:
             else:
                 self.validate(design, plan)
                 opts = dict(options or {})
+                if opts.get("recovery"):
+                    opts["project_policy"] = project_policy(design)
                 if opts.get("flow"):
                     opts["collaboration_enabled"]=True
                 opts['max_retries'] = max(0, min(int(opts.get('max_retries', 2)), 5))
@@ -605,6 +608,8 @@ class ExecutionCore:
         if s['design']['target_stack'].get('backend') == 'windows-desktop':
             context['available_signatures'] = '\n'.join(signatures)[:10000]
         context['directory_tree'] = [name for name in layout if resolve_file(sandbox.root,name).exists()]
+        if 'project_policy' in s['options']:
+            context['project_policy'] = s['options']['project_policy']
         return dict(context=context)
 
     def _generate(self,s):

@@ -18,7 +18,7 @@ class CodeOutput(BaseModel):
 
 
 def messages(task, context, constraints, design, feedback=None):
-    asset_rule = ''
+    asset_rule = ' 遵循 context.project_policy 的所有适用规则。' if context.get('project_policy') else ''
     if design.get('target_stack',{}).get('backend')=='fastapi':
         asset_rule += (' 基座只定义入口和契约，业务依赖必须延迟导入；严格实现 repo_layout 中的职责与各模块约定签名。'
                        '仅对 allowed_files 列出的文件各返回一个对象。若为测试包，测试 FastAPI TestClient 对外接口，'

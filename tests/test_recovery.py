@@ -283,3 +283,39 @@ def test_xml_handoff_rejects_sqlite_default_and_missing_csharp():
     doc['repo_layout']=[dict(path='app/App.csproj')]
     with pytest.raises(ValueError,match='src/'):
         recovery.check_design(spec,doc)
+
+
+def test_same_review_cannot_reroll_rejection(engine):
+    import json
+    from backend.studio.codegen.policy import project_policy
+
+    class Reviewer:
+        calls = 0
+
+        def complete(self, messages):
+            self.calls += 1
+            payload = json.loads(messages[1]['content'])
+            assert payload['contract']['policy']['rules']['STYLE']
+            assert payload['shared']['available_signatures']
+            return json.dumps(dict(passed=False, risk='normal', owner='DEV',
+                                   reason='wrong sign', suggestion='add back stock',
+                                   retest='simulate save failure'))
+
+    engine.provider = Reviewer()
+    data = dict(run_id='same', design={}, context={'available_signatures': 'class Stock'},
+                options={'project_policy': project_policy({})},
+                lane=dict(id='L', tasks=[dict(id='T')], allowed_files=['x.py'], gate_tests=[]))
+    diff = [dict(file_path='x.py', status='M', after_lines=['n -= 1'])]
+    for _ in range(2):
+        with pytest.raises(ValueError, match='add back stock.*simulate save failure'):
+            recovery.review(engine, data, diff, dict(parent='base'))
+    assert engine.provider.calls == 1
+    assert recovery.history(engine, 'same')[-1]['reused_from']
+    data['options']['project_policy']['version'] += 1
+    with pytest.raises(ValueError, match='wrong sign'):
+        recovery.review(engine, data, diff, dict(parent='base'))
+    assert engine.provider.calls == 2
+    data['context']['available_signatures'] = 'class StockV2'
+    with pytest.raises(ValueError, match='wrong sign'):
+        recovery.review(engine, data, diff, dict(parent='base'))
+    assert engine.provider.calls == 3

@@ -87,7 +87,7 @@ def contract(state):
     return dict(tasks=lane['tasks'],files=sorted(lane['allowed_files']),tests=lane['gate_tests'],
                 api=digest(state['design'].get('api_contracts',[])),
                 workflow=state['options'].get('flow',{}).get('digest'),
-                checks=['scope','review','integration'],policy=1,
+                checks=['scope','review','integration'],policy=state['options'].get('project_policy', 1),
                 acceptance=state['options'].get('flow',{}).get('lanes',{}).get(lane['id'],{}).get(
                     'policy',dict(tier='deterministic')))
 
@@ -117,14 +117,25 @@ def review(core,state,changes,tests):
             findings.append(d['file_path']+' 存在批量删除操作')
         for start in range(0,max(len(code),1),16000):
             chunks.append(dict(path=d['file_path'],status=d['status'],offset=start,code=code[start:start+16000]))
-    reviews=[]
-    for chunk in chunks or [None]:
-        data=ask(core.provider,
-            '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
-            '仅在有具体证据时阻断，分片外的定义不能假定缺失。输出 JSON '
-            '{"passed":true,"risk":"normal|high","reason":"依据含条款和位置","owner":"DEV|QA|架构"}。',
-            dict(contract=spec,change=chunk,planned_tests=spec['tests']),
-            lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
+    shared = {key: state.get('context', {}).get(key, '') for key in
+              ('available_signatures', 'directory_tree')}
+    shared['changed_files'] = [d['file_path'] for d in changes]
+    shared['stack'] = state['design'].get('target_stack', {})
+    review_key = digest([revision, shared, 'review-v2'])
+    prior = next((e for e in reversed(history(core,run))
+                  if e['lane'] == lane and e['kind'] == 'review'
+                  and e.get('review_key') == review_key), None)
+    reviews = []
+    for index, chunk in enumerate(chunks or [None]):
+        if prior:
+            data = prior['reviews'][index]
+        else:
+            data=ask(core.provider,
+                '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
+                '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。分条指出预期与实际，给出修复和复验方法。输出 JSON '
+                '{"passed":true,"risk":"normal|high","reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
+                dict(contract=spec,change=chunk,planned_tests=spec['tests'],shared=shared),
+                lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
         if not isinstance(data,dict) or type(data.get('passed')) is not bool or data.get('risk') not in ('normal','high') or not str(data.get('reason') or '').strip():
             raise ValueError('独立审查结果无效')
         reviews.append(data)
@@ -132,12 +143,19 @@ def review(core,state,changes,tests):
             findings.append(str(data['reason'])[:600])
     failed=next((r for r in reviews if not r['passed']),None)
     evidence=dict(contract=spec,contract_hash=version,diff_hash=digest(changes),
+                  review_key=review_key, reused_from=prior['seq'] if prior else None,
                   files=[d['file_path'] for d in changes],reviews=reviews,risks=findings,
                   parent=tests['parent'],
                   outcome='rejected' if failed else 'approval' if findings else 'reviewed')
     record(core,run,lane,'review',revision,evidence)
     if failed:
-        raise ValueError({'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}.get(failed.get('owner'),'审查未通过')+' '+str(failed['reason'])[:800])
+        details = []
+        for item in reviews:
+            if not item['passed']:
+                details.append(' · '.join(str(item[k])[:800] for k in
+                               ('owner','reason','suggestion','retest') if item.get(k)))
+        category = {'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}
+        raise ValueError(category.get(failed.get('owner'),'审查未通过')+' '+'\n'.join(details)[:12000])
     if findings:
         decision=next((x for x in reversed(history(core,run)) if x['lane']==lane and
                        x['kind']=='decision' and x['revision']==revision),None)
