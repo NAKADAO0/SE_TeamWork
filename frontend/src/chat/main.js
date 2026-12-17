@@ -455,6 +455,7 @@ async function refreshCanvas() {
                   task_steps: execution.task_steps,
                   qa: execution.qa,
                   failures: execution.lane_failures,
+                  waiting: execution.waiting,
                 }
               : {},
           },
@@ -537,6 +538,7 @@ window.addEventListener("message", (e) => {
     });
   }
   if (e.data?.kind === "canvas-ready") refreshCanvas();
+  if (e.data?.kind === "open-recovery") $("recovery-button")?.click();
   if (e.data?.kind === "change-view") openCanvas(e.data.view === "packages" ? "l2" : "l1");
   if (e.data?.kind === "dsl-updated") refresh(data.run.id);
 });
