@@ -781,9 +781,10 @@ class ExecutionCore:
                 route='retry'
             else:
                 route='takeover'
-            result.update(route=route,category=category,owner=owner)
+            result.update(route=route,category=category,owner=owner,
+                          diagnostics=reflect(result, [])['diagnostics'])
             recovery.record(self,rid,lane['id'],'route',revision or '',dict(
-                owner=owner,category=category,route=route,attempt=s['retry_count']+1,
+                owner=owner,category=category,route=route,diagnostics=result['diagnostics'],attempt=s['retry_count']+1,
                 reason=(result.get('stderr') or result.get('stdout') or '')[-900:]))
         if status=='passed':
             self._step(s,'commit','done',commit)
