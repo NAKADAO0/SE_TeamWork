@@ -148,6 +148,11 @@ def call_model(kind, context, role=None):
     selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
     provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
     conversation = messages(kind, context, role)
+    if kind == "detailed_design" and os.getenv("STUDIO_CHAT_SANDBOX")=="1":
+        conversation[0]["content"] += (
+            "如为 Windows 单 EXE，明确声明实际 database，test_command 为 studio-windows verify。"
+            "只编译 src/ 下 C# 5 源码，全部合成一个 WinExe，仅一个 Main，冒烟用内置断言。"
+            "禁止依赖额外 MSBuild 步骤、外部测试框架及未嵌入的资源。按文件定义固定公开接口与共享类型。")
     if kind == "proposal" and context.get("discussion_round") and context.get("reply_targets"):
         targets = [item["id"] for item in context["reply_targets"]]
         conversation[0]["content"] += (
@@ -182,6 +187,9 @@ def call_model(kind, context, role=None):
         try:
             schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
             value = schema.model_validate_json(extract_json(raw)).model_dump(by_alias=True)
+            if kind == "detailed_design" and os.getenv("STUDIO_CHAT_SANDBOX")=="1":
+                from .recovery import check_design
+                check_design(context["design_spec"],value)
             if kind == "proposal":
                 normalize_proposal(value, context)
                 validate_proposal(value, context)

@@ -281,3 +281,18 @@ def approve_patch(core,state,root,allowed,edits,issues):
         raise ValueError('补丁独立审查未通过，请接管对应泳道')
     if root.git('rev-parse','HEAD')!=baseline or root.git('status','--porcelain'):
         raise ValueError('审查期间基线已改变，停止写入')
+
+
+def check_design(spec, document):
+    stack=document['target_stack']
+    if stack['backend']!='windows-desktop':
+        return
+    baseline=json.dumps(spec.get('requirements',[]),ensure_ascii=False).lower()
+    if ('xml' in baseline and 'sqlite' not in baseline and
+            re.search(r'本地.{0,8}xml|xml.{0,8}(持久化|保存|存储|重启)',baseline) and
+            'xml' not in stack['database'].lower()):
+        raise ValueError('需求指定本地 XML，target_stack.database 必须明确填写 xml，不可沿用默认 SQLite')
+    if stack['test_command'].strip()!='studio-windows verify':
+        raise ValueError('Windows 测试命令须为 studio-windows verify')
+    if not any(row['path'].startswith('src/') and row['path'].endswith('.cs') for row in document['repo_layout']):
+        raise ValueError('Windows 编译器只编译 src/ 下的 .cs 源文件，请提供应用与冒烟测试源码')

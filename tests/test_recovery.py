@@ -270,3 +270,16 @@ def test_sandbox_decision_rechecks_same_snapshot(engine):
     result=engine.execute('decision')
     assert result['status']=='complete',result['recovery_log'][-2:]
     assert result['report']['passed']
+
+
+def test_xml_handoff_rejects_sqlite_default_and_missing_csharp():
+    spec={'requirements':[dict(goal='使用本地 XML 持久化')]}
+    doc=dict(target_stack=dict(backend='windows-desktop',database='sqlite',test_command='studio-windows verify'),
+             repo_layout=[dict(path='src/Program.cs')])
+    with pytest.raises(ValueError,match='XML'):
+        recovery.check_design(spec,doc)
+    doc['target_stack']['database']='xml'
+    recovery.check_design(spec,doc)
+    doc['repo_layout']=[dict(path='app/App.csproj')]
+    with pytest.raises(ValueError,match='src/'):
+        recovery.check_design(spec,doc)
