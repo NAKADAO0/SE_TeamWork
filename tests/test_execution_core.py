@@ -180,6 +180,13 @@ internal class Program {
         reopened = core.execute("RUN-WINDOWS-DAG")
         self.assertEqual(reopened["status"], "awaiting_approval")
         self.assertFalse(reopened["report"])
+        core.hitl("RUN-WINDOWS-DAG", "T2", "src/Like.cs", source["src/Like.cs"] + " // corrected")
+        corrected = core.execute("RUN-WINDOWS-DAG")
+        self.assertEqual(corrected["status"], "complete", corrected.get("last_error"))
+        checks = [e for e in corrected["recovery_log"]
+                  if e["lane"] == "WP4" and e["kind"] == "verified"]
+        self.assertEqual(len(checks), 2)
+        self.assertNotEqual(checks[0]["revision"], checks[1]["revision"])
 
     def test_real_failure_reflection_then_passes(self):
         core = self.engine(FakeModel(fail_first=True))

@@ -288,7 +288,9 @@ class ExecutionCore:
                             for key in _pending_lanes(pending[0])
                         }
                         state = snap.values
-                        if state['design']['target_stack'].get('backend') == 'fastapi' and 'qa_budget' in state['options']:
+                        backend = state['design']['target_stack'].get('backend')
+                        if ((backend == 'fastapi' and 'qa_budget' in state['options'])
+                                or (backend == 'windows-desktop' and state['options'].get('recovery'))):
                             deps = self._deps(state)
                             for key in _affected_checks(state['plan'], deps, set(updates['lanes'])):
                                 if state['lanes'].get(key, {}).get('status') in ('merged','awaiting_approval'):
@@ -520,13 +522,16 @@ class ExecutionCore:
                             max_retries=s['options']['max_retries'], status='running')
         cfg = self.config(s['run_id'], lane['id'])
         previous = self.worker.get_state(cfg)
+        readonly = not allowed and (web or (
+            s['design']['target_stack'].get('backend') == 'windows-desktop'
+            and s['options'].get('recovery')))
+        if readonly and previous.values:
+            # Both interrupted and completed checks must see the corrected main.
+            sandbox.git('merge', '--ff-only', 'main')
         if previous.next:
             worker_input = None
         elif previous.values:
-            if web and not allowed:
-                # Downstream read-only verification reopens against the corrected baseline.
-                sandbox.git('merge', '--ff-only', 'main')
-            elif previous.values.get('status') == 'passed':
+            if not readonly and previous.values.get('status') == 'passed':
                 result = previous.values
                 return dict(lanes={lane['id']: self._lane_result(result, sandbox)})
             # HITL has updated state; a fresh bounded attempt retains its feedback.
@@ -1039,6 +1044,6 @@ def _affected_checks(plan, deps, changed):
     targets = {t['id'] for t in plan['tasks'] if t.get('target_files')}
     checks = {w['id'] for w in plan['workstreams'] if not targets.intersection(w['task_ids'])}
     affected = set(changed)
-    while added := {k for k in checks - affected if deps[k] & affected}:
+    while added := {k for k in deps.keys() - affected if deps[k] & affected}:
         affected.update(added)
-    return affected - changed
+    return (affected - changed) & checks
