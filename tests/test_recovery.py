@@ -359,3 +359,23 @@ def test_execution_contract_revision_preserves_scope_and_checks_business_results
     patch["repo_layout"][0]["owner_module"] = "M2"
     with pytest.raises(ValueError, match="遗漏"):
         revise_execution_contract(previous, patch)
+
+
+def test_terminal_check_cycle_preserves_writes_and_task_dependencies():
+    from backend.app.planner.workstreams import route_terminal_checks
+    groups = [dict(id="QA", task_ids=["smoke", "check"]),
+              dict(id="BUILD", task_ids=["program", "build"])]
+    tasks = [
+        dict(id="smoke", target_files=["Smoke.cs"]),
+        dict(id="program", target_files=["Program.cs"]),
+        dict(id="build", depends_on=[dict(task_id="smoke")]),
+        dict(id="check", kind="verification", depends_on=[dict(task_id="program")]),
+    ]
+    result = route_terminal_checks(groups, tasks)
+    assert result[0]["task_ids"] == ["smoke"]
+    assert result[1]["task_ids"] == ["program", "build", "check"]
+    assert groups[0]["task_ids"] == ["smoke", "check"]
+    assert route_terminal_checks(result, tasks) == result
+    tasks[-1]["target_files"] = ["Verifier.cs"]
+    with pytest.raises(ValueError, match="成环"):
+        route_terminal_checks(groups, tasks)

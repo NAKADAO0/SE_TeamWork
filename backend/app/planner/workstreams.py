@@ -58,7 +58,7 @@ def validate_workstreams(raw, tasks, allowed_files=None, *, exclusive_files=Fals
                          + "。请逐项改用已声明的同类文件，允许将多条断言合并到相关测试文件。")
     if assigned != ids:
         raise ValueError("有小任务未归入工作包，请将全部小任务恰好归组一次。")
-    return groups
+    return route_terminal_checks(groups, tasks) if exclusive_files else groups
 
 
 def validate_traceability(tasks, spec):
@@ -112,3 +112,45 @@ def assign_crosscutting_writes(tasks, groups):
             moved.append((path, owner["id"], consumer["id"]))
             break
     return moved
+
+
+def route_terminal_checks(groups, tasks):
+    """Resolve packaging-only cycles without moving writers or changing task edges."""
+    from graphlib import CycleError, TopologicalSorter
+
+    dependencies = {t['id']: {e['task_id'] for e in t.get('depends_on', [])} for t in tasks}
+    downstream = set().union(*dependencies.values())
+
+    def cycle(packages):
+        owners = {tid: g['id'] for g in packages for tid in g['task_ids']}
+        graph = {g['id']: set() for g in packages}
+        for tid, sources in dependencies.items():
+            if tid not in owners or not sources <= owners.keys():
+                return set()  # leave invalid IDs to task validation
+            graph[owners[tid]].update(owners[k] for k in sources if owners[k] != owners[tid])
+        try:
+            TopologicalSorter(graph).prepare()
+        except CycleError as error:
+            return set(error.args[1])
+        return set()
+
+    involved = cycle(groups)
+    if not involved:
+        return groups
+    for task in tasks:
+        key = task['id']
+        if (task.get('kind') != 'verification' or key in downstream
+                or task.get('target_files') or task.get('test_files')):
+            continue
+        source = next(g for g in groups if key in g['task_ids'])
+        if source['id'] not in involved or len(source['task_ids']) == 1:
+            continue
+        for dest in groups:
+            if (dest == source or dest['id'] not in involved
+                    or not dependencies[key].intersection(dest['task_ids'])):
+                continue
+            moved = [dict(g, task_ids=[t for t in g['task_ids'] if t != key]
+                          + ([key] if g == dest else [])) for g in groups]
+            if not cycle(moved):
+                return moved
+    raise ValueError("工作包依赖成环，请将终端验证移到依赖完成后并保持文件唯一归属：" + ", ".join(sorted(involved)))
