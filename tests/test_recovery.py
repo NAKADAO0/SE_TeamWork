@@ -402,9 +402,13 @@ def test_large_windows_generates_in_task_order_with_sibling_context(engine):
     layout = [dict(path=p, role='backend') for p in paths + [f'src/A{i}.cs' for i in range(12)]]
     items = [dict(id=str(i), target_files=[paths[i]]) for i in range(2)]
     items.append(dict(id='extra', target_files=[paths[1]]))
+    items[1]['target_files'].append('src/A0.cs')
+    paths.append('src/A0.cs')
     data = dict(run_id='large', options=dict(recovery=True), constraints=[], context={},
                 design=dict(target_stack=dict(backend='windows-desktop'), repo_layout=layout),
                 lane=dict(id='DEV', tasks=items, allowed_files=paths, gate_tests=[]))
     assert not engine._generate_files(data)['error']
-    assert [p['task']['task_ids'] for p in calls] == [['0'], ['1', 'extra']]
+    assert [p['task']['task_ids'] for p in calls] == [['0'], ['1', 'extra'], ['1', 'extra']]
     assert 'public class Contracts' in calls[1]['context']['available_signatures']
+    assert 'public class A0' in calls[2]['context']['available_signatures']
+    assert recovery.classify('未按当前 L2 任务生成文件')[0] == 'code'

@@ -75,7 +75,7 @@ def classify(message):
         ('transient','重试',['timeout','timed out','超时','http 429','http 503','http 502']),
         ('test','QA',['error collecting','fixture not found','测试用例错误','测试本身']),
         ('contract','架构',['契约冲突','契约不一致','合并冲突','merge conflict']),
-        ('code','DEV',['assert','error cs','syntaxerror','failed','缺少泳道文件','编译失败']),
+        ('code','DEV',['assert','error cs','syntaxerror','failed','缺少泳道文件','编译失败','未按当前 l2 任务生成文件']),
     ]:
         if any(x in msg for x in markers):
             return category,owner

@@ -664,6 +664,8 @@ class ExecutionCore:
                              and len(s['design']['repo_layout']) > 12)
             if large_windows or ('qa_budget' in s['options'] and backend == 'fastapi'):
                 pending = set(allowed)
+                partial = large_windows and '未按当前 L2 任务生成文件' in (
+                    s.get('feedback') or {}).get('failure_output', '')
                 for index, task in enumerate(lane['tasks']):
                     paths = pending.intersection(task.get('target_files', []) + task.get('test_files', []))
                     if index == len(lane['tasks'])-1:
@@ -678,12 +680,28 @@ class ExecutionCore:
                         related += [other for other in lane['tasks'] if other != task and (
                             not other.get('target_files') or paths.intersection(other['target_files']))]
                     view = dict(task_view, tasks=related, task_ids=[t['id'] for t in related], allowed_files=sorted(paths))
-                    ctx = self._context(s)['context']
-                    conversation = module_coder.messages(view, ctx, s['constraints'], s['design'], s.get('feedback'))
-                    out = module_coder.generate(conversation, self.provider, record_usage)
-                    if {f['path'] for f in out['files']} != paths:
-                        raise ValueError('未按当前 L2 任务生成文件：'+str(sorted(paths)))
-                    sandbox.write_files(out['files'], paths)
+                    if partial and all(resolve_file(sandbox.root, p).is_file() for p in paths):
+                        # Only reuse the generated prefix on a manifest error. The full lane
+                        # is still independently reviewed and tested before commit.
+                        self.emit(rid, 'l2.task', dict(lane=lane['id'], task=task['id'],
+                                                       step='reuse_draft', files=sorted(paths)))
+                        pending -= paths
+                        continue
+                    partial = False
+                    batches = [[p] for p in sorted(paths)] if large_windows else [sorted(paths)]
+                    for batch in batches:
+                        scoped = dict(view, allowed_files=batch)
+                        ctx = self._context(s)['context']
+                        conversation = module_coder.messages(scoped, ctx, s['constraints'], s['design'], s.get('feedback'))
+                        if large_windows:
+                            conversation[0]['content'] += (
+                                ' 本次只生成一个完整文件 ' + batch[0] +
+                                '。即使任务涉及其他文件，其他文件另行生成。严格沿用已有签名与命名空间。')
+                        out = module_coder.generate(conversation, self.provider, record_usage)
+                        actual = [f['path'] for f in out['files']]
+                        if sorted(actual) != batch:
+                            raise ValueError('未按当前 L2 任务生成文件：期望 '+str(batch)+'，实际 '+str(actual)[:500])
+                        sandbox.write_files(out['files'], batch)
                     pending -= paths
                 return dict(error='',prompt_preview=conversation,model_usage=usage)
             if (s['design']['target_stack'].get('backend') == 'windows-desktop' and 1 < len(allowed) <= 8
@@ -796,7 +814,7 @@ class ExecutionCore:
                 commit = sandbox.commit('Verified workstream ' + lane['id'])
         if guarded and status!='passed':
             category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
-            if (category in ('code','transient') or (category=='test' and lane['gate_tests'])) and s['retry_count']<s['max_retries']:
+            if lane['allowed_files'] and (category in ('code','transient') or (category=='test' and lane['gate_tests'])) and s['retry_count']<s['max_retries']:
                 route='retry'
             else:
                 route='takeover'
