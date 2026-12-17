@@ -605,6 +605,11 @@ class ExecutionCore:
     def _generate(self,s):
         lane=s['lane']
         sandbox=self.workspace(s['run_id']).worktree(lane['id'])
+        if s['options'].get('recovery') and s.get('test_summary',{}).get('category')=='test':
+            try:
+                return recovery.qa_retry(self,s,sandbox)
+            except Exception as exc:
+                return dict(error='测试变更需要接管：'+str(exc),prompt_preview=[],model_usage=None)
         notes=run_route(self,s,'l3:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
         constraints=[*s['constraints'],*notes]
         result=self._generate_files(dict(s,constraints=constraints))
@@ -767,7 +772,7 @@ class ExecutionCore:
                 commit = sandbox.commit('Verified workstream ' + lane['id'])
         if guarded and status!='passed':
             category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
-            if category in ('code','transient') and s['retry_count']<s['max_retries']:
+            if (category in ('code','transient') or (category=='test' and lane['gate_tests'])) and s['retry_count']<s['max_retries']:
                 route='retry'
             else:
                 route='takeover'
@@ -828,6 +833,7 @@ class ExecutionCore:
             if error:
                 return dict(status='failed',report=dict(passed=False,commit_sha=root.git('rev-parse','HEAD'),
                     test_summary=dict(exit_code=1,stdout='',stderr=error,passed=0),smoke_scenarios=[]))
+        proofs=recovery.integration_evidence(self,s,root) if s['options'].get('recovery') else {}
         probe = qa_checks.checks.get(s['run_id'])
         acceptance = probe(root, s) if probe else []
         result = root.run(verification_command(s['design'], s['options']),
@@ -867,6 +873,8 @@ class ExecutionCore:
         report = dict(passed=passed, acceptance=acceptance, test_summary=result, smoke_scenarios=smoke,
                       base_commit=s['blackboard']['base_commit'], commit_sha=root.git('rev-parse', 'HEAD'),
                       diff=root.git('diff', s['blackboard']['base_commit'], 'HEAD', '--'), files_diff=root.diff(s['blackboard']['base_commit']))
+        if proofs:
+            report['proofs']=proofs
         if exe:
             report['exe'] = exe
         if apk:
@@ -884,6 +892,11 @@ class ExecutionCore:
             self.emit(s['run_id'],'qa.opened',issue)
         for issue in qa:
             used=len(issue.get('attempts',[])) if s['options'].get('recovery') else qa_checks.rounds(qa)
+            if issue['status']=='open' and s['options'].get('recovery'):
+                category,owner=recovery.classify(issue['evidence'])
+                issue.update(category=category,assigned_to=owner)
+                if category in ('billing','environment','contract','test'):
+                    issue.update(status='manual')
             if issue['status']=='open' and used >= s['options'].get('qa_budget',0):
                 issue['status']='unresolved'
         if any(i.get('key') and i['status']!='verified' for i in qa):

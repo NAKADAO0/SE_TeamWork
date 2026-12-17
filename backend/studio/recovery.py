@@ -186,3 +186,48 @@ def recover_commit(core,state,box,head):
         record(core,run,lane,'verified',revision,dict(commit=head,rollback=saved['parent'],
                tests=saved['tests'],recovered=True,pending_integration=True))
     return dict(status='passed',test_summary=saved['tests'],files_diff=diff)
+
+def qa_retry(core,state,box):
+    """Only propose test-only changes before acceptance. Never rewrite a locked check."""
+    from .iterations import apply_edits
+    from .sandbox import resolve_file
+    lane=state['lane']
+    allowed=set(lane['gate_tests']) & set(lane['allowed_files'])
+    if not allowed or state['options'].get('iteration'):
+        raise ValueError('已冻结测试，需变更契约')
+    before={p:resolve_file(box.root,p).read_text(encoding='utf8') for p in sorted(allowed)}
+    contract_id=digest(contract(state))
+    def usage(u):
+        core.emit(state['run_id'],'model.usage',dict(node='qa_correction',lane=lane['id'],usage=u))
+    patch=ask(core.provider,
+              '你是 QA Agent，仅修复测试自身的语法、导入或夹具问题，保留全部业务断言。'
+              '只输出 JSON {"edits":[{"path":"文件","before":"唯一片段","after":"修复片段"}],"reason":"根因"}。',
+              dict(spec=contract(state),tests=before,error=state['test_summary']),usage)
+    verdict=ask(core.provider,'独立审核测试修订。如果减少断言、放宽预期、跳过测试或偏离需求则拒绝。'
+                '只输出 JSON {"approved":true,"reason":"审查依据"}。',
+                dict(spec=contract(state),tests=before,patch=patch),usage)
+    if verdict.get('approved') is not True or not verdict.get('reason'):
+        raise ValueError('测试变更审查失败')
+    files=apply_edits(box,allowed,patch['edits'])
+    record(core,state['run_id'],lane['id'],'test_change',contract_id,dict(
+        files=files,reason=patch['reason'],review=verdict,previous=digest(before),
+        updated=digest({p:resolve_file(box.root,p).read_text(encoding='utf8') for p in before})))
+    return dict(error='',prompt_preview=[],model_usage=None)
+
+
+def integration_evidence(core,state,root):
+    records=history(core,state['run_id'])
+    proofs={}
+    for lane,data in state['lanes'].items():
+        if data.get('sandbox',{}).get('isolation')=='base':
+            proofs[lane]=state['blackboard']['base_commit']
+            continue
+        proof=next((e for e in reversed(records) if e['kind']=='verified' and e['lane']==lane),None)
+        if not proof or not any(e['kind']=='review' and e['lane']==lane and
+                                e['revision']==proof['revision'] for e in records):
+            raise ValueError('缺少审查或测试证据：'+lane)
+        root.git('merge-base','--is-ancestor',proof['commit'],'HEAD')
+        proofs[lane]=proof['commit']
+    if set(proofs)!={w['id'] for w in state['plan']['workstreams']}:
+        raise ValueError('存在未验收的泳道')
+    return proofs

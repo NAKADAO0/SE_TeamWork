@@ -88,3 +88,30 @@ def test_no_automatic_high_risk_approval(engine):
     with pytest.raises(ValueError):
         recovery.decide(engine,'risk',review['lane'],'stale',True)
     assert not any(x['kind']=='verified' for x in result['recovery_log'])
+
+
+def test_missing_proof_blocks_integration(engine):
+    data=state()
+    data['lanes']['stock']['status']='merged'
+    with pytest.raises(ValueError,match='缺少'):
+        recovery.integration_evidence(engine,data,None)
+
+
+def test_lossless_intake_rejects_changed_section():
+    from backend.studio.spec_sections import index,materialize
+    text=('# 标题\n|项目|仓库|\n'+'a'*16000+'\n')*5
+    parts=index(text)
+    assert text==''.join(text[x['start']:x['end']] for x in parts)
+    data={'input_attachments':[dict(text=text,sections=parts,name='spec')]}
+    assert len(materialize(data,lambda key,fn:fn(),lambda doc:dict(summary='文档')))==len(parts)
+    parts[-1]['sha256']='stale'
+    with pytest.raises(ValueError,match='指纹'):
+        materialize(data,lambda key,fn:fn(),lambda doc:dict(summary='文档'))
+
+
+def test_review_retry_with_real_git_and_pytest(engine):
+    engine.provider=Reviewed(fail_first=True)
+    s=engine.execute('retry',*blueprint(),dict(recovery=True))
+    assert s['status']=='complete',s['recovery_log'][-2:]
+    assert set(s['report']['proofs'])=={'WP0','WP1','WP2'}
+    assert any(e.get('route')=='retry' for e in s['recovery_log'])
