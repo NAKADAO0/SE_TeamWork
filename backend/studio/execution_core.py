@@ -662,6 +662,13 @@ class ExecutionCore:
             backend = s['design']['target_stack'].get('backend','').lower()
             large_windows = (s['options'].get('recovery') and backend == 'windows-desktop'
                              and len(s['design']['repo_layout']) > 12)
+            if large_windows and (targets := recovery.rejected_files(self, s, sandbox, allowed)):
+                for path in targets:
+                    owner = next(t for t in lane['tasks'] if path in t.get('target_files', []) + t.get('test_files', []))
+                    self.emit(rid, 'l2.task', dict(lane=lane['id'], task=owner['id'], step='patch', files=[path]))
+                    patch_sources(self.provider, sandbox, s['design'], [path],
+                                  dict(contract=recovery.contract(s), feedback=s['feedback']), record_usage)
+                return dict(error='', prompt_preview=[], model_usage=usage)
             if large_windows or ('qa_budget' in s['options'] and backend == 'fastapi'):
                 pending = set(allowed)
                 partial = large_windows and '未按当前 L2 任务生成文件' in (

@@ -138,6 +138,8 @@ def review(core,state,changes,tests):
                 lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
         if not isinstance(data,dict) or type(data.get('passed')) is not bool or data.get('risk') not in ('normal','high') or not str(data.get('reason') or '').strip():
             raise ValueError('独立审查结果无效')
+        if chunk:
+            data = dict(data, file=chunk['path'], offset=chunk['offset'])
         reviews.append(data)
         if data['risk']=='high':
             findings.append(str(data['reason'])[:600])
@@ -162,6 +164,25 @@ def review(core,state,changes,tests):
         if not decision or not decision['approved']:
             raise ValueError('高风险操作等待用户审批或已退回')
     return revision
+
+def rejected_files(core, state, box, allowed):
+    """Only rework files cited by the independent review of this exact draft."""
+    if not state.get('feedback') or state.get('test_summary', {}).get('category') != 'code':
+        return []
+    latest = next((row for row in reversed(history(core, state['run_id']))
+                   if row['kind'] == 'review' and row['lane'] == state['lane']['id']), None)
+    if not latest or latest['outcome'] != 'rejected':
+        return []
+    if (latest['parent'] != box.git('rev-parse', 'HEAD')
+            or latest['diff_hash'] != digest(box.diff())
+            or latest['contract_hash'] != digest(contract(state))):
+        return []
+    issues = [r for r in latest['reviews'] if not r['passed']]
+    if not issues or any(r.get('owner') != 'DEV' or r.get('file') not in allowed
+                         or r.get('risk') != 'normal' for r in issues):
+        return []
+    return sorted({r['file'] for r in issues})
+
 
 def verified_commit(core,state,sandbox,revision,summary):
     run, lane=state['run_id'],state['lane']['id']

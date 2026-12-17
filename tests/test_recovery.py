@@ -412,3 +412,31 @@ def test_large_windows_generates_in_task_order_with_sibling_context(engine):
     assert 'public class Contracts' in calls[1]['context']['available_signatures']
     assert 'public class A0' in calls[2]['context']['available_signatures']
     assert recovery.classify('未按当前 L2 任务生成文件')[0] == 'code'
+
+
+def test_review_patch_scope_is_derived_from_reviewed_chunk_and_version(engine):
+    import json
+
+    class RejectOne:
+        def complete(self, messages):
+            path = json.loads(messages[1]['content'])['change']['path']
+            return json.dumps(dict(passed=path != "Audit.cs", owner="DEV", risk="normal",
+                                   reason="wrong actor", file="Other.cs"))
+
+    engine.provider = RejectOne()
+    box = engine.workspace("narrow")
+    box.initialize()
+    parent = box.commit("base")
+    paths = ["Audit.cs", "Other.cs"]
+    for name in paths:
+        (box.root / name).write_text("class Example {}")
+    data = dict(run_id="narrow", options={}, design={}, feedback={"failure_output": "wrong actor"},
+                test_summary={"category": "code"},
+                lane=dict(id="L", tasks=[dict(id="T", target_files=paths)],
+                          allowed_files=paths, gate_tests=[]))
+    with pytest.raises(ValueError, match="wrong actor"):
+        recovery.review(engine, data, box.diff(), dict(parent=parent))
+    assert recovery.rejected_files(engine, data, box, paths) == ["Audit.cs"]
+    assert not recovery.rejected_files(engine, data, box, ["Other.cs"])
+    (box.root / "Other.cs").write_text("class Changed {}")
+    assert not recovery.rejected_files(engine, data, box, paths)
