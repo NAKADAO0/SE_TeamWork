@@ -108,6 +108,9 @@ def definitions():
 def studio_router(store, workflow, delivery):
     router = APIRouter(prefix="/studio", tags=["Observable workflow"])
     adapter = PlanningAdapter(workflow, delivery)
+    if os.getenv("STUDIO_CHAT_SANDBOX") == "1":
+        from .git_delivery import delivery_router
+        router.include_router(delivery_router())
     if chat_enabled():
         from .iteration_api import iteration_router
         router.include_router(iteration_router(store, adapter))

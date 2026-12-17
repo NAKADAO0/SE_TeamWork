@@ -189,3 +189,38 @@ def publish(job,box):
                       '--title',job['title'],'--body','由 SE Studio 增量流水线生成。已验证旧版测试失败、实现修复和集成回归。\n\n'+'\n'.join('- '+n['goal'] for n in job['nodes']))[1].splitlines()[-1]
     job['status']='ci'
     record(job,'PR',job['pr'])
+
+
+def delivery_router():
+    router=APIRouter(prefix='/git-delivery')
+
+    @router.get('')
+    def index(request:Request):
+        require_local(request)
+        rows=[json.loads(p.read_text(encoding='utf8')) for p in DATA.glob('*/run.json')]
+        return dict(remote=binding(),runs=sorted(rows,key=lambda j:j['created'],reverse=True)[:12])
+
+    @router.post('',status_code=202)
+    def start(request:Request,change:Change):
+        require_local(request)
+        if request.headers.get('x-studio-intent')!='trusted-local-run' or request.client.host not in ('127.0.0.1','::1','testclient'):
+            raise HTTPException(403,'仅允许本机明确启动')
+        try:
+            nodes=plan(change)
+        except ValueError as exc:
+            raise HTTPException(422,str(exc))
+        key=uuid4().hex[:12]
+        job=dict(id=key,created=datetime.now(timezone.utc).isoformat(),remote=binding(),branch='studio/'+key,
+                 nodes=nodes,events=[],status='running',title=change.title,publish=change.publish)
+        if not LOCK.acquire(False):
+            raise HTTPException(409,'已有 Git 任务运行中')
+        def worker():
+            try:
+                run(job)
+            finally:
+                LOCK.release()
+        save(job)
+        threading.Thread(target=worker,daemon=True).start()
+        return dict(id=key)
+
+    return router
