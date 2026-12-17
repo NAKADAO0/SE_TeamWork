@@ -1212,3 +1212,16 @@ dialog::backdrop,
     transition: none !important;
   }
 }
+
+.recovery-panel{margin:0 0 0 auto;width:min(680px,100vw);height:100dvh;max-height:none;max-width:none;border:0;padding:24px;background:#fcfdfc;color:#203739;overflow:auto}
+.recovery-panel::backdrop{background:#11242c55}
+.recovery-panel header,.rc-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.recovery-panel h2{margin:4px 0}.recovery-panel h3{margin:22px 0 8px}
+.recovery-panel summary,.rc-row{padding:12px 0;border-bottom:1px solid #dae5e4;overflow-wrap:anywhere}
+.recovery-panel pre{white-space:pre-wrap;overflow:auto;max-height:300px;padding:12px;background:#eef4f2;font-size:12px;overflow-wrap:anywhere}
+.recovery-panel :is(select,textarea,button){border:1px solid #b3c9c6;border-radius:8px;padding:9px;background:white;color:#185652}
+.recovery-panel :is(select,textarea){width:100%;margin:8px 0}
+.recovery-panel textarea{min-height:75px}#rc-code{min-height:280px;font:13px monospace}
+.recovery-panel summary,.recovery-panel button{cursor:pointer}
+.rc-risk,.recovery-panel [role=alert]:not(:empty){background:#fff1df;color:#973c1b;padding:15px}
+#rc-save,#rc-yes{color:white;background:#126d62}

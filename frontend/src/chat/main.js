@@ -1,3 +1,4 @@
+import { recoveryPanel } from "./recovery.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import { icon } from "./icons.js";
 import {
@@ -154,6 +155,15 @@ function sync() {
 }
 document.querySelector('[data-do="upload"]').id = "tools-upload";
 function paint(force = false) {
+  document.getElementById("recovery-button")?.remove();
+  if(data.execution?.options?.recovery){
+    const btn=document.createElement("button");
+    btn.id="recovery-button";
+    btn.className="results";
+    btn.textContent=data.execution.status==="awaiting_approval"?"处理阻断":"证据与接管";
+    btn.onclick=()=>recoveryPanel(data,api,()=>refresh(data.run.id,true));
+    $("steps").after(btn);
+  }
   const { run, execution, review, release } = data;
   const wasNearBottom = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 110;
   const before = scroll.scrollTop;
