@@ -44,3 +44,30 @@ def materialize(state,operation,call):
             materials.append(dict(id=key,label=item['name']+' · '+str(j),
                 text='\n'.join([brief['summary'],*quotes]),source_sha256=part['sha256']))
     return materials
+
+def excerpts(state, context, role, budget=9000):
+    """Retrieve original passages for the current agenda, independently of the summary."""
+    from collections import Counter
+    import json
+    query=json.dumps({k:v for k,v in context.items() if k in (
+        'agenda','topic','questions','reply_targets','assignment','stage','feedback','task')},
+        ensure_ascii=False)+' '+str(role or '')
+    terms=Counter(re.findall(r'[a-zA-Z0-9_-]{3,}|[一-龥]{2,6}',query.lower()))
+    candidates=[]
+    for i,item in enumerate(state.get('input_attachments',[]),1):
+        for j,part in enumerate(item.get('sections',[]),1):
+            text=item['text'][part['start']:part['end']]
+            for pos in range(0,len(text),1500):
+                segment=text[pos:pos+1500]
+                score=sum(min(weight,3) for term,weight in terms.items() if term in segment.lower())
+                if score:
+                    candidates.append((score,i,j,pos,part['start']+pos,segment))
+    passages=[]
+    for score,i,j,pos,offset,text in sorted(candidates,key=lambda row:-row[0]):
+        if len(text)>budget:
+            continue
+        passages.append(dict(material_id=f'attachment:{i}:{j}',offset=offset,text=text))
+        budget-=len(text)
+        if not budget:
+            break
+    return passages

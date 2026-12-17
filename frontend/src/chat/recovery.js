@@ -6,6 +6,9 @@ const escape = (v) =>
     .replaceAll('"', "&quot;");
 const pretty = (v) => escape(JSON.stringify(v, null, 2));
 const names = {
+  agent: "Agent 决策",
+  test_change: "用例变更",
+  patch_review: "修复审查",
   route: "异常分派",
   review: "代码审查",
   verified: "节点证据",

@@ -293,6 +293,9 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
             role = document_role(context["stage"], role_id == "@host")
             role_id = role["id"]
         context = model_context(state, context, role_id)
+        if any(item.get('sections') for item in state.get('input_attachments',[])):
+            from .spec_sections import excerpts
+            context['original_passages']=excerpts(state,context,role_id)
     value = call_model(kind, context, role) if role else call_model(kind, context)
     if context.get("stage") == "requirements" and kind in ("synthesis", "review"):
         route_requirement_details(value, kind, context)

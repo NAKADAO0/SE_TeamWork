@@ -247,3 +247,13 @@ def test_approval_only_valid_for_reviewed_worktree(engine):
     with pytest.raises(ValueError,match='文件已经改变'):
         recovery.decide(engine,'changed',review['lane'],review['revision'],True)
     assert not any(x['kind']=='decision' for x in recovery.history(engine,'changed'))
+
+
+def test_context_contains_bounded_original_passage():
+    from backend.studio.spec_sections import excerpts,index
+    text='库存预警和补货明细\n'*9000+'PMS stock'
+    data={'input_attachments':[dict(text=text,sections=index(text),name='spec')]}
+    rows=excerpts(data,dict(topic='PMS stock'),'reviewer')
+    assert any('PMS stock' in row['text'] for row in rows)
+    assert sum(len(row['text']) for row in rows)<=9000
+    assert all(text.startswith(row['text'],row['offset']) for row in rows)
