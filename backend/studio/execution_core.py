@@ -23,7 +23,7 @@ from .codegen.reflector import reflect
 from .agent_routes import run_route
 from . import collaboration
 from .flow import execute_check, reconcile, lane_ledger, execution_trace
-from . import qa_checks
+from . import qa_checks, recovery
 from .iterations import patch_sources, writable
 
 
@@ -177,6 +177,8 @@ class ExecutionCore:
             values['model_usage'] = dict(calls=len(records), reported_calls=len(reported), unknown_calls=len(records)-len(reported),
                                          reported_total_tokens=sum(u['total_tokens'] for u in reported),
                                          total_tokens=sum(u['total_tokens'] for u in reported) if len(records)==len(reported) and records else None)
+            if values.get('options',{}).get('recovery'):
+                values['waiting'] = recovery.schedule(values,self._deps(values))[1]
             values['checkpoint_id'] = snap.config['configurable'].get('checkpoint_id')
             values['interrupted'] = bool(snap.interrupts)
             if snap.interrupts:
@@ -280,7 +282,7 @@ class ExecutionCore:
                     updates = {}
                     if pending:
                         updates['lanes'] = {
-                            key: dict(snap.values['lanes'][key], status='awaiting_approval')
+                            key: dict(snap.values['lanes'][key], status='pending' if snap.values['options'].get('recovery') else 'awaiting_approval')
                             for key in _pending_lanes(pending[0])
                         }
                         state = snap.values
@@ -289,6 +291,9 @@ class ExecutionCore:
                             for key in _affected_checks(state['plan'], deps, set(updates['lanes'])):
                                 if state['lanes'].get(key, {}).get('status') in ('merged','awaiting_approval'):
                                     updates['lanes'][key] = dict(state['lanes'][key], status='pending', tasks=[])
+                    if snap.values['options'].get('recovery') and not pending and any(
+                            v['status']=='awaiting_approval' for v in snap.values['lanes'].values()):
+                        raise ValueError('请先选择被阻断的任务并提交接管内容')
                     data = Command(resume=True, update=updates)
                 elif snap.next:
                     data = None
@@ -357,7 +362,7 @@ class ExecutionCore:
         graph.add_edge('contract', 'dispatch')
         graph.add_conditional_edges('dispatch', self._route)
         graph.add_edge('module_sandbox_worker', 'merge')
-        graph.add_conditional_edges('merge', lambda s: 'human' if s['status'] == 'awaiting_approval' else 'dispatch')
+        graph.add_conditional_edges('merge', lambda s: 'human' if s['status'] == 'awaiting_approval' and not (s['options'].get('recovery') and self._ready(s)) else 'dispatch')
         graph.add_edge('human', 'dispatch')
         graph.add_conditional_edges('integration', self._after_integration)
         graph.add_conditional_edges('qa_rework', lambda s: 'integration' if s['status']=='running' else 'human')
@@ -462,12 +467,16 @@ class ExecutionCore:
 
     def _ready(self, s):
         deps = self._deps(s)
+        if s['options'].get('recovery'):
+            return recovery.schedule(s, deps)[0]
         merged = {key for key, val in s.get('lanes', {}).items() if val.get('status') == 'merged'}
         return [w for w in s['plan']['workstreams'] if w['id'] not in merged and deps[w['id']] <= merged]
 
     def _route(self, s):
         ready = self._ready(s)
         if not ready:
+            if s['options'].get('recovery') and recovery.schedule(s,self._deps(s))[1]:
+                return 'human'
             return 'integration'
         ready = ready[:s['options'].get('parallelism', 4)]
         return [Send('module_sandbox_worker', dict(run_id=s['run_id'], design=s['design'], plan=s['plan'],
