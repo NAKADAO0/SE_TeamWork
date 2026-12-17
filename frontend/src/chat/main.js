@@ -864,3 +864,10 @@ document.addEventListener("visibilitychange", () => {
   if (!document.hidden && !busy && data.run) refresh(data.run.id);
 });
 openUrl();
+
+if (location.port === "8015") {
+  const delivery = document.createElement("a");
+  delivery.href = "./git-delivery.html";
+  delivery.textContent = "Git 持续交付 ↗";
+  $("classic").before(delivery);
+}

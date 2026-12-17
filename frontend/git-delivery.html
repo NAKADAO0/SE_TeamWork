@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Git 持续交付 · SE Studio</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f6f8fa;color:#182e38;font:14px/1.6 system-ui,sans-serif}
+header,section,form{background:white;border:1px solid #dee5eb;padding:20px;border-radius:14px;margin-bottom:16px}
+header,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{border-radius:0;padding:16px 4vw}main{max-width:1180px;margin:32px auto;padding:0 18px;display:grid;grid-template-columns:280px minmax(0,1fr);gap:24px}
+h1,h2,h3,p{margin:0 0 12px}h1{font-size:23px}h2{font-size:17px}small,time,label{color:#5e707b}a{color:#076e70;text-decoration:none}
+button,input,textarea{font:inherit;border:1px solid #d5e0e6;border-radius:8px;background:white;padding:9px 12px;color:inherit}
+button,summary{cursor:pointer}button:hover,.active{background:#e7f5f0;color:#086458;border-color:#6bbdaa}
+button:disabled{opacity:.5;cursor:wait}.primary{background:#096959;color:white;border:none}input,textarea,nav button{display:block;width:100%;margin:6px 0 12px;text-align:left}
+fieldset{margin:12px 0;border:0;border-top:1px solid #dee5eb;padding:12px 0}
+details{border-top:1px solid #e1e9ed;padding:11px 0}summary{overflow-wrap:anywhere}pre{background:#122933;color:#ecf6f2;overflow:auto;font-size:12px;padding:14px;max-height:460px;border-radius:9px}
+.tag{display:inline-block;font-size:12px;padding:3px 9px;background:#eef3f8;border-radius:7px;color:#365474}
+.good{color:#096959;background:#e1f6ee}.bad,#error{color:#ad4034;background:#fff1ee}#error:not(:empty){padding:12px}
+.node{border-left:3px solid #1b8776;padding:10px 15px;background:#f6faf9;margin:10px 0;overflow-wrap:anywhere}
+time{font:12px monospace;margin-right:14px}nav{max-height:64vh;overflow:auto}nav button{overflow-wrap:anywhere}
+@media(max-width:760px){main{grid-template-columns:1fr}nav{max-height:180px}}
+</style>
+<header><a href="./chat.html">← SE Studio　/　项目对话</a><b>Git 持续交付</b><small id="remote"></small></header>
+<main>
+<aside><div class="row"><h2>迭代历史</h2><button class="primary" id="new">＋ 新迭代</button></div><nav></nav></aside>
+<div><p role="alert" id="error"></p>
+<form hidden>
+<h1>从 main 创建增量迭代</h1>
+<p>仅限受信任的本机仓库。源文件和测试会发送给已配置的模型，生成代码在本机运行，独立 Git 副本不提供系统级隔离。推送前需审查差异。</p>
+<label>PR 标题<input name="title" required minlength="4" maxlength="90" placeholder="例如，修复交付契约名称校验"></label>
+<div id="features"></div>
+<div class="row"><button type="button" id="add">＋ 添加功能</button><button class="primary">创建分支并验证</button></div>
+</form>
+<article></article>
+</div>
+</main>
+<script type="module" src="./src/chat/git-delivery.js"></script>
+</html>
