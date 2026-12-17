@@ -96,7 +96,7 @@ def verify(job,box,node,stage,tests):
     code,log=command(box.root,sys.executable,'-m','pytest','-q','-rA',*tests,test=True)
     ok=code==0 and bool(re.search(r'\b[1-9]\d* passed',log))
     if stage=='red':
-        ok=code==1 and 'FAILED ' in log and 'ERROR collecting' not in log
+        ok=code==1 and 'FAILED ' in log and ('AssertionError' in log or 'DID NOT RAISE' in log or 'E       assert' in log)
     record(job,stage,node['id'],passed=ok,exit_code=code,tests=tests,log=log[-5500:],
            tree=box.git('rev-parse','HEAD'),diff=box.git('diff','--stat'))
     return ok,log[-2400:]
@@ -124,20 +124,29 @@ def execute_feature(job,box,n):
     record(job,'Router',n['id']+' 输入已就绪，先执行基线测试',deps=n['deps'])
     if not verify(job,box,n,'baseline',[test])[0]:
         raise ValueError('基线失败，暂停修改')
-    result=model(job,n,'QA Agent','仅输出 JSON {"code":"..."}。为 pytest 文件追加独立回归测试，覆盖需求的正反例。只定义新的 test_ 函数，复用已有辅助函数，不改旧测试，不执行外部命令。代码必须能直接追加到文件。',
-                 dict(source=read(src),tests=read(test)))
-    code=result['code'].strip()
-    if not code.startswith('def test_') or len(code)>5000:
-        raise ValueError('QA 未生成有效测试函数')
-    resolve_file(box.root,test).write_text(read(test).rstrip()+'\n\n\n'+code+'\n',encoding='utf8')
-    ok,feedback=verify(job,box,n,'red',[test])
-    if not ok:
-        raise ValueError('未复现预期失败，暂停并检查测试')
+    original=read(test).rstrip()
+    feedback=''
+    for attempt in range(3):
+        record(job,'Router',n['id']+' 校验新测试，兼容性用例必须在旧版通过',attempt=attempt+1)
+        result=model(job,n,'QA Agent','仅输出 JSON {"code":"..."}。为 pytest 追加两个独立函数 def test_compat_existing() 和 def test_new_behavior()。前者验证兼容性，必须在旧版通过；后者覆盖全部新增要求，在旧版必须因断言或 DID NOT RAISE 失败。使用最小独立样例，避免无关的跨泳道依赖。只输出这两个函数，复用已有辅助函数，不执行外部命令。收到反馈时修正测试。',
+                     dict(source=read(src),tests=original,feedback=feedback))
+        code=result['code'].strip()
+        if not code.startswith('def test_') or len(code)>5000:
+            feedback='请仅返回两个函数'
+            continue
+        resolve_file(box.root,test).write_text(original+'\n\n\n'+code+'\n',encoding='utf8')
+        ok,feedback=verify(job,box,n,'compatibility',[test+'::test_compat_existing'])
+        if ok:
+            ok,feedback=verify(job,box,n,'red',[test+'::test_new_behavior'])
+            if ok:
+                break
+    else:
+        raise ValueError('未能验证新增测试，暂停修改')
     n['test_commit']=commit(box,[test],'test: '+n['goal'][:70])
     n['status']='implementing'
     for attempt in range(3):
         record(job,'Router',n['id']+' '+('旧版失败已复现，冻结测试并分派实现' if not attempt else '仅重试当前功能，保留测试与前序提交'),attempt=attempt+1)
-        result=model(job,n,'DEV Agent','仅修改指定 source 文件，按失败测试做最小实现，不改测试、禁止绕过校验。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。片段尽量短，不包含无关代码。',
+        result=model(job,n,'DEV Agent','仅修改指定 source 文件，按失败测试做最小实现，不改测试、禁止绕过校验、保留所有无关逻辑，正则简洁且不重复判断。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。片段尽量短，不包含无关代码。',
                      dict(path=src,source=read(src),tests=read(test),failure=feedback))
         try:
             apply_edits(box,[src],result['edits'])
