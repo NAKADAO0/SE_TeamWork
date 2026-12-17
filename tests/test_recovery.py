@@ -35,3 +35,56 @@ def test_file_conflict_is_not_independent(engine,monkeypatch):
     monkeypatch.setattr(engine,'_deps',lambda s:dict(stock=set(),orders={'stock'},users=set()))
     s['plan']['tasks'][-1]['target_files']=['stock.py']
     assert engine._route(s)=='human'
+
+from backend.studio import recovery
+from test_execution_core import blueprint, FakeModel
+
+
+class Reviewed(FakeModel):
+    high=False
+    def complete(self,messages):
+        if 'Code Review Agent' in messages[0]['content']:
+            return '{"passed":true,"risk":"%s","reason":"checked"}'%('high' if self.high else 'normal')
+        return super().complete(messages)
+
+
+@pytest.mark.parametrize('error,expected',[
+    ('HTTP 402','billing'),('chrome not found at path','environment'),
+    ('ERROR collecting tests','test'),('AssertionError','code'),('契约冲突','contract'),
+    ('timeout','transient'),('???','unknown')])
+def test_router(error,expected):
+    assert recovery.classify(error)[0]==expected
+
+
+def test_recover_after_restart(tmp_path):
+    core=ExecutionCore(tmp_path,Reviewed(fail_always=True))
+    try:
+        result=core.execute('recover',*blueprint(),dict(recovery=True,max_retries=0))
+        assert result['status']=='awaiting_approval'
+        assert result['recovery_log'][-1]['kind']=='route'
+        cp=result['checkpoint_id']
+    finally:
+        core.close()
+    core=ExecutionCore(tmp_path,Reviewed())
+    try:
+        with pytest.raises(ValueError,match='检查点'):
+            core.hitl('recover','T1',checkpoint='old')
+        core.hitl('recover','T1','app/value.py','def value(): return 42\n',checkpoint=cp)
+        result=core.execute('recover')
+        assert result['status']=='complete',result['recovery_log'][-2:]
+        assert result['report']['passed']
+        assert core.execute('recover')['report']['commit_sha']==result['report']['commit_sha']
+    finally:
+        core.close()
+
+
+def test_no_automatic_high_risk_approval(engine):
+    engine.provider=Reviewed()
+    engine.provider.high=True
+    result=engine.execute('risk',*blueprint(),dict(recovery=True))
+    assert result['status']=='awaiting_approval'
+    review=next(x for x in result['recovery_log'] if x['kind']=='review')
+    assert review['outcome']=='approval'
+    with pytest.raises(ValueError):
+        recovery.decide(engine,'risk',review['lane'],'stale',True)
+    assert not any(x['kind']=='verified' for x in result['recovery_log'])

@@ -97,6 +97,7 @@ class ExecutionCore:
         self.checkpointer.setup()
         with self.db() as db:
             collaboration.install(db)
+            recovery.install(db)
             db.execute('CREATE TABLE IF NOT EXISTS execution_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, type TEXT, body TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS execution_hitl_pending(run_id TEXT PRIMARY KEY, lane_id TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS execution_pause(run_id TEXT PRIMARY KEY, requested INTEGER, note TEXT)')
@@ -178,6 +179,7 @@ class ExecutionCore:
                                          reported_total_tokens=sum(u['total_tokens'] for u in reported),
                                          total_tokens=sum(u['total_tokens'] for u in reported) if len(records)==len(reported) and records else None)
             if values.get('options',{}).get('recovery'):
+                values['recovery_log']=recovery.history(self,rid)
                 values['waiting'] = recovery.schedule(values,self._deps(values))[1]
             values['checkpoint_id'] = snap.config['configurable'].get('checkpoint_id')
             values['interrupted'] = bool(snap.interrupts)
@@ -574,7 +576,7 @@ class ExecutionCore:
         graph.add_edge(START, 'context_node')
         graph.add_edge('context_node', 'generator_node')
         graph.add_edge('generator_node', 'gate_node')
-        graph.add_conditional_edges('gate_node', lambda s: END if s['status'] == 'passed' or s['retry_count'] >= s['max_retries'] or not s['lane']['allowed_files'] else 'reflection_node')
+        graph.add_conditional_edges('gate_node', lambda s: END if s['status'] == 'passed' or s['retry_count'] >= s['max_retries'] or not s['lane']['allowed_files'] or s.get('test_summary',{}).get('route')=='takeover' else 'reflection_node')
         graph.add_edge('reflection_node', 'context_node')
         return graph.compile(checkpointer=self.checkpointer)
 
@@ -681,8 +683,19 @@ class ExecutionCore:
         rid, lane = s['run_id'], s['lane']
         sandbox = self.workspace(rid).worktree(lane['id'])
         callback = lambda kind, data: self.emit(rid, kind, dict(data, workstream_id=lane['id']))
+        revision=None
+        guarded=s['options'].get('recovery')
         if not s.get('error'):
             try:
+                if guarded:
+                    parent=sandbox.git('rev-parse','HEAD')
+                    replay=recovery.recover_commit(self,s,sandbox,parent)
+                    if replay:
+                        return replay
+                    for name in lane['allowed_files']:
+                        if name.startswith('build/') and name.lower().endswith(('.cmd','.bat','.ps1')) and resolve_file(sandbox.root,name).is_file():
+                            sandbox.git('add','-f','--',name)
+                    revision=recovery.review(self,s,sandbox.diff(),dict(parent=parent))
                 run_route(self,s,'review:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
             except Exception as exc:
                 s = dict(s,error=str(exc))
@@ -744,7 +757,25 @@ class ExecutionCore:
                     if name.startswith('build/') and name.lower().endswith(('.cmd', '.bat', '.ps1')):
                         resolve_file(sandbox.root, name)
                         sandbox.git('add', '-f', '--', name)
-            commit = sandbox.commit('Verified workstream ' + lane['id'])
+            if guarded:
+                try:
+                    commit = recovery.verified_commit(self,s,sandbox,revision,result)
+                except ValueError as exc:
+                    result.update(exit_code=-1,stderr=str(exc))
+                    status='awaiting_approval'
+            else:
+                commit = sandbox.commit('Verified workstream ' + lane['id'])
+        if guarded and status!='passed':
+            category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
+            if category in ('code','transient') and s['retry_count']<s['max_retries']:
+                route='retry'
+            else:
+                route='takeover'
+            result.update(route=route,category=category,owner=owner)
+            recovery.record(self,rid,lane['id'],'route',revision or '',dict(
+                owner=owner,category=category,route=route,attempt=s['retry_count']+1,
+                reason=(result.get('stderr') or result.get('stdout') or '')[-900:]))
+        if status=='passed':
             self._step(s,'commit','done',commit)
         self.emit(rid, 'diff.updated', dict(workstream_id=lane['id'], files_diff=diff))
         self.emit(rid, 'node.status', dict(node='gate_node', workstream_id=lane['id'], status=status, test_summary=result))
@@ -852,10 +883,14 @@ class ExecutionCore:
         for issue in qa[len(previous):]:
             self.emit(s['run_id'],'qa.opened',issue)
         for issue in qa:
-            if issue['status']=='open' and qa_checks.rounds(qa) >= s['options'].get('qa_budget',0):
+            used=len(issue.get('attempts',[])) if s['options'].get('recovery') else qa_checks.rounds(qa)
+            if issue['status']=='open' and used >= s['options'].get('qa_budget',0):
                 issue['status']='unresolved'
         if any(i.get('key') and i['status']!='verified' for i in qa):
             passed = report['passed'] = False
+        if s['options'].get('recovery'):
+            recovery.record(self,s['run_id'],'integration','integration',report['commit_sha'],
+                            dict(passed=passed,issues=[dict(id=q['id'],status=q['status']) for q in qa]))
         if s['options'].get('collaboration_enabled'):
             collaboration.integrate(self,s,report)
         return dict(report=report, blackboard=board, qa=qa, status='complete' if passed else 'failed')
@@ -864,7 +899,7 @@ class ExecutionCore:
         if s['status'] == 'complete':
             return END
         if (s.get('report') and s['design']['target_stack'].get('backend') in ('windows-desktop','fastapi')
-                and qa_checks.rounds(s.get('qa',[])) < min(s['options'].get('qa_budget',0),3)
+                and (s['options'].get('recovery') or qa_checks.rounds(s.get('qa',[])) < min(s['options'].get('qa_budget',0),3))
                 and any(q['status']=='open' for q in s.get('qa',[]))):
             return 'qa_rework'
         return 'human'
@@ -918,13 +953,15 @@ class ExecutionCore:
         finally:
             lock.release()
 
-    def hitl(self, rid, task_id, file_path='', edited_code=None, comment='', line_number=1):
+    def hitl(self, rid, task_id, file_path='', edited_code=None, comment='', line_number=1, recheck=False, checkpoint=None):
         with self.guard:
             lock = self.locks.setdefault(rid, threading.Lock())
         if not lock.acquire(blocking=False):
             raise ValueError('运行中不能修改文件，请等待门禁暂停')
         try:
             state = self.read(rid)
+            if checkpoint and checkpoint!=state.get('checkpoint_id'):
+                raise ValueError('检查点已变化，请刷新')
             if state.get('status') != 'awaiting_approval':
                 raise ValueError('只有等待人工处理的执行才能修改')
             lane = next((w for w in state['plan']['workstreams'] if task_id in w['task_ids']), None)
@@ -945,13 +982,16 @@ class ExecutionCore:
             # Keep the parent interrupt checkpoint intact; update only this worker.
             # The merge node incorporates persisted human constraints after resume.
             self.worker.update_state(cfg, dict(constraints=comments, feedback=reflect(worker.get('test_summary', {}), comments), retry_count=0,
-                                               error='', status='awaiting_approval'), as_node='generator_node' if edited_code is not None else 'reflection_node')
+                                               error='', status='awaiting_approval'), as_node='generator_node' if edited_code is not None or recheck else 'reflection_node')
             with self.db() as db:
                 row = db.execute('SELECT lane_id FROM execution_hitl_pending WHERE run_id=?', (rid,)).fetchone()
                 ids = _pending_lanes(row[0]) if row else []
                 if lane['id'] not in ids:
                     ids.append(lane['id'])
                 db.execute('INSERT OR REPLACE INTO execution_hitl_pending VALUES (?,?)', (rid, json.dumps(ids)))
+            if state['options'].get('recovery'):
+                recovery.record(self,rid,lane['id'],'takeover',state['checkpoint_id'],dict(
+                    task=task_id,file=file_path,edited=edited_code is not None,comment=comment[:600],recheck=recheck))
             return dict(status='ready_to_resume', workstream_id=lane['id'])
         finally:
             lock.release()

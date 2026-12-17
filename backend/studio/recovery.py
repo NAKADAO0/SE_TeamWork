@@ -143,6 +143,8 @@ def verified_commit(core,state,sandbox,revision,summary):
     parent=sandbox.git('rev-parse','HEAD')
     if digest([digest(contract(state)),sandbox.diff(),parent])!=revision:
         raise ValueError('审查后代码或契约发生变化，必须复验')
+    record(core,run,lane,'precommit',revision,dict(parent=parent,tests=summary,
+           tree=sandbox.git('write-tree') if not sandbox.git('status','--porcelain') else None))
     sha=sandbox.commit('Verified workstream '+lane+' ['+revision+']')
     record(core,run,lane,'verified',revision,dict(commit=sha,rollback=parent,
            tests={k:summary.get(k) for k in ('exit_code','verification','passed','failed','coverage','checked_files')},
@@ -164,3 +166,23 @@ def decide(core,run,lane,revision,approved):
     record(core,run,lane,'decision',revision,dict(approved=approved,actor='local-user'))
     if approved:
         core.hitl(run,worker['lane']['tasks'][0]['id'],comment='用户已批准当前版本',recheck=True)
+
+def recover_commit(core,state,box,head):
+    """Reconcile Git after a process exit between commit and worker checkpoint."""
+    run,lane=state['run_id'],state['lane']['id']
+    subject=box.git('log','-1','--format=%s')
+    match=re.fullmatch(r'Verified workstream '+re.escape(lane)+r' \[([0-9a-f]{64})\]',subject)
+    if not match or box.git('status','--porcelain'):
+        return
+    revision=match.group(1)
+    events=[x for x in history(core,run) if x['lane']==lane and x['revision']==revision]
+    saved=next((x for x in reversed(events) if x['kind']=='precommit'),None)
+    if not saved or saved['parent']!=box.git('rev-parse','HEAD^'):
+        return
+    diff=box.diff(saved['parent'])
+    if digest([digest(contract(state)),diff,saved['parent']])!=revision:
+        raise ValueError('提交与原始审查不一致')
+    if not any(x['kind']=='verified' and x['commit']==head for x in events):
+        record(core,run,lane,'verified',revision,dict(commit=head,rollback=saved['parent'],
+               tests=saved['tests'],recovered=True,pending_integration=True))
+    return dict(status='passed',test_summary=saved['tests'],files_diff=diff)
