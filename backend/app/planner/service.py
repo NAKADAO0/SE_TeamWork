@@ -1,5 +1,6 @@
 """生成主流程：预检 → 调用 → 校验 → 最多一次修复 → 返回四种状态之一。"""
 import hashlib
+import os
 import json
 import time
 import uuid
@@ -265,6 +266,10 @@ def generate(
         if not isinstance(payload, dict):
             return None, [PlanIssue("E001", "error", "规划输出的顶层须为 JSON 对象。")]
         plan = envelope(payload, spec, template, config, provider.name, trace.trace_id)
+        if windows and proposal_handoff and os.getenv("STUDIO_CHAT_SANDBOX") == "1" and all(
+                isinstance(t, dict) for t in plan['tasks']):
+            from .workstreams import assign_crosscutting_writes
+            assign_crosscutting_writes(plan['tasks'], payload.get('workstreams'))
         issues = _run_validation(plan, spec, template, require_handoff=live)
         if require_workstreams or "workstreams" in payload:
             if not all(isinstance(task, dict) for task in plan["tasks"]):

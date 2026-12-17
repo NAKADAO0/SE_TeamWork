@@ -77,3 +77,38 @@ def validate_traceability(tasks, spec):
         for did in task.get("design_refs") or []:
             if did not in design_ids:
                 raise ValueError(f"任务 {tid} 引用了不存在的 design_ref: {did}")
+
+
+def assign_crosscutting_writes(tasks, groups):
+    """Delegate a duplicate write only when the plan already names its sole producer."""
+    if not isinstance(groups, list) or not all(isinstance(g, dict) for g in groups):
+        return []
+    by_task = {tid: g.get("id") for g in groups for tid in (g.get("task_ids") or [])
+               if isinstance(tid, str)}
+    writes = {}
+    for task in tasks:
+        paths = task.get("target_files", [])
+        if not isinstance(paths, list) or not all(isinstance(p, str) for p in paths):
+            return []
+        for path in paths:
+            writes.setdefault(path, []).append(task)
+    moved = []
+    for path, writers in writes.items():
+        if len(writers) != 2:
+            continue
+        a, b = writers
+        if by_task.get(a.get('id')) == by_task.get(b.get('id')):
+            continue
+        for owner, consumer in ((a, b), (b, a)):
+            deps = {d.get("task_id") for d in consumer.get("depends_on", []) if isinstance(d, dict)}
+            if owner.get("id") not in deps or len(consumer["target_files"]) < 2:
+                continue
+            text = consumer.get("description")
+            if not text or not owner.get("description"):
+                continue
+            consumer["target_files"].remove(path)
+            owner["description"] += f" 协作约束：承担 {consumer['id']} 中仅涉及 {path} 的部分。{text}"
+            consumer["description"] += f" {path} 由上游 {owner['id']} 实现，本任务仅消费其产物。"
+            moved.append((path, owner["id"], consumer["id"]))
+            break
+    return moved
