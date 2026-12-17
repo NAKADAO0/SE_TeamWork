@@ -60,3 +60,8 @@ def test_router_with_real_git_and_pytest(tmp_path,monkeypatch):
     with pytest.raises(ValueError,match="变化"):
         gd.publish(job,box)
 
+
+@pytest.mark.parametrize("events", [[], [{"action":"Gate","commit":"old"}], [{"action":"commit","commit":"new"}]])
+def test_publish_requires_matching_gate_before_network(events):
+    with pytest.raises(ValueError,match="审查证据"):
+        gd.publish(dict(events=events,head="new"),None)
