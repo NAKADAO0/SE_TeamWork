@@ -1,6 +1,5 @@
 """Local trusted-repository delivery, separate from generated workspace releases."""
 import json
-import os
 import re
 import subprocess
 import sys
@@ -189,6 +188,8 @@ def run(job):
 def publish(job,box):
     if box.git('rev-parse','HEAD')!=job['head'] or binding()!=job['remote']:
         raise ValueError('提交或仓库已变化')
+    if box.git('status','--porcelain') or box.git('remote','get-url','--push','origin') != job['remote']+'.git':
+        raise ValueError('本地文件或推送目标已变化')
     if command(box.root,'git','ls-remote','origin','refs/heads/main')[1].split()[0]!=job['base']:
         raise ValueError('远端基线已更新，请重新验证')
     command(box.root,'git','push','origin','HEAD:refs/heads/'+job['branch'])
@@ -197,6 +198,22 @@ def publish(job,box):
                       '--title',job['title'],'--body','由 SE Studio 增量流水线生成。已验证旧版测试失败、实现修复和集成回归。\n\n'+'\n'.join('- '+n['goal'] for n in job['nodes']))[1].splitlines()[-1]
     job['status']='ci'
     record(job,'PR',job['pr'])
+
+
+def check_results(job, data):
+    if data['headRefOid'] != job['head'] or data['baseRefName'] != 'main':
+        return 'stale', []
+    checks=[]
+    for item in data['statusCheckRollup'] or []:
+        checks.append(dict(name=item.get('name') or item.get('context'),
+                           state=item.get('conclusion') or item.get('state') or item.get('status'),
+                           url=item.get('detailsUrl') or item.get('targetUrl')))
+    states={c['state'] for c in checks}
+    if states & {'FAILURE','ERROR','CANCELLED','TIMED_OUT','ACTION_REQUIRED','STARTUP_FAILURE','STALE'}:
+        return 'failed',checks
+    if 'SUCCESS' in states and states <= {'SUCCESS','SKIPPED','NEUTRAL'}:
+        return 'passed',checks
+    return 'ci',checks
 
 
 def delivery_router():
@@ -243,5 +260,27 @@ def delivery_router():
                 raise HTTPException(409,'请核对最新提交')
             publish(job,Sandbox(path/'repo'))
             return job['pr']
+
+    @router.post('/{key}/checks')
+    def refresh(key:str,request:Request):
+        require_local(request)
+        if request.headers.get('x-studio-intent')!='refresh-ci' or not re.fullmatch('[a-f0-9]{12}',key):
+            raise HTTPException(403,'仅允许本地刷新')
+        path=DATA/key/'run.json'
+        if not path.exists():
+            raise HTTPException(404,'任务不存在')
+        job=json.loads(path.read_text(encoding='utf8'))
+        if not job.get('pr'):
+            raise HTTPException(409,'还未创建 PR')
+        try:
+            raw=command(ROOT,'gh','pr','view',job['pr'],'--json','headRefOid,baseRefName,statusCheckRollup',timeout=25)[1]
+        except (ValueError,subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502,str(exc)) from exc
+        status,checks=check_results(job,json.loads(raw))
+        with LOCK:
+            if job.get('checks')!=checks or job['status']!=status:
+                job.update(status=status,checks=checks)
+                record(job,'GitHub CI',status,commit=job['head'],checks=checks)
+        return dict(status=status,checks=checks)
 
     return router
