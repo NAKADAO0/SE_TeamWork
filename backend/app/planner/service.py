@@ -220,6 +220,7 @@ def generate(
     *,
     require_workstreams: bool = False,
     proposal_handoff: dict | None = None,
+    previous_output: str | None = None,
 ) -> GenerationResult:
     started = time.time()
     trace = Trace(
@@ -240,7 +241,7 @@ def generate(
 
     # 2. 首次调用
     try:
-        raw = provider.complete(messages)
+        raw = previous_output if previous_output is not None else provider.complete(messages)
     except ProviderError as e:
         trace.attempts = 1
         trace.latency_ms = int((time.time() - started) * 1000)
@@ -315,8 +316,10 @@ def generate(
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))
         return plan, issues
 
-    trace.attempts = 1
+    trace.attempts = int(previous_output is None)
     plan, issues = inspect_output(raw)
+    if previous_output is not None and errors(issues):
+        return GenerationResult("invalid_output", issues=issues, trace=trace, rejected_output=raw)
 
     # 3. 有 error 才修复；只有 warning 直接通过
     if errors(issues):

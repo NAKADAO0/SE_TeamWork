@@ -281,6 +281,17 @@ def workflow_router(store, planner=None):
             pid = f"PLAN-{uuid4().hex[:10].upper()}"
 
             if mode == "live_llm":
+                recovery = {}
+                if (os.getenv("STUDIO_CHAT_SANDBOX") == "1" and snapshot.get("proposal_handoff")
+                        and planner is None):
+                    with closing(store.connect()) as db:
+                        rows = db.execute(
+                            "SELECT id,snapshot,result FROM jobs WHERE state='invalid_output' "
+                            "AND json_extract(snapshot,'$.spec_ref.spec_id')=? ORDER BY rowid DESC LIMIT 4",
+                            (snapshot['spec_ref']['spec_id'],)).fetchall()
+                    recovery["rejected_plans"] = [
+                        (job, json.loads(result)) for job, saved, result in rows
+                        if json.loads(saved)==snapshot and result and json.loads(result).get("rejected_output")]
                 outcome = plan_with_provider(
                     {**normalized_spec, "spec_id": snapshot["spec_ref"]["spec_id"], "version": snapshot["spec_ref"]["version"]}
                     if planner is None else raw_spec,
@@ -288,6 +299,7 @@ def workflow_router(store, planner=None):
                     config,
                     mode="live_llm",
                     custom_planner=planner,
+                    **recovery,
                     **({"proposal_handoff": snapshot["proposal_handoff"]} if snapshot.get("proposal_handoff") else {}),
                 )
                 if outcome["status"] != "succeeded":
