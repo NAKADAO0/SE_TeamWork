@@ -440,3 +440,19 @@ def test_review_patch_scope_is_derived_from_reviewed_chunk_and_version(engine):
     assert not recovery.rejected_files(engine, data, box, ["Other.cs"])
     (box.root / "Other.cs").write_text("class Changed {}")
     assert not recovery.rejected_files(engine, data, box, paths)
+
+
+@pytest.mark.skipif(__import__('os').name != 'nt', reason='Windows csc')
+def test_windows_library_gate_has_no_release_or_smoke_claim(engine):
+    box = engine.workspace('compile')
+    box.initialize()
+    source = box.root / 'src' / 'Library.cs'
+    source.parent.mkdir(exist_ok=True)
+    source.write_text('public class Library { public int Read() { int x; return x; } }')
+    bad = box.compile_windows_library(30, lambda *_: None)
+    assert bad['exit_code'] and 'CS0165' in bad['stdout']
+    source.write_text('public class Library { public int Read() { return 2; } }')
+    good = box.compile_windows_library(30, lambda *_: None)
+    assert good['exit_code'] == 0 and good['verification'] == 'compile_only'
+    assert good['passed'] == 0 and 'smoke_passed' not in good
+    assert not (box.root / '.studio-delivery' / 'StudioApp.exe').exists()

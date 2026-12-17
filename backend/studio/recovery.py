@@ -187,7 +187,7 @@ def rejected_files(core, state, box, allowed):
 def verified_commit(core,state,sandbox,revision,summary):
     run, lane=state['run_id'],state['lane']['id']
     if not revision or summary.get('exit_code')!=0 or not (summary.get('passed') or
-            summary.get('verification')=='file_scope' and summary.get('checked_files')):
+            summary.get('verification') in ('file_scope','compile_only') and summary.get('checked_files')):
         raise ValueError('缺少测试或审查证据')
     parent=sandbox.git('rev-parse','HEAD')
     if digest([digest(contract(state)),sandbox.diff(),parent])!=revision:

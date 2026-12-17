@@ -759,6 +759,10 @@ class ExecutionCore:
                           verification='file_scope', checked_files=lane['allowed_files'],
                           stdout='泳道文件范围检查。应用构建与冒烟测试在集成阶段执行。',
                           stderr='缺少泳道文件：' + '、'.join(missing) if missing else '')
+            if (not missing and guarded and len(s['design']['repo_layout']) > 12
+                    and s['design']['target_stack'].get('backend') == 'windows-desktop'
+                    and any(path.endswith('.cs') for path in lane['allowed_files'])):
+                result = sandbox.compile_windows_library(s['options']['timeout'], callback)
         elif not lane['allowed_files'] and 'qa_budget' in s['options'] and s['design']['target_stack'].get('backend') == 'fastapi':
             from .smoke_runner import run_smoke
             checks = {}
@@ -1031,11 +1035,15 @@ class ExecutionCore:
                     raise ValueError('该操作已提交，请刷新')
             if checkpoint and checkpoint!=state.get('checkpoint_id'):
                 raise ValueError('检查点已变化，请刷新')
-            if state.get('status') != 'awaiting_approval':
-                raise ValueError('只有等待人工处理的执行才能修改')
+            if state.get('status') not in ('awaiting_approval', 'paused'):
+                raise ValueError('只有等待人工处理或已暂停的执行才能修改')
             lane = next((w for w in state['plan']['workstreams'] if task_id in w['task_ids']), None)
             if not lane or state['lanes'].get(lane['id'], {}).get('sandbox', {}).get('isolation') == 'base':
                 raise ValueError('任务不存在或属于冻结基座')
+            if state.get('status') == 'paused' and (
+                    not state['options'].get('recovery') or edited_code is None
+                    or state['lanes'].get(lane['id'], {}).get('status') != 'merged'):
+                raise ValueError('主动暂停仅允许接管已合并的受控泳道源码')
             if state['lanes'].get(lane['id'], {}).get('status') == 'merged':
                 # Integration failure may require a post-merge correction. Bring the
                 # target branch up to the current integration baseline before editing.
