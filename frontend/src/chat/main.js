@@ -836,10 +836,11 @@ $("upload").onchange = async (e) => {
   try {
     const next = attachments.slice();
     for (const f of selected) {
-      if (next.length >= 5 || f.size > 240000) throw Error("最多添加 5 个附件，每份最多 6 万字。");
+      const limit = location.port === "8015" ? 600000 : 60000;
+      if (next.length >= 5 || f.size > limit*4) throw Error("附件数量或大小超限");
       const text = await f.text();
-      if (!text.trim() || text.length > 60000 || text.includes("\0"))
-        throw Error("请添加 1 至 6 万字的文本文件。");
+      if (!text.trim() || text.length > limit || text.includes("\0"))
+        throw Error("请添加非空文本文件，最多 "+limit+" 字。");
       next.push({ name: f.name, text });
     }
     if (id === serial) {

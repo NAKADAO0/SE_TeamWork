@@ -70,15 +70,25 @@ def operation(store, rid, key, node, invoke, role=None):
     started = time.monotonic()
     try:
         output = invoke()
+        if os.getenv("STUDIO_CHAT_SANDBOX")=="1" and output in (None,{},[], ""):
+            raise ValueError("节点未产生有效结果")
     except Exception as exc:
         def fail(s):
             item = next(x for x in s["executions"] if x["id"] == execution_id)
             item.update(status="failed", error=str(exc), ended_at=db.now())
+            if os.getenv("STUDIO_CHAT_SANDBOX")=="1":
+                from .recovery import classify
+                category,owner=classify(str(exc))
+                item["route"]=dict(category=category,owner=owner)
         db.change(store, rid, "node.failed", {"node_id": node, "node_execution_id": execution_id, "reason": str(exc)}, fail)
         raise
     def finish(s):
         item = next(x for x in s["executions"] if x["id"] == execution_id)
         item.update(status="succeeded", output=output, ended_at=db.now(), latency_ms=round((time.monotonic()-started)*1000))
+        if os.getenv("STUDIO_CHAT_SANDBOX")=="1":
+            from .recovery import digest
+            item["evidence"]=dict(output_sha256=digest(output),contract=VERSION,operation=key,
+                                  source_sha256=digest(s.get("source","")))
         if role:
             thinking = s["stages"].get(item["stage_id"], {}).get("thinking", [])
             if role["id"] in thinking:
@@ -501,8 +511,12 @@ def input_work(store, rid):
         notes = [m for m in state.get("roundtable_messages", []) if m["stage"] == "input"]
         seen = [m["id"] for m in notes]
         materials = [dict(id="source", label="已有规格" if state["input_mode"] == "spec" else "用户正文", text=state["source"])]
-        materials.extend(dict(id=f"attachment:{i}", label=item["name"], text=item["text"])
-                         for i, item in enumerate(state.get("input_attachments", []), 1))
+        from .spec_sections import materialize
+        coordinator = member("coordinator")
+        materials.extend(materialize(state,
+            lambda key, fn: operation(store,rid,key,"generate",fn,coordinator),
+            lambda doc: call_model("input_brief",dict(stage="input",materials=[doc],
+                baseline={},input_mode="spec",resolutions=[]),coordinator)))
         materials.extend(dict(id="message:" + m["id"], label="用户补充", text=m["text"]) for m in notes)
         materials.extend(dict(id=f"answer:{i}", label="用户回答", text=item["text"])
                          for i, item in enumerate(resolutions, 1) if not item["delegated"])

@@ -24,7 +24,7 @@ from .convergence import budget, topic_key
 
 class InputAttachment(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    text: str = Field(min_length=1, max_length=60000)
+    text: str = Field(min_length=1, max_length=600000)
 
 
 class NewRun(BaseModel):
@@ -159,8 +159,16 @@ def studio_router(store, workflow, delivery):
         start_meeting = body.roundtable and body.coordinated
         if start_meeting and not live_llm_env_ready():
             raise HTTPException(503, "模型尚未配置，无法召开圆桌")
+        attachments=[item.model_dump() for item in body.attachments]
+        for item in attachments:
+            if len(item['text'])>60000:
+                if os.getenv('STUDIO_CHAT_SANDBOX')!='1' or not start_meeting:
+                    raise HTTPException(422,'长文档仅限沙盒圆桌')
+                from .spec_sections import index
+                item['sections']=index(item['text'])
+                item['sha256']=content_digest(item['text'])
         state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting,
-                          input_attachments=[item.model_dump() for item in body.attachments])
+                          input_attachments=attachments)
         if start_meeting:
             background.add_task(work, store, state["id"], adapter)
         return state
