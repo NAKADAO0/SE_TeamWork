@@ -269,7 +269,13 @@ export function thread(data) {
     if (active) break;
   }
   if (["running", "pausing", "confirming"].includes(run.status)) parts.push(progress(run));
-  if (run.error) parts.push(`<div class="problem">${h(run.error)}</div>`);
+  if (run.error) {
+    const failure = run.executions?.at(-1)?.route;
+    const help = failure?.category === "billing"
+      ? "模型账户余额或额度不足。请检查服务商账户，恢复额度后继续当前节点。已完成的步骤会保留。"
+      : failure ? "建议处理方 · " + failure.owner : "";
+    parts.push(`<div class="problem">${h(run.error)}${help ? "<br>" + h(help) : ""}</div>`);
+  }
   return parts.join("");
 }
 

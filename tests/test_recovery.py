@@ -115,3 +115,61 @@ def test_review_retry_with_real_git_and_pytest(engine):
     assert s['status']=='complete',s['recovery_log'][-2:]
     assert set(s['report']['proofs'])=={'WP0','WP1','WP2'}
     assert any(e.get('route')=='retry' for e in s['recovery_log'])
+
+
+def test_independent_worker_drains_before_hitl(engine):
+    import json
+    class TwoLanes(Reviewed):
+        def complete(self,messages):
+            data=json.loads(messages[1]['content'])
+            if data.get('task',{}).get('id')=='USERS':
+                return json.dumps(dict(summary='independent',files=[
+                    dict(path='app/users.py',content='def count(): return 2\n'),
+                    dict(path='tests/test_users.py',content='from app.users import count\ndef test_count(): assert count()==2\n')]))
+            return super().complete(messages)
+    engine.provider=TwoLanes(fail_always=True)
+    design,plan=blueprint()
+    design['repo_layout'].extend([dict(path='app/users.py',role='backend'),dict(path='tests/test_users.py',role='test')])
+    plan['tasks'].append(dict(id='U',target_files=['app/users.py'],test_files=['tests/test_users.py'],depends_on=[dict(task_id='T0')]))
+    plan['workstreams'].append(dict(id='USERS',layer=1,task_ids=['U']))
+    result=engine.execute('mixed',design,plan,dict(recovery=True,parallelism=1,max_retries=0))
+    assert result['status']=='awaiting_approval'
+    assert result['waiting']['WP2']['owners']==['WP1']
+    assert result['lanes']['USERS']['status']=='merged'
+    assert not result.get('report')
+    engine.hitl('mixed','T1','app/value.py','def value(): return 42\n')
+    final=engine.execute('mixed')
+    assert final['status']=='complete',final['recovery_log'][-2:]
+    assert sum(e['kind']=='verified' and e['lane']=='USERS' for e in final['recovery_log'])==1
+
+
+def test_review_changes_invalidate_before_commit(engine):
+    box=engine.workspace('scope')
+    box.initialize()
+    box.commit('start')
+    s=dict(run_id='scope',options={},design={},lane=dict(id='L',tasks=[dict(id='T')],allowed_files=['test.py'],gate_tests=[]))
+    engine.provider=Reviewed()
+    (box.root/'test.py').write_text('x=1')
+    rev=recovery.review(engine,s,box.diff(),dict(parent=box.git('rev-parse','HEAD')))
+    s['lane']['tasks'][0]['title']='changed'
+    with pytest.raises(ValueError,match='契约'):
+        recovery.verified_commit(engine,s,box,rev,dict(exit_code=0,passed=1))
+
+
+def test_invalid_review_and_missing_test_evidence(engine):
+    s=dict(run_id='scope',options={},design={},lane=dict(id='L',tasks=[dict(id='T')],allowed_files=[],gate_tests=[]))
+    class Bad:
+        def complete(self,messages):
+            return '{"passed":true}'
+    engine.provider=Bad()
+    with pytest.raises(ValueError,match='审查结果'):
+        recovery.review(engine,s,[],dict(parent='base'))
+    with pytest.raises(ValueError,match='证据'):
+        recovery.verified_commit(engine,s,None,'v',dict(exit_code=0,passed=0))
+
+
+def test_partial_retest_does_not_clear_sibling(engine):
+    engine.emit('pair','node.status',dict(node='gate_node',workstream_id='W',status='awaiting_approval',
+        test_summary=dict(stdout='FAILED t.py::a\nFAILED t.py::b')))
+    assert recovery.missing_retests(engine,'pair','W',dict(exit_code=0,stdout='PASSED t.py::a'))==['t.py::b']
+    assert not recovery.missing_retests(engine,'pair','W',dict(exit_code=0,stdout='PASSED t.py::a\nPASSED t.py::b'))

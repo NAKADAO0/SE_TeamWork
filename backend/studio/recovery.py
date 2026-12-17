@@ -231,3 +231,21 @@ def integration_evidence(core,state,root):
     if set(proofs)!={w['id'] for w in state['plan']['workstreams']}:
         raise ValueError('存在未验收的泳道')
     return proofs
+
+def missing_retests(core,run,lane,summary):
+    """A passing subset cannot close a named pytest failure."""
+    if summary.get('exit_code')!=0:
+        return []
+    with core.db() as db:
+        rows=db.execute("""SELECT body FROM execution_events WHERE run_id=? AND type='node.status'
+                         AND json_extract(body,'$.node')='gate_node'
+                         AND json_extract(body,'$.workstream_id')=? ORDER BY seq""",(run,lane)).fetchall()
+    previous=set()
+    for raw, in rows:
+        event=json.loads(raw)
+        if event['status']=='passed':
+            previous.clear()
+        else:
+            previous.update(re.findall(r'^(?:FAILED|ERROR) (\S+::\S+)',event['test_summary'].get('stdout',''),re.M))
+    passed=set(re.findall(r'^PASSED (\S+)',summary.get('stdout',''),re.M))
+    return sorted(previous-passed)

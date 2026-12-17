@@ -756,6 +756,9 @@ class ExecutionCore:
             if error:
                 passed = False
                 result.update(exit_code=1,stderr=error)
+        if passed and guarded and (missing_cases:=recovery.missing_retests(self,rid,lane['id'],result)):
+            passed=False
+            result.update(exit_code=1,stderr='缺少原失败用例的复验结果：'+', '.join(missing_cases))
         status = 'passed' if passed else 'awaiting_approval'
         if passed:
             # The generic Gradle ignore rule also matches declared Windows build scripts.
