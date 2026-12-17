@@ -30,3 +30,137 @@ def schedule(state, deps):
             ready.append(w)
             reserved[key] = files
     return ready, waits
+
+import hashlib
+import json
+import re
+from .iterations import ask
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
+
+
+def install(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS recovery_log(
+        seq INTEGER PRIMARY KEY AUTOINCREMENT, run TEXT NOT NULL, lane TEXT NOT NULL,
+        kind TEXT NOT NULL, revision TEXT NOT NULL, data TEXT NOT NULL,
+        created TEXT DEFAULT CURRENT_TIMESTAMP)""")
+    db.execute("CREATE INDEX IF NOT EXISTS recovery_run ON recovery_log(run,lane,seq)")
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS one_decision ON recovery_log(run,lane,revision)
+                  WHERE kind='decision'""")
+
+
+def record(core,run,lane,kind,revision,data):
+    obj=dict(lane=lane,kind=kind,revision=revision,**data)
+    with core.db() as db:
+        db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
+                   (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
+        db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
+                   (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
+
+
+def history(core,run):
+    with core.db() as db:
+        rows=db.execute('SELECT seq,lane,kind,revision,data,created FROM recovery_log WHERE run=? ORDER BY seq',(run,)).fetchall()
+    return [dict(seq=n,lane=l,kind=k,revision=v,created=t,**json.loads(d)) for n,l,k,v,d,t in rows]
+
+
+def classify(message):
+    msg=str(message).lower()
+    for category,owner,markers in [
+        ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
+        ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定']),
+        ('transient','重试',['timeout','timed out','超时','http 429','http 503','http 502']),
+        ('test','QA',['error collecting','fixture not found','测试用例错误','测试本身']),
+        ('contract','架构',['契约冲突','契约不一致','合并冲突','merge conflict']),
+        ('code','DEV',['assert','error cs','syntaxerror','failed','缺少泳道文件','编译失败']),
+    ]:
+        if any(x in msg for x in markers):
+            return category,owner
+    return 'unknown','接管'
+
+
+def contract(state):
+    lane=state['lane']
+    return dict(tasks=lane['tasks'],files=sorted(lane['allowed_files']),tests=lane['gate_tests'],
+                api=digest(state['design'].get('api_contracts',[])),
+                workflow=state['options'].get('flow',{}).get('digest'),
+                checks=['scope','review','integration'],policy=1)
+
+
+def review(core,state,changes,tests):
+    run, lane=state['run_id'],state['lane']['id']
+    spec=contract(state)
+    version=digest(spec)
+    revision=digest([version,changes,tests['parent']])
+    if not spec['tasks']:
+        raise ValueError('缺少任务契约')
+    if any(d['file_path'] not in spec['files'] for d in changes):
+        raise ValueError('修改超出任务契约')
+
+    findings=[]
+    chunks=[]
+    for d in changes:
+        code='\n'.join(d['after_lines'])
+        if re.search(r'(?i)\b(drop\s+(table|database)|truncate\s+table|delete\s+from\s+\w+\s*;|remove-item\s+-recurse)\b',code):
+            findings.append(d['file_path']+' 存在批量删除操作')
+        for start in range(0,max(len(code),1),16000):
+            chunks.append(dict(path=d['file_path'],status=d['status'],offset=start,code=code[start:start+16000]))
+    reviews=[]
+    for chunk in chunks or [None]:
+        data=ask(core.provider,
+            '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
+            '仅在有具体证据时阻断，分片外的定义不能假定缺失。输出 JSON '
+            '{"passed":true,"risk":"normal|high","reason":"依据含条款和位置","owner":"DEV|QA|架构"}。',
+            dict(contract=spec,change=chunk,planned_tests=spec['tests']),
+            lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
+        if not isinstance(data,dict) or type(data.get('passed')) is not bool or data.get('risk') not in ('normal','high') or not str(data.get('reason') or '').strip():
+            raise ValueError('独立审查结果无效')
+        reviews.append(data)
+        if data['risk']=='high':
+            findings.append(str(data['reason'])[:600])
+    failed=next((r for r in reviews if not r['passed']),None)
+    evidence=dict(contract=spec,contract_hash=version,diff_hash=digest(changes),
+                  files=[d['file_path'] for d in changes],reviews=reviews,risks=findings,
+                  parent=tests['parent'],
+                  outcome='rejected' if failed else 'approval' if findings else 'reviewed')
+    record(core,run,lane,'review',revision,evidence)
+    if failed:
+        raise ValueError({'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}.get(failed.get('owner'),'审查未通过')+' '+str(failed['reason'])[:800])
+    if findings:
+        decision=next((x for x in reversed(history(core,run)) if x['lane']==lane and
+                       x['kind']=='decision' and x['revision']==revision),None)
+        if not decision or not decision['approved']:
+            raise ValueError('高风险操作等待用户审批或已退回')
+    return revision
+
+def verified_commit(core,state,sandbox,revision,summary):
+    run, lane=state['run_id'],state['lane']['id']
+    if not revision or summary.get('exit_code')!=0 or not (summary.get('passed') or
+            summary.get('verification')=='file_scope' and summary.get('checked_files')):
+        raise ValueError('缺少测试或审查证据')
+    parent=sandbox.git('rev-parse','HEAD')
+    if digest([digest(contract(state)),sandbox.diff(),parent])!=revision:
+        raise ValueError('审查后代码或契约发生变化，必须复验')
+    sha=sandbox.commit('Verified workstream '+lane+' ['+revision+']')
+    record(core,run,lane,'verified',revision,dict(commit=sha,rollback=parent,
+           tests={k:summary.get(k) for k in ('exit_code','verification','passed','failed','coverage','checked_files')},
+           pending_integration=True))
+    return sha
+
+
+def decide(core,run,lane,revision,approved):
+    current=core.read(run)
+    if current.get('status')!='awaiting_approval':
+        raise ValueError('当前未等待审批')
+    worker=core.worker.get_state(core.config(run,lane)).values
+    reviews=[x for x in history(core,run) if x['lane']==lane and x['kind']=='review']
+    if not worker or not reviews or reviews[-1]['outcome']!='approval' or reviews[-1]['revision']!=revision:
+        raise ValueError('审批版本已失效')
+    box=core.workspace(run).worktree(lane)
+    if digest([digest(contract(worker)),box.diff(),box.git('rev-parse','HEAD')])!=revision:
+        raise ValueError('文件已经改变，请重新审查')
+    record(core,run,lane,'decision',revision,dict(approved=approved,actor='local-user'))
+    if approved:
+        core.hitl(run,worker['lane']['tasks'][0]['id'],comment='用户已批准当前版本',recheck=True)
