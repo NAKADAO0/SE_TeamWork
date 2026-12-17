@@ -86,7 +86,9 @@ def contract(state):
     return dict(tasks=lane['tasks'],files=sorted(lane['allowed_files']),tests=lane['gate_tests'],
                 api=digest(state['design'].get('api_contracts',[])),
                 workflow=state['options'].get('flow',{}).get('digest'),
-                checks=['scope','review','integration'],policy=1)
+                checks=['scope','review','integration'],policy=1,
+                acceptance=state['options'].get('flow',{}).get('lanes',{}).get(lane['id'],{}).get(
+                    'policy',dict(tier='deterministic')))
 
 
 def review(core,state,changes,tests):
@@ -100,6 +102,13 @@ def review(core,state,changes,tests):
         raise ValueError('修改超出任务契约')
 
     findings=[]
+    policy=spec['acceptance']
+    if policy['tier']=='high':
+        findings.append('高风险 · '+policy['criterion']+' · 灰度与回滚：'+policy['rollback'])
+    if policy['tier']=='explore':
+        if not any(d['file_path']==policy['demo'] and any(line.strip() for line in d['after_lines']) for d in changes):
+            raise ValueError('缺少必需演示文件')
+        findings.append('探索转正需审批 · '+policy['demo']+' · '+policy['criterion'])
     chunks=[]
     for d in changes:
         code='\n'.join(d['after_lines'])

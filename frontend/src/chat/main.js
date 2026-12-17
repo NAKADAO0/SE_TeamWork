@@ -1,4 +1,4 @@
-import { recoveryPanel } from "./recovery.js";
+import { recoveryPanel, policyPanel } from "./recovery.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import { icon } from "./icons.js";
 import {
@@ -419,6 +419,7 @@ async function refreshCanvas() {
     if (active !== target) return;
     if (!f.legacy) {
       target.digest = f.digest;
+      target.policies = f.config?.policies;
       const { execution, plan, run } = data;
       $("canvas-frame")?.contentWindow.postMessage(
         {
@@ -501,6 +502,16 @@ function openCanvas(level, lane) {
   if (data.run.status === "complete" && !data.execution) {
     $("bar").insertAdjacentHTML("beforeend", '<button class="primary" data-do="execute">开始执行</button>');
   }
+  if (location.port === "8015") {
+    const btn=document.createElement("button");
+    btn.dataset.settings="policy";
+    btn.textContent="验收策略";
+    btn.onclick=(e)=>{
+      e.stopPropagation();
+      policyPanel(data.path,api,()=>refresh(data.run.id,true)).catch(error);
+    };
+    $("bar").append(btn);
+  }
   if (mounted) refreshCanvas();
   else
     content.innerHTML = '<iframe id="canvas-frame" title="编排流程图" src="./src/chat/canvas.html"></iframe>';
@@ -526,7 +537,7 @@ window.addEventListener("message", (e) => {
       try {
         await api(
           data.path + "/workflow",
-          { sequence: e.data.sequence, config: e.data.config },
+          { sequence: e.data.sequence, config: active.policies ? {...e.data.config,policies:active.policies} : e.data.config },
           false,
           false,
           "PUT",

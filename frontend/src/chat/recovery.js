@@ -135,3 +135,73 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   }
   box.showModal();
 }
+
+export async function policyPanel(path, api, refresh) {
+  const flow = await api(path + "/workflow");
+  if (flow.legacy) throw Error("当前计划不支持分级验收");
+  const box = document.createElement("dialog");
+  box.className = "recovery-panel";
+  const policies = structuredClone(flow.config.policies || {});
+  box.innerHTML = `<header><h2>泳道验收策略</h2><button id="policy-close">关闭</button></header>
+    <p>默认按计划中的测试和契约验收。启动执行后冻结规则，后续变更请创建新版本。</p>
+    ${Object.entries(flow.lanes)
+      .filter(([, l]) => ["work", "patch"].includes(l.mode))
+      .map(([id, l]) => {
+        const p = policies[id] || {};
+        return `<fieldset data-lane="${escape(id)}" ${flow.locked ? "disabled" : ""}>
+      <legend>${escape(id)} · ${escape(l.title)}</legend>
+      <select aria-label="节点分级">${[
+        ["deterministic", "确定型 · 契约与回归"],
+        ["explore", "探索型 · 演示与转正审批"],
+        ["high", "高风险 · 先审批后运行"],
+      ]
+        .map(
+          ([k, v]) =>
+            `<option value="${k}" ${k === p.tier ? "selected" : ""}>${v}</option>`,
+        )
+        .join("")}</select>
+      <textarea maxlength="1000" placeholder="验收条款，留空沿用原计划">${escape(p.criterion)}</textarea>
+      <textarea maxlength="1000" placeholder="探索型填写计划中的演示文件路径，高风险填写灰度范围和回滚方案">${escape(p.demo || p.rollback)}</textarea></fieldset>`;
+      })
+      .join("")}
+    <p role="alert"></p>${flow.locked ? "已冻结" : '<button id="rc-save">保存验收策略</button>'}`;
+  document.body.append(box);
+  box.onclose = () => box.remove();
+  box.querySelector("#policy-close").onclick = () => box.close();
+  if (!flow.locked)
+    box.querySelector("#rc-save").onclick = async () => {
+      for (const group of box.querySelectorAll("fieldset")) {
+        const key = group.dataset.lane,
+          tier = group.querySelector("select").value;
+        const [criterion, extra] = Array.from(
+          group.querySelectorAll("textarea"),
+          (t) => t.value.trim(),
+        );
+        if (tier === "deterministic" && !criterion) delete policies[key];
+        else
+          policies[key] = {
+            tier,
+            criterion,
+            ...(tier === "high"
+              ? { rollback: extra }
+              : tier === "explore"
+                ? { demo: extra }
+                : {}),
+          };
+      }
+      try {
+        await api(
+          path + "/workflow",
+          { sequence: flow.sequence, config: { ...flow.config, policies } },
+          false,
+          false,
+          "PUT",
+        );
+        box.close();
+        await refresh();
+      } catch (e) {
+        box.querySelector('[role="alert"]').textContent = e.message;
+      }
+    };
+  box.showModal();
+}

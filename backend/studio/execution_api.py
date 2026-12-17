@@ -173,6 +173,8 @@ def execution_router(store):
         from .flow import compile_flow
         from .execution_core import android_build_plan
         design = state['detailed_design']
+        if isinstance(cfg,dict) and cfg.get('policies') and os.getenv('STUDIO_CHAT_SANDBOX')!='1':
+            raise HTTPException(422,'分级策略仅限沙盒')
         try:
             return compile_flow(android_build_plan(design, plan), design, options, cfg)
         except (KeyError, TypeError, ValueError) as exc:

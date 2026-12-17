@@ -101,3 +101,17 @@ def test_unrelated_passing_suite_cannot_close_failed_pytest():
     first=check([], 'FAILED tests/ui.py::test_mobile',1)
     assert check(first,'PASSED tests/ui.py::test_desktop',0)[0]['status']=='missing'
     assert check(first,'PASSED tests/ui.py::test_mobile',0)[0]['status']=='verified'
+
+
+def test_policies_bind_to_frozen_canvas():
+    from backend.studio.flow import compile_flow
+    design,plan=sample()
+    def compile_policy(**p):
+        return compile_flow(plan,design,{},dict(policies={'A':p}))
+    with pytest.raises(ValueError,match='灰度'):
+        compile_policy(tier='high',criterion='stock')
+    with pytest.raises(ValueError,match='演示文件'):
+        compile_policy(tier='explore',criterion='stock',demo='unknown.html')
+    f=compile_policy(tier='explore',criterion='stock',demo='app/index.html')
+    g=compile_policy(tier='high',criterion='stock',rollback='restore')
+    assert f['digest']!=g['digest']
