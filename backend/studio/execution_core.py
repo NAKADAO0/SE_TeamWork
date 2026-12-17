@@ -606,7 +606,7 @@ class ExecutionCore:
                                       if line.strip().startswith(('namespace ', 'public ', 'internal ')))
         context = retrieve(sandbox.root, scope, s['options'].get('token_budget', 4000))
         if s['design']['target_stack'].get('backend') == 'windows-desktop':
-            context['available_signatures'] = '\n'.join(signatures)[:10000]
+            context['available_signatures'] = '\n'.join(signatures)[:40000]
         context['directory_tree'] = [name for name in layout if resolve_file(sandbox.root,name).exists()]
         if 'project_policy' in s['options']:
             context['project_policy'] = s['options']['project_policy']
@@ -659,7 +659,10 @@ class ExecutionCore:
                     patch_sources(self.provider, sandbox, s['design'], paths,
                                   dict(change=s['constraints'], feedback=s.get('feedback')), record_usage)
                 return dict(error='', prompt_preview=[], model_usage=usage)
-            if ('qa_budget' in s['options'] and s['design']['target_stack'].get('backend','').lower() == 'fastapi'):
+            backend = s['design']['target_stack'].get('backend','').lower()
+            large_windows = (s['options'].get('recovery') and backend == 'windows-desktop'
+                             and len(s['design']['repo_layout']) > 12)
+            if large_windows or ('qa_budget' in s['options'] and backend == 'fastapi'):
                 pending = set(allowed)
                 for index, task in enumerate(lane['tasks']):
                     paths = pending.intersection(task.get('target_files', []) + task.get('test_files', []))
@@ -668,7 +671,13 @@ class ExecutionCore:
                     self.emit(rid, 'l2.task', dict(lane=lane['id'],task=task['id'],step='generate' if paths else 'verify', files=sorted(paths)))
                     if not paths:
                         continue
-                    view = dict(task_view, tasks=[task], task_ids=[task['id']], allowed_files=sorted(paths))
+                    related = [task]
+                    if large_windows:
+                        # A single file may implement several tasks. Generate it once with
+                        # every relevant acceptance clause, including read-only checks.
+                        related += [other for other in lane['tasks'] if other != task and (
+                            not other.get('target_files') or paths.intersection(other['target_files']))]
+                    view = dict(task_view, tasks=related, task_ids=[t['id'] for t in related], allowed_files=sorted(paths))
                     ctx = self._context(s)['context']
                     conversation = module_coder.messages(view, ctx, s['constraints'], s['design'], s.get('feedback'))
                     out = module_coder.generate(conversation, self.provider, record_usage)

@@ -379,3 +379,32 @@ def test_terminal_check_cycle_preserves_writes_and_task_dependencies():
     tasks[-1]["target_files"] = ["Verifier.cs"]
     with pytest.raises(ValueError, match="成环"):
         route_terminal_checks(groups, tasks)
+
+
+def test_large_windows_generates_in_task_order_with_sibling_context(engine):
+    import json
+
+    calls = []
+
+    class Capture:
+        def complete(self, messages):
+            payload = json.loads(messages[1]['content'])
+            calls.append(payload)
+            path, = payload['task']['allowed_files']
+            return json.dumps(dict(summary='ok', files=[
+                dict(path=path, content='public class ' + path[4:-3] + ' {}')]))
+
+    engine.provider = Capture()
+    box = engine.workspace('large')
+    box.initialize()
+    box.commit('base')
+    paths = ['src/Contracts.cs', 'src/Order.cs']
+    layout = [dict(path=p, role='backend') for p in paths + [f'src/A{i}.cs' for i in range(12)]]
+    items = [dict(id=str(i), target_files=[paths[i]]) for i in range(2)]
+    items.append(dict(id='extra', target_files=[paths[1]]))
+    data = dict(run_id='large', options=dict(recovery=True), constraints=[], context={},
+                design=dict(target_stack=dict(backend='windows-desktop'), repo_layout=layout),
+                lane=dict(id='DEV', tasks=items, allowed_files=paths, gate_tests=[]))
+    assert not engine._generate_files(data)['error']
+    assert [p['task']['task_ids'] for p in calls] == [['0'], ['1', 'extra']]
+    assert 'public class Contracts' in calls[1]['context']['available_signatures']
