@@ -46,7 +46,7 @@ class Feature(BaseModel):
 class Change(BaseModel):
     title: str = Field(min_length=4,max_length=90)
     features: list[Feature] = Field(min_length=1,max_length=6)
-    publish: bool = False
+
 
 
 def plan(change):
@@ -171,8 +171,7 @@ def run(job):
             raise ValueError('回归未通过或工作区发生变化')
         job['status']='verified'
         record(job,'Gate','回归通过',commit=job['head'],diff=box.git('diff',job['base'],'HEAD')[:18000])
-        if job['publish']:
-            publish(job,box)
+
     except Exception as exc:
         job['status']='blocked'
         record(job,'阻断',str(exc)[:1200])
@@ -211,7 +210,7 @@ def delivery_router():
             raise HTTPException(422,str(exc))
         key=uuid4().hex[:12]
         job=dict(id=key,created=datetime.now(timezone.utc).isoformat(),remote=binding(),branch='studio/'+key,
-                 nodes=nodes,events=[],status='running',title=change.title,publish=change.publish)
+                 nodes=nodes,events=[],status='running',title=change.title)
         if not LOCK.acquire(False):
             raise HTTPException(409,'已有 Git 任务运行中')
         def worker():
@@ -222,5 +221,18 @@ def delivery_router():
         save(job)
         threading.Thread(target=worker,daemon=True).start()
         return dict(id=key)
+
+    @router.post('/{key}/publish')
+    def release(key:str,head:str,request:Request):
+        require_local(request)
+        if request.headers.get('x-studio-intent')!='reviewed-diff' or not re.fullmatch('[a-f0-9]{12}',key) or request.client.host not in ('127.0.0.1','::1','testclient'):
+            raise HTTPException(403,'需要本地审查')
+        with LOCK:
+            path=DATA/key
+            job=json.loads((path/'run.json').read_text(encoding='utf8'))
+            if job['status']!='verified' or job['head']!=head:
+                raise HTTPException(409,'请核对最新提交')
+            publish(job,Sandbox(path/'repo'))
+            return job['pr']
 
     return router
