@@ -210,3 +210,40 @@ def test_high_risk_repair_rejected_before_apply(engine):
                                [dict(id='A',evidence='bug')])
     assert box.git('rev-parse','HEAD')==sha
     assert not box.git('status','--porcelain')
+
+
+def test_after_commit_crash_does_not_duplicate_commit(engine):
+    engine.provider=Reviewed()
+    box=engine.workspace('restart')
+    box.initialize()
+    parent=box.commit('base')
+    s=dict(run_id='restart',options={},design={},lane=dict(id='L',tasks=[dict(id='T')],allowed_files=['a.py'],gate_tests=[]))
+    (box.root/'a.py').write_text('x=1')
+    rev=recovery.review(engine,s,box.diff(),dict(parent=parent))
+    recovery.record(engine,'restart','L','precommit',rev,dict(parent=parent,tests=dict(exit_code=0,passed=1)))
+    sha=box.commit('Verified workstream L ['+rev+']')
+    for _ in range(2):
+        assert recovery.recover_commit(engine,s,box,sha)['status']=='passed'
+    assert box.git('rev-parse','HEAD')==sha
+    assert len([e for e in recovery.history(engine,'restart') if e['kind']=='verified'])==1
+
+
+def test_three_failures_stop_retries(engine):
+    engine.provider=Reviewed(fail_always=True)
+    result=engine.execute('budget',*blueprint(),dict(recovery=True,max_retries=2))
+    attempts=[x for x in result['recovery_log'] if x['kind']=='route']
+    assert [x['route'] for x in attempts]==['retry','retry','takeover']
+    assert result['status']=='awaiting_approval'
+    assert not result.get('report')
+
+
+def test_approval_only_valid_for_reviewed_worktree(engine):
+    engine.provider=Reviewed()
+    engine.provider.high=True
+    result=engine.execute('changed',*blueprint(),dict(recovery=True))
+    review=next(x for x in result['recovery_log'] if x['kind']=='review')
+    box=engine.workspace('changed').worktree(review['lane'])
+    (box.root/'app/value.py').write_text('def value(): return 43')
+    with pytest.raises(ValueError,match='文件已经改变'):
+        recovery.decide(engine,'changed',review['lane'],review['revision'],True)
+    assert not any(x['kind']=='decision' for x in recovery.history(engine,'changed'))
