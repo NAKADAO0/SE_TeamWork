@@ -47,8 +47,9 @@ function add(){
   const field=document.createElement("fieldset");
   field.innerHTML='<label>功能与验收标准<textarea name="goal" required minlength="4" maxlength="900"></textarea></label><label>已有源文件<input name="source" required placeholder="backend/studio/collaboration.py"></label><label>已有测试<input name="test" required placeholder="tests/test_collaboration.py"></label>';
   if($("#features").children.length) {
+    field.insertAdjacentHTML("beforeend",'<label>依赖前序功能（可选）<input name="depends_on" placeholder="F1,F2"></label>');
     const button=document.createElement("button");
-    button.type="button"; button.textContent="移除功能"; button.onclick=()=>field.remove();field.append(button);
+    button.type="button"; button.textContent="移除功能"; button.onclick=()=>{field.remove();for(const input of form.querySelectorAll("[name=depends_on]"))input.value=""};field.append(button);
   }
   $("#features").append(field);
 }
@@ -62,6 +63,9 @@ $("nav").onclick=e=>{
 form.onsubmit=e=>{
   e.preventDefault();
   const features=[...form.querySelectorAll("fieldset")].map(f=>Object.fromEntries([...f.elements].filter(x=>x.name).map(x=>[x.name,x.value.trim()])));
+  for(const feature of features) {
+    feature.depends_on=(feature.depends_on||"").toUpperCase().split(/[,，\s]+/).filter(Boolean);
+  }
   perform(async()=>{
     current=(await api("","trusted-local-run",{title:form.elements.title.value,features})).id;
     form.hidden=true; panel.hidden=false;panel.innerHTML="";

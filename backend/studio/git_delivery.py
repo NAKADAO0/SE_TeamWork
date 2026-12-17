@@ -1,4 +1,5 @@
 """Local trusted-repository delivery, separate from generated workspace releases."""
+import ast
 import json
 import re
 import subprocess
@@ -40,6 +41,7 @@ class Feature(BaseModel):
     goal: str = Field(min_length=4,max_length=900)
     source: str
     test: str
+    depends_on: list[str] = Field(default_factory=list,max_length=5)
 
 
 class Change(BaseModel):
@@ -54,8 +56,11 @@ def plan(change):
         if not re.fullmatch(r'backend/(?:\w+/)*\w+\.py',feature.source) or not re.fullmatch(r'tests/test_\w+\.py',feature.test):
             raise ValueError('请选择已有 backend Python 文件与 pytest 文件')
         deps=[n['id'] for n in nodes if n['source']==feature.source or n['test']==feature.test]
+        if not set(feature.depends_on)<={n['id'] for n in nodes}:
+            raise ValueError('只能依赖前面的功能，如 F1')
+        deps=list(dict.fromkeys(deps+feature.depends_on))
         nodes.append(dict(id=f'F{i}',**feature.model_dump(),deps=deps,
-                          required=['red','green','diff','commit']))
+                          required=['baseline','compatibility','red','green','diff','commit']))
     return nodes
 
 
@@ -108,6 +113,8 @@ def model(job,node,role,prompt,context):
 
 
 def commit(box,paths,title):
+    if box.git('diff','--cached','--name-only'):
+        raise ValueError('存在未授权的暂存变更')
     if set(box.git('diff','--name-only').splitlines())!=set(paths) or box.git('ls-files','--others','--exclude-standard'):
         raise ValueError('变更文件越界或没有有效修改')
     box.git('diff','--check')
@@ -133,10 +140,21 @@ def execute_feature(job,box,n):
         if not code.startswith('def test_') or len(code)>5000:
             feedback='请仅返回两个函数'
             continue
+        try:
+            functions=ast.parse(code).body
+            names={'test_compat_existing','test_new_behavior'}
+            if len(functions)!=2 or {f.name for f in functions if isinstance(f,ast.FunctionDef) and not f.decorator_list}!=names:
+                raise ValueError('仅允许两个独立测试函数')
+        except (SyntaxError,ValueError) as exc:
+            feedback=str(exc)
+            continue
+        suffix='_'+job['id']+'_'+n['id']
+        for name in names:
+            code=code.replace('def '+name+'(', 'def '+name+suffix+'(')
         resolve_file(box.root,test).write_text(original+'\n\n\n'+code+'\n',encoding='utf8')
-        ok,feedback=verify(job,box,n,'compatibility',[test+'::test_compat_existing'])
+        ok,feedback=verify(job,box,n,'compatibility',[test+'::test_compat_existing'+suffix])
         if ok:
-            ok,feedback=verify(job,box,n,'red',[test+'::test_new_behavior'])
+            ok,feedback=verify(job,box,n,'red',[test+'::test_new_behavior'+suffix])
             if ok:
                 break
     else:
@@ -178,7 +196,7 @@ def run(job):
         if not verify(job,box,dict(id='集成'),'regression',tests)[0] or box.git('status','--porcelain'):
             raise ValueError('回归未通过或工作区发生变化')
         job['status']='verified'
-        record(job,'Gate','回归通过',commit=job['head'],diff=box.git('diff',job['base'],'HEAD')[:18000])
+        record(job,'Gate','回归通过',commit=job['head'],diff=box.git('diff',job['base'],'HEAD'))
 
     except Exception as exc:
         job['status']='blocked'
@@ -186,6 +204,8 @@ def run(job):
 
 
 def publish(job,box):
+    if not job['events'] or job['events'][-1].get('commit')!=job['head'] or job['events'][-1]['action']!='Gate':
+        raise ValueError('缺少当前提交的审查证据')
     if box.git('rev-parse','HEAD')!=job['head'] or binding()!=job['remote']:
         raise ValueError('提交或仓库已变化')
     if box.git('status','--porcelain') or box.git('remote','get-url','--push','origin') != job['remote']+'.git':
@@ -244,8 +264,12 @@ def delivery_router():
                 run(job)
             finally:
                 LOCK.release()
-        save(job)
-        threading.Thread(target=worker,daemon=True).start()
+        try:
+            save(job)
+            threading.Thread(target=worker,daemon=True).start()
+        except Exception:
+            LOCK.release()
+            raise
         return dict(id=key)
 
     @router.post('/{key}/publish')
@@ -258,7 +282,10 @@ def delivery_router():
             job=json.loads((path/'run.json').read_text(encoding='utf8'))
             if job['status']!='verified' or job['head']!=head:
                 raise HTTPException(409,'请核对最新提交')
-            publish(job,Sandbox(path/'repo'))
+            try:
+                publish(job,Sandbox(path/'repo'))
+            except (RuntimeError,ValueError,subprocess.TimeoutExpired) as exc:
+                raise HTTPException(409,str(exc)) from exc
             return job['pr']
 
     @router.post('/{key}/checks')
