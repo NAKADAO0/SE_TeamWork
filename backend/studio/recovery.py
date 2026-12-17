@@ -249,3 +249,26 @@ def missing_retests(core,run,lane,summary):
             previous.update(re.findall(r'^(?:FAILED|ERROR) (\S+::\S+)',event['test_summary'].get('stdout',''),re.M))
     passed=set(re.findall(r'^PASSED (\S+)',summary.get('stdout',''),re.M))
     return sorted(previous-passed)
+
+def approve_patch(core,state,root,allowed,edits,issues):
+    """Review proposed integration edits before touching the merged workspace."""
+    if not state['options'].get('recovery'):
+        return
+    if not edits or any(edit.get('path') not in allowed for edit in edits):
+        raise ValueError('没有可审查的授权修改')
+    run=state['run_id']
+    baseline=root.git('rev-parse','HEAD')
+    revision=digest([baseline,edits])
+    data=ask(core.provider,
+        '作为独立 Code Review Agent 审查集成补丁。禁止削弱测试、删除断言、跳过业务校验。'
+        '涉及高风险修改、批量删除、架构变化或证据不足时退回人工。'
+        '输出 JSON {"passed":true,"risk":"normal|high","reason":"依据及条款"}。',
+        dict(issues=[dict(id=q['id'],evidence=q['evidence']) for q in issues],
+             edits=edits,contracts=state['design'].get('api_contracts',[])),
+        lambda u:core.emit(run,'model.usage',dict(node='patch_review',usage=u)))
+    record(core,run,'integration','patch_review',revision,
+           dict(review=data,baseline=baseline,issues=[q['id'] for q in issues]))
+    if data.get('passed') is not True or data.get('risk')!='normal' or not data.get('reason'):
+        raise ValueError('补丁独立审查未通过，请接管对应泳道')
+    if root.git('rev-parse','HEAD')!=baseline or root.git('status','--porcelain'):
+        raise ValueError('审查期间基线已改变，停止写入')

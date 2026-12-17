@@ -945,9 +945,12 @@ class ExecutionCore:
                 raise ValueError('没有可定位的错误证据或允许修改的实现文件')
             if root.git('rev-parse', 'HEAD') != report['commit_sha'] or root.git('status','--porcelain'):
                 raise ValueError('工作区已变化，需人工审阅')
-            files, note = patch_sources(self.provider, root, s['design'], allowed,
+            from .iterations import propose_patch, apply_edits
+            edits, note = propose_patch(self.provider, root, s['design'], allowed,
                 dict(failure=issue, previous=[q.get('summary') for q in qa], constraints=s['blackboard']['active_constraints']),
                 lambda usage: self.emit(rid, 'model.usage', dict(node='qa_rework',usage=usage)))
+            recovery.approve_patch(self,s,root,allowed,edits,[issue])
+            files=apply_edits(root,allowed,edits)
             root.git('add', '--', *files)
             root.git('commit', '-m', 'Fix integration '+issue['id'], '--', *files)
             issue.update(files=files, summary=note, commit=root.git('rev-parse','HEAD'), status='retesting')

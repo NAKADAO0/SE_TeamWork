@@ -173,3 +173,40 @@ def test_partial_retest_does_not_clear_sibling(engine):
         test_summary=dict(stdout='FAILED t.py::a\nFAILED t.py::b')))
     assert recovery.missing_retests(engine,'pair','W',dict(exit_code=0,stdout='PASSED t.py::a'))==['t.py::b']
     assert not recovery.missing_retests(engine,'pair','W',dict(exit_code=0,stdout='PASSED t.py::a\nPASSED t.py::b'))
+
+
+def test_wrong_fixture_goes_to_qa_without_editing_source(engine):
+    from backend.studio.sandbox import Sandbox
+    import json
+    class TestRepair:
+        def complete(self,messages):
+            if 'QA Agent' in messages[0]['content']:
+                return json.dumps(dict(reason='bad fixture',edits=[dict(path='test_value.py',before='bad_fixture',after='tmp_path')]))
+            return json.dumps(dict(approved=True,reason='fixture name only'))
+    engine.provider=TestRepair()
+    box=engine.workspace('fixture')
+    box.initialize()
+    (box.root/'test_value.py').write_text('def test_ok(bad_fixture): assert 1')
+    (box.root/'source.py').write_text('x=2')
+    state=dict(run_id='fixture',lane=dict(id='WP1',tasks=[dict(id='T1')],
+              allowed_files=['test_value.py','source.py'],gate_tests=['test_value.py']),
+              options={},design={},test_summary=dict(stderr='fixture not found'))
+    recovery.qa_retry(engine,state,box)
+    assert (box.root/'test_value.py').read_text()=='def test_ok(tmp_path): assert 1'
+    assert (box.root/'source.py').read_text()=='x=2'
+    assert recovery.history(engine,'fixture')[-1]['kind']=='test_change'
+
+
+def test_high_risk_repair_rejected_before_apply(engine):
+    engine.provider=Reviewed()
+    engine.provider.high=True
+    box=engine.workspace('patch')
+    box.initialize()
+    (box.root/'source.py').write_text('x=2')
+    sha=box.commit('original')
+    with pytest.raises(ValueError,match='独立审查'):
+        recovery.approve_patch(engine,dict(run_id='patch',options=dict(recovery=True),design={}),
+                               box,['source.py'],[dict(path='source.py',before='x=2',after='x=0')],
+                               [dict(id='A',evidence='bug')])
+    assert box.git('rev-parse','HEAD')==sha
+    assert not box.git('status','--porcelain')
