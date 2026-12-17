@@ -71,3 +71,27 @@ def excerpts(state, context, role, budget=9000):
         if not budget:
             break
     return passages
+
+
+def numbered_materials(materials):
+    """Line references are scoped to one section, never to a different source."""
+    return [
+        dict(item, text=chr(10).join(f"@{i} {line}" for i, line in
+                                    enumerate(item["text"].splitlines(), 1)))
+        for item in materials
+    ]
+
+
+def resolve_reference(source, reference):
+    if not reference.strip():
+        raise ValueError("不能引用空行")
+    match = re.fullmatch(r"@([1-9][0-9]{0,5})", reference.strip())
+    if match:
+        lines = source.splitlines()
+        number = int(match[1])
+        if number <= len(lines) and lines[number - 1].strip():
+            return lines[number - 1]
+        raise ValueError(f"无效引用 {reference}，请选择本材料中存在且非空的行")
+    if reference in source:
+        return reference
+    raise ValueError("请将 quote 写成单一行号，例如 @3，禁止改写原文")

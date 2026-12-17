@@ -319,3 +319,15 @@ def test_same_review_cannot_reroll_rejection(engine):
     with pytest.raises(ValueError, match='wrong sign'):
         recovery.review(engine, data, diff, dict(parent='base'))
     assert engine.provider.calls == 3
+
+
+def test_line_reference_resolves_exact_source_or_fails():
+    from backend.studio.spec_sections import numbered_materials, resolve_reference
+    raw = "title\r\n\r\n| value |  16  |"
+    doc = dict(id="attachment:1:3", text=raw)
+    assert "@3 | value |  16  |" in numbered_materials([doc])[0]["text"]
+    assert doc["text"] == raw
+    assert resolve_reference(raw, "@3") == "| value |  16  |"
+    for invalid in ("@2", "@5", "@1-3", "value 16", " "):
+        with pytest.raises(ValueError):
+            resolve_reference(raw, invalid)

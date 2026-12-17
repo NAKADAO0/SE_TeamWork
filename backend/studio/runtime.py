@@ -147,7 +147,18 @@ def call_model(kind, context, role=None):
     provider = HttpProvider.from_env()
     selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
     provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
-    conversation = messages(kind, context, role)
+    numbered = kind == "input_brief" and any(
+        doc["id"].startswith("attachment:") and doc["id"].count(":") == 2
+        for doc in context.get("materials", []))
+    if numbered:
+        from .spec_sections import numbered_materials, resolve_reference
+        conversation = messages(kind, dict(context, materials=numbered_materials(context["materials"])), role)
+        conversation[0]["content"] += (
+            "长文档的引用格式改为行号。quote 仅填单个非空行的编号，如 @3，后端会回填该行的逐字原文。"
+            "material_id 必须照抄对应材料 id。不要使用范围。每段选择最多 6 条最关键证据。"
+            "单段预处理只需总结本段核心契约、约束、测试和未决问题，clarification 为 null。")
+    else:
+        conversation = messages(kind, context, role)
     if kind == "detailed_design" and os.getenv("STUDIO_CHAT_SANDBOX")=="1":
         conversation[0]["content"] += (
             "如为 Windows 单 EXE，明确声明实际 database，test_command 为 studio-windows verify。"
@@ -203,6 +214,9 @@ def call_model(kind, context, role=None):
                 materials = {item["id"]: item["text"] for item in context["materials"]}
                 question = value["clarification"]
                 citations = value["confirmed_facts"] + (question["evidence"] if question else [])
+                if numbered:
+                    for item in citations:
+                        item["quote"] = resolve_reference(materials.get(item["material_id"], ""), item["quote"])
                 if any(item["quote"] not in materials.get(item["material_id"], "") for item in citations):
                     raise ValueError("逐字引用必须出现在对应材料中")
             return value
