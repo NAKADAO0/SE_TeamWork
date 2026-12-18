@@ -481,3 +481,21 @@ def test_interrupted_review_retries_only_interrupted_chunk(engine, monkeypatch):
     assert calls == [0, 16000, 16000]
     assert recovery.history(engine, 'net')[0]['kind'] == 'review_transport'
     assert recovery.classify('独立审查连接重试耗尽')[0] == 'review_transport'
+
+
+def test_high_risk_rejection_cannot_be_routed_to_unattended_generation(engine):
+    import json
+
+    class Reject:
+        def complete(self, messages):
+            return json.dumps(dict(passed=False, risk='high', owner='DEV',
+                                   reason='failed approval check', suggestion='repair authorization'))
+
+    engine.provider = Reject()
+    state = dict(run_id='financial', options={}, design={},
+                 lane=dict(id='L', tasks=[dict(id='T')], allowed_files=[], gate_tests=[]))
+    with pytest.raises(ValueError) as error:
+        recovery.review(engine, state, [], dict(parent='p'))
+    assert recovery.classify(error.value) == ('high_risk', '人工复核')
+    assert 'repair authorization' in str(error.value)
+    assert recovery.history(engine, 'financial')[-1]['outcome'] == 'rejected'

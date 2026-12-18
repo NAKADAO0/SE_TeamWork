@@ -71,6 +71,7 @@ def history(core,run):
 def classify(message):
     msg=str(message).lower()
     for category,owner,markers in [
+        ('high_risk','人工复核',['高风险审查退回','高风险操作等待用户审批']),
         ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
         ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定']),
         ('review_transport','审查',['独立审查连接重试耗尽']),
@@ -174,7 +175,8 @@ def review(core,state,changes,tests):
                 details.append(' · '.join(str(item[k])[:800] for k in
                                ('owner','reason','suggestion','retest') if item.get(k)))
         category = {'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}
-        raise ValueError(category.get(failed.get('owner'),'审查未通过')+' '+'\n'.join(details)[:12000])
+        label = '高风险审查退回' if findings else category.get(failed.get('owner'), '审查未通过')
+        raise ValueError(label + ' ' + '\n'.join(details)[:12000])
     if findings:
         decision=next((x for x in reversed(history(core,run)) if x['lane']==lane and
                        x['kind']=='decision' and x['revision']==revision),None)
