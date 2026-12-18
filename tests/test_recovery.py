@@ -456,3 +456,28 @@ def test_windows_library_gate_has_no_release_or_smoke_claim(engine):
     assert good['exit_code'] == 0 and good['verification'] == 'compile_only'
     assert good['passed'] == 0 and 'smoke_passed' not in good
     assert not (box.root / '.studio-delivery' / 'StudioApp.exe').exists()
+
+
+def test_interrupted_review_retries_only_interrupted_chunk(engine, monkeypatch):
+    import json
+    from http.client import RemoteDisconnected
+
+    calls = []
+
+    class Provider:
+        def complete(self, messages):
+            offset = json.loads(messages[1]['content'])['change']['offset']
+            calls.append(offset)
+            if len(calls) == 2:
+                raise RemoteDisconnected("Remote end closed connection without response")
+            return json.dumps(dict(passed=True, risk='normal', reason='checked'))
+
+    monkeypatch.setattr(recovery.time, "sleep", lambda _: None)
+    engine.provider = Provider()
+    data = dict(run_id='net', design={}, options={},
+                lane=dict(id='L', tasks=[dict(id='T')], allowed_files=['x.cs'], gate_tests=[]))
+    changes = [dict(file_path='x.cs', status='M', after_lines=['x' * 17000])]
+    recovery.review(engine, data, changes, dict(parent='p'))
+    assert calls == [0, 16000, 16000]
+    assert recovery.history(engine, 'net')[0]['kind'] == 'review_transport'
+    assert recovery.classify('独立审查连接重试耗尽')[0] == 'review_transport'

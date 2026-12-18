@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import time
 from pathlib import PurePosixPath
 
 from .iterations import ask
@@ -72,7 +73,8 @@ def classify(message):
     for category,owner,markers in [
         ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
         ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定']),
-        ('transient','重试',['timeout','timed out','超时','http 429','http 503','http 502']),
+        ('review_transport','审查',['独立审查连接重试耗尽']),
+        ('transient','重试',['remote end closed connection','connection reset','http 504','timeout','timed out','超时','http 429','http 503','http 502']),
         ('test','QA',['error collecting','fixture not found','测试用例错误','测试本身']),
         ('contract','架构',['契约冲突','契约不一致','合并冲突','merge conflict']),
         ('code','DEV',['assert','error cs','syntaxerror','failed','缺少泳道文件','编译失败','未按当前 l2 任务生成文件']),
@@ -90,6 +92,21 @@ def contract(state):
                 checks=['scope','review','integration'],policy=state['options'].get('project_policy', 1),
                 acceptance=state['options'].get('flow',{}).get('lanes',{}).get(lane['id'],{}).get(
                     'policy',dict(tier='deterministic')))
+
+
+def review_chunk(core, run, lane, revision, index, prompt, payload, on_usage):
+    """Retry only the interrupted request, never a valid verdict or the generator."""
+    for attempt in range(3):
+        try:
+            return ask(core.provider, prompt, payload, on_usage)
+        except Exception as exc:
+            if classify(exc)[0] != 'transient':
+                raise
+            record(core, run, lane, 'review_transport', revision,
+                   dict(chunk=index, attempt=attempt + 1, exhausted=attempt == 2))
+            if attempt == 2:
+                raise ValueError('独立审查连接重试耗尽，请保留源码并重新审查') from exc
+            time.sleep(2 ** attempt)
 
 
 def review(core,state,changes,tests):
@@ -130,7 +147,7 @@ def review(core,state,changes,tests):
         if prior:
             data = prior['reviews'][index]
         else:
-            data=ask(core.provider,
+            data=review_chunk(core, run, lane, revision, index,
                 '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
                 '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。分条指出预期与实际，给出修复和复验方法。输出 JSON '
                 '{"passed":true,"risk":"normal|high","reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
