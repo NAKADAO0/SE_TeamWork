@@ -500,6 +500,7 @@ def plan_with_provider(
     mode: str = "offline_rule",
     custom_planner=None,
     proposal_handoff=None,
+    rejected_plans=(),
 ) -> dict[str, Any]:
     """统一规划调用：支持 offline_rule、live_llm、fixture_replay。"""
     from .providers import HttpProvider
@@ -524,6 +525,13 @@ def plan_with_provider(
                 "trace": {"mode": "live_llm", "attempts": 1},
             }
         provider = HttpProvider.from_env()
+        for job_id, previous in rejected_plans:
+            checked = generate(spec, template, config, provider, require_workstreams=True,
+                               proposal_handoff=proposal_handoff, previous_output=previous["rejected_output"])
+            if checked.status == "ok":
+                return dict(status="succeeded", plan=checked.plan, warnings=[vars(w) for w in checked.warnings],
+                            trace=dict(vars(checked.trace), revalidated_job=job_id,
+                                       original_trace=previous.get("trace"), original_issues=previous.get("issues")))
         result = generate(spec, template, config, provider, require_workstreams=True, **({"proposal_handoff": proposal_handoff} if proposal_handoff else {}))
         if result.status == "ok":
             return {

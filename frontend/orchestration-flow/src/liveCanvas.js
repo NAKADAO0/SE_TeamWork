@@ -77,6 +77,22 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
   if (level === "l2") {
     const cols = new Map(),
       groups = [];
+    const taskLane = new Map();
+    for (const k of f.order) {
+      for (const tid of f.lanes[k]?.tasks || []) taskLane.set(tid, k);
+    }
+    const taskDepCounts = new Map();
+    for (const t of plan?.tasks || []) {
+      const dstLane = taskLane.get(t.id);
+      if (!dstLane) continue;
+      for (const depId of [...(t.depends_on || []), ...(t.dependencies || [])]) {
+        const srcLane = taskLane.get(depId);
+        if (srcLane && srcLane !== dstLane) {
+          const key = `${srcLane}->${dstLane}`;
+          taskDepCounts.set(key, (taskDepCounts.get(key) || 0) + 1);
+        }
+      }
+    }
     for (const [i, k] of f.order.entries()) {
       const col = Math.max(0, ...f.deps[k].map((d) => cols.get(d) + 1));
       cols.set(k, col);
@@ -116,7 +132,7 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
       const workHeight=tasks.reduce((h,t)=>h+t.height,0);
       const preHeight=g?.h||0, genHeight=generate?.h||0, reviewHeight=review?.h||0;
       const width=Math.max(425,g?.w||0,generate?.w||0,review?.w||0);
-      const height=folded[k]?158:148+workHeight+preHeight+genHeight+reviewHeight+
+      const height=folded[k]?182:172+workHeight+preHeight+genHeight+reviewHeight+
         (pipeline?112+spec.steps.length*27:0)+(writable?74:0)+repairs.length*31;
       const stage = (id,title) => ({id,title,status:history.findLast(e=>e.node===id)?.status || "pending"});
       Object.assign(n.data,{pipeline,genHeight,reviewHeight,workHeight,
@@ -126,6 +142,8 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
       n.type = "lane";
       n.data.focus = k === lane;
       n.style = { width, height };
+      const upstreamDeps = [...(f.deps[k] || [])];
+      const downstreamDeps = f.order.filter((o) => (f.deps[o] || []).includes(k));
       Object.assign(n.data, {
         collapsed: !!folded[k],
         index: i,
@@ -138,15 +156,19 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
         waves: [...(intervals.batches.get(k) || [])],
         graphHeight: g?.h || 0,
         active: intervals.active.has(k),
+        upstreamDeps,
+        downstreamDeps,
       });
       (groups[col] ??= []).push({ k, n, g, generate, review, width, height });
     }
     const totals = groups.map((group) => group.reduce((a, b) => a + b.height + 32, 0));
     const maxHeight = Math.max(...totals);
+    const colTops = [];
     let x = 0;
     groups.forEach((group, col) => {
       const width = Math.max(...group.map((r) => r.width));
       let y = (maxHeight - totals[col]) / 2;
+      colTops[col] = y;
       for (const item of group) {
         const { k, n, g, height } = item;
         n.position = { x: x + (width - item.width) / 2, y };
@@ -177,25 +199,47 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
         }
         y += height + 32;
       }
-      x += width + 126;
+      x += width + 156;
     });
-    for (const e of edges.filter((e) => !e.data?.scope)) {
+    const l2Edges = edges.filter((e) => !e.data?.scope);
+    l2Edges.forEach((e, edgeIdx) => {
       const src = byId(e.source),
         dst = byId(e.target);
       const custom = !f.original[e.target].includes(e.source);
       const met = ["done", "reuse"].includes(src.data.status);
-      const color = custom ? "#7c49c5" : met ? "#168376" : "#8296b1";
-      e.data = { dependency: true, custom, met };
-      e.style = { stroke: color, strokeWidth: custom ? 2.4 : 1.8, strokeDasharray: met ? undefined : "6 4" };
-      e.markerEnd = { type: "arrowclosed", color };
+      const active = Boolean(lane && (e.source === lane || e.target === lane));
+      const color = custom ? "#7c3aed" : met ? "#0d9488" : active ? "#2563eb" : "#475569";
+      const taskDepsCount = taskDepCounts.get(`${e.source}->${e.target}`) || 0;
+      e.label = taskDepsCount ? `依赖 ${taskDepsCount} 项` : custom ? "自定义依赖" : "前置依赖";
+      e.labelStyle = {
+        fontSize: 11,
+        fontWeight: active ? 600 : 500,
+        fill: active ? "#0f172a" : "#334155",
+      };
+      e.labelBgStyle = { fill: "#ffffff", fillOpacity: 0.92 };
+      e.labelBgPadding = [4, 2];
+      e.labelBgBorderRadius = 4;
+      e.data = { dependency: true, custom, met, active, taskDepsCount };
+      e.style = {
+        stroke: color,
+        strokeWidth: active ? 3.2 : custom ? 2.6 : 2.2,
+        strokeDasharray: met ? undefined : "8 5",
+        opacity: active || !lane ? 0.96 : 0.72,
+      };
+      e.zIndex = active ? 10 : 2;
+      e.markerEnd = { type: "arrowclosed", width: 20, height: 20, color };
       e.animated = met && dst.data.active;
       e.type = "rail";
       e.data.exit = src.data.columnRight + 26 + (src.data.index % 4) * 9;
       e.data.enter = dst.data.columnLeft - 32 - (dst.data.index % 4) * 9;
       if (dst.data.depth - src.data.depth > 1) {
-        e.data.rail = -12 - 13 * src.data.index;
+        const spanTops = colTops
+          .slice(src.data.depth, dst.data.depth + 1)
+          .filter((v) => typeof v === "number");
+        const minSpanTop = spanTops.length ? Math.min(...spanTops) : Math.min(src.position.y, dst.position.y);
+        e.data.rail = minSpanTop - 28 - (edgeIdx % 6) * 16;
       }
-    }
+    });
   } else {
     const l1 = level === "l1";
     const pairs = l1

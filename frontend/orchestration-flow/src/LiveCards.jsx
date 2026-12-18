@@ -153,11 +153,22 @@ export function Lane({ data: d, selected }) {
         onToggleCollapse: d.toggle,
         onSelectTask: d.taskClick,
         ports,
-        footer: <>{footer}{!d.collapsed && d.repairs?.map(q => (
-          <div key={q.id} style={{padding:"5px 12px",fontSize:12,color:q.status==="verified"?"#15735b":"#94530b"}}>
-            集成返工 {q.attempts.length} 次 · {q.id} · {q.key.split(":").slice(1).join(":")} → {q.status==="verified"?"已核销":d.repairing?"返工中":q.status==="retesting"?"复测中":"待处理"}
+        footer: <>
+          <div className="lane-deps-bar">
+            <span className="lane-dep-item">
+              <b>前置</b> {d.upstreamDeps?.length ? d.upstreamDeps.join("、") : "基座入口"}
+            </span>
+            <span className="lane-dep-item">
+              <b>下游</b> {d.downstreamDeps?.length ? d.downstreamDeps.join("、") : "集成汇总"}
+            </span>
           </div>
-        ))}</>,
+          {footer}
+          {!d.collapsed && d.repairs?.map(q => (
+            <div key={q.id} style={{padding:"5px 12px",fontSize:12,color:q.status==="verified"?"#15735b":"#94530b"}}>
+              集成返工 {q.attempts.length} 次 · {q.id} · {q.key.split(":").slice(1).join(":")} → {q.status==="verified"?"已核销":d.repairing?"返工中":q.status==="retesting"?"复测中":"待处理"}
+            </div>
+          ))}
+        </>,
         beforeTasks: !d.collapsed && d.graphHeight > 0 ? <div style={{ height: d.graphHeight }} /> : null,
       }}
     />
@@ -177,6 +188,9 @@ export function Rail({
   markerEnd,
   label,
   labelStyle,
+  labelBgStyle,
+  labelBgPadding,
+  labelBgBorderRadius,
 }) {
   const h = data.rail;
   const path = data.dependency
@@ -186,15 +200,24 @@ export function Rail({
     : data.side
       ? `M${x},${y} H${x + 40} V${h} H${u + 38} V${v} H${u}`
       : `M${x},${y} V${h} H${u} V${v}`;
+  const labelX = data.dependency
+    ? h != null
+      ? (data.exit + data.enter) / 2
+      : (data.exit ?? (u + x) / 2)
+    : (u + x) / 2;
+  const labelY = h ?? (y + v) / 2;
   return (
     <BaseEdge
       path={path}
-      style={style}
+      style={{ vectorEffect: "non-scaling-stroke", ...style }}
       markerEnd={markerEnd}
       label={label}
       labelStyle={labelStyle}
-      labelX={(u + x) / 2}
-      labelY={h}
+      labelBgStyle={labelBgStyle}
+      labelBgPadding={labelBgPadding}
+      labelBgBorderRadius={labelBgBorderRadius}
+      labelX={labelX}
+      labelY={labelY}
     />
   );
 }
