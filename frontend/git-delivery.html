@@ -186,7 +186,7 @@
     <div>
       <p role="alert" id="error"></p>
       <form hidden>
-        <h1>从 main 创建增量迭代</h1>
+        <h1>创建 Git 增量迭代</h1>
         <p>
           仅限受信任的本机仓库。源文件和测试会发送给已配置的模型，生成代码在本机运行，独立
           Git 副本不提供系统级隔离。推送前需审查差异。
@@ -199,6 +199,25 @@
             maxlength="90"
             placeholder="例如，修复交付契约名称校验"
         /></label>
+        <div class="row">
+          <label style="flex:1;min-width:200px"
+            >基线分支（base_branch）<input
+              name="base_branch"
+              list="branch-options"
+              required
+              maxlength="120"
+              value="main"
+              placeholder="main"
+          /></label>
+          <label style="flex:1;min-width:200px"
+            >PR 目标分支（可选，默认同基线）<input
+              name="target_branch"
+              list="branch-options"
+              maxlength="120"
+              placeholder="留空则合入基线分支"
+          /></label>
+        </div>
+        <datalist id="branch-options"></datalist>
         <div id="features"></div>
         <div class="row">
           <button type="button" id="add">＋ 添加功能</button

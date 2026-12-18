@@ -62,14 +62,14 @@ function connection(online) {
   $("connection").textContent = online ? "已连接 · " + location.port : "连接中断，正在重试";
   $("connection").classList.toggle("offline", !online);
 }
-async function api(path, body, optional = false, plain = false, method = "POST") {
+async function api(path, body, optional = false, plain = false, method = "POST", extraHeaders = {}) {
   const res = await fetch(
     path,
     body === undefined
-      ? { cache: "no-store" }
+      ? { cache: "no-store", headers: extraHeaders }
       : {
           method,
-          headers: { "Content-Type": "application/json" },
+          headers: { "Content-Type": "application/json", ...extraHeaders },
           body: JSON.stringify(body),
         },
   );
@@ -226,7 +226,8 @@ async function refresh(id, force = false) {
     let plan = null,
       execution = null,
       review = null,
-      release = null;
+      release = null,
+      gitStatus = null;
     if (ref) {
       const same =
         data.run?.id === id &&
@@ -237,6 +238,7 @@ async function refresh(id, force = false) {
         execution = (await api(path + "/orchestration-execution", undefined, true))?.state;
         if (execution?.status === "complete" && execution.report?.passed) {
           review = await api(refOf(ref) + "/review?revision=" + ref.revision);
+          gitStatus = await api(path + "/git-status", undefined, true).catch(() => null);
           if (execution.report.exe) {
             try {
               release = await api(path + "/release");
@@ -255,7 +257,7 @@ async function refresh(id, force = false) {
       (data.run?.stage === "confirmation" ||
         stageOf(run, execution) === "execution" ||
         ["l1", "l2", "l3"].includes(new URLSearchParams(location.search).get("view")));
-    data = { run, plan, execution, review, release, path, docs: outputs(run, plan, execution, review) };
+    data = { run, plan, execution, review, release, gitStatus, path, docs: outputs(run, plan, execution, review) };
     connection(true);
     paint(force);
     if (showBlueprint) {
@@ -577,8 +579,11 @@ function openConfig(level) {
   };
 }
 function projectAction(action) {
-  const { run, execution, path } = data,
-    existing = run?.workspace || execution?.blackboard?.workspace_root;
+  const { run, execution, gitStatus, path } = data,
+    existing = run?.workspace || execution?.blackboard?.workspace_root,
+    gitCfg = gitStatus?.config || {},
+    verifiedSha = execution?.report?.commit_sha || "",
+    defaultPublishBranch = `${gitCfg.branch_prefix || "studio/release"}/${(run?.id || "run").toLowerCase()}-v${run?.version || 1}`;
   const dialog = document.createElement("dialog");
   const fields = {
     approveRequirements: [
@@ -609,6 +614,24 @@ function projectAction(action) {
         "，正式放行仍需独立审查。",
       `<label>审查人<input name="reviewer" required maxlength="80"></label><label>审查意见<textarea name="note" required maxlength="1200"></textarea></label>`,
       "确认签署",
+    ],
+    gitRemote: [
+      "绑定 Git 远端仓库",
+      "为当前项目工作区配置无内嵌凭据的 HTTPS、SSH 或本地 bare 仓库地址，供验收后推送分支或创建 PR。",
+      `<label>远端仓库地址<input name="remote" required maxlength="400" value="${h(gitCfg.remote || "")}" placeholder="https://github.com/org/repo.git 或 git@github.com:org/repo.git"></label>
+      <label>目标基线分支<input name="base_branch" required maxlength="120" value="${h(gitCfg.base_branch || "main")}"></label>
+      <label>发布分支前缀<input name="branch_prefix" required maxlength="120" value="${h(gitCfg.branch_prefix || "studio/release")}"></label>`,
+      "保存绑定配置",
+    ],
+    gitPublish: [
+      "推送已验证代码到 Git 远端",
+      "目标远端：" + (gitCfg.remote || "未绑定") + " · 已验证提交：" + verifiedSha.slice(0, 10),
+      `<label>推送分支名<input name="branch" maxlength="120" value="${h(defaultPublishBranch)}"></label>
+      <label>可选版本标签（Tag）<input name="tag" maxlength="80" placeholder="例如 v${run?.version || 1}.0.0"></label>
+      <label style="display:flex;align-items:center;gap:8px;flex-direction:row"><input type="checkbox" name="create_pr" style="width:auto"> 推送后在 GitHub 创建 Pull Request（目标 ${h(gitCfg.base_branch || "main")}）</label>
+      <label>PR 标题（可选）<input name="pr_title" maxlength="120" placeholder="留空将使用项目名称与版本"></label>
+      <label>发布说明（可选）<textarea name="note" maxlength="1200"></textarea></label>`,
+      "推送并记录审计证据",
     ],
   };
   const [title, hint, inputs, confirm] = fields[action];
@@ -653,6 +676,26 @@ function projectAction(action) {
           await panel("delta");
         } else if (action === "checkpoint") {
           await api(path + "/checkpoint", { ...body, commit_sha: execution.report.commit_sha });
+        } else if (action === "gitRemote") {
+          await api(path + "/git-remote", body, false, false, "PUT", {
+            "x-studio-intent": "bind-workspace-git",
+          });
+        } else if (action === "gitPublish") {
+          await api(
+            path + "/git-publish",
+            {
+              commit_sha: verifiedSha,
+              branch: body.branch?.trim() || null,
+              tag: body.tag?.trim() || null,
+              create_pr: e.target.elements.create_pr?.checked === true,
+              pr_title: body.pr_title?.trim() || null,
+              note: body.note || "",
+            },
+            false,
+            false,
+            "POST",
+            { "x-studio-intent": "publish-workspace-git" },
+          );
         } else if (!run) directory = body.path.trim();
         else await api(path + "/workspace", body, false, false, "PUT");
         dialog.close();
@@ -757,7 +800,8 @@ app.addEventListener("click", (e) => {
     if (findDocument(file)) return panel(file);
     return $("stage-" + d.step)?.scrollIntoView({ block: "start" });
   }
-  if (!busy && ["directory", "iterate", "checkpoint"].includes(action)) return projectAction(action);
+  if (!busy && ["directory", "iterate", "checkpoint", "gitRemote", "gitPublish"].includes(action))
+    return projectAction(action);
   if (action === "menu") {
     if (mobile()) {
       dismiss();
@@ -889,9 +933,17 @@ document.addEventListener("visibilitychange", () => {
 });
 openUrl();
 
-if (location.port === "8015") {
+function mountGitDeliveryLink(enabled) {
+  if (!enabled || $("git-delivery-link") || !$("classic")) return;
   const delivery = document.createElement("a");
+  delivery.id = "git-delivery-link";
   delivery.href = "./git-delivery.html";
   delivery.textContent = "Git 持续交付 ↗";
   $("classic").before(delivery);
 }
+api("/studio/definition", undefined, true).then((def) => {
+  const hasCaps = def && typeof def.capabilities === "object" && def.capabilities !== null;
+  mountGitDeliveryLink(hasCaps ? !!def.capabilities.git_delivery : location.port === "8015");
+}).catch(() => {
+  mountGitDeliveryLink(location.port === "8015");
+});

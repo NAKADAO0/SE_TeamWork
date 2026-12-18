@@ -104,7 +104,9 @@ def definitions():
         "planning": dict(nodes=[dict(id="spec_adapter", label="整理设计规格", renderer="artifact"), dict(id="plan", label="生成任务计划", renderer="tasks")],
                          edges=[dict(source="spec_adapter", target="plan", type="forward")]),
         "confirmation": dict(nodes=[dict(id="validate", label="契约与依赖校验", renderer="review"), dict(id="compile", label="资源编排", renderer="dag"), dict(id="confirm", label="人工确认计划", renderer="interaction")],
-                             edges=[dict(source="validate", target="compile", type="forward"), dict(source="compile", target="confirm", type="forward")])})
+                             edges=[dict(source="validate", target="compile", type="forward"), dict(source="compile", target="confirm", type="forward")])},
+                capabilities=dict(git_delivery=os.getenv("STUDIO_CHAT_SANDBOX") == "1",
+                                  chat_iterations=chat_enabled()))
 
 
 def studio_router(store, workflow, delivery):
