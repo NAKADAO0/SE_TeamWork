@@ -3,6 +3,8 @@ import json
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ...app.planner.providers import HttpProvider
 from ..sandbox import uses_maven
+from .context_retriever import compact_design_for_task, extract_csharp_signatures
+from .policy import compact_policy_for_prompt
 
 
 class FileOutput(BaseModel):
@@ -18,7 +20,14 @@ class CodeOutput(BaseModel):
 
 
 def messages(task, context, constraints, design, feedback=None):
-    asset_rule = ' 遵循 context.project_policy 的所有适用规则。' if context.get('project_policy') else ''
+    asset_rule = ' 遵循 context.project_policy 的所有适用规则（含 detailed_rules 正反例及 test_matrix 验收标准）。' if context.get('project_policy') else ''
+    scoped_design = compact_design_for_task(design, task, (task or {}).get('allowed_files'))
+    scoped_context = dict(context or {})
+    if isinstance(scoped_context.get('project_policy'), dict):
+        scoped_context['project_policy'] = compact_policy_for_prompt(
+            scoped_context['project_policy'],
+            (task or {}).get('allowed_files'),
+        )
     if design.get('target_stack',{}).get('backend')=='fastapi':
         asset_rule += (' 基座只定义入口和契约，业务依赖必须延迟导入；严格实现 repo_layout 中的职责与各模块约定签名。'
                        '仅对 allowed_files 列出的文件各返回一个对象。若为测试包，测试 FastAPI TestClient 对外接口，'
@@ -45,8 +54,8 @@ def messages(task, context, constraints, design, feedback=None):
                  '{"files":[{"path":"相对路径","content":"完整文件内容"}],"summary":"变更摘要"}。'
                  '严格只写 allowed_files；实现已确认接口，不改变范围。返回所有指定源码和测试文件，不输出补丁。'
                  '测试须实际调用实现并断言业务结果，禁止跳过测试、降低原验收或伪造通过。依赖只用目标技术栈允许的包。' + asset_rule),
-            dict(role='user', content=json.dumps(dict(task=task, context=context, constraints=constraints,
-                 design=design, feedback=feedback), ensure_ascii=False))]
+            dict(role='user', content=json.dumps(dict(task=task, context=scoped_context, constraints=constraints,
+                 design=scoped_design, feedback=feedback), ensure_ascii=False))]
 
 
 def generate(conversation, provider=None, on_usage=lambda _: None):
@@ -73,7 +82,22 @@ def regenerate_files(task, context, constraints, design, feedback, provider, on_
     names = sorted(task['allowed_files'], key=lambda p: (p.endswith('/Program.cs'), not p.endswith('.Designer.cs')))
     for name in names:
         scope = dict(task, allowed_files=[name], package_files=names)
-        inputs = dict(context, generated_in_package=files)
+        total_chars = sum(len(f.get('content', '')) for f in files)
+        if total_chars > 8000:
+            compact_files = []
+            for f in files:
+                p = f.get('path', '')
+                c = f.get('content', '')
+                if p.endswith('.Designer.cs') or len(c) <= 1200:
+                    compact_files.append(f)
+                elif p.endswith('.cs'):
+                    sigs = extract_csharp_signatures(c, include_members=True)
+                    compact_files.append(dict(path=p, content=sigs or c[:1200]))
+                else:
+                    compact_files.append(dict(path=p, content=c[:1200]))
+            inputs = dict(context, generated_in_package=compact_files)
+        else:
+            inputs = dict(context, generated_in_package=files)
         conversation = messages(scope, inputs, constraints, design, feedback)
         conversation[0]['content'] += (
             ' 上轮多文件清单不完整。已切换到逐文件模式。仅返回一个文件，完整路径为 '+name+

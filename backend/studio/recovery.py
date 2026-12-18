@@ -5,6 +5,7 @@ import re
 import time
 from pathlib import PurePosixPath
 
+from .codegen.policy import compact_policy_for_prompt
 from .iterations import ask
 
 
@@ -87,10 +88,12 @@ def classify(message):
 
 def contract(state):
     lane=state['lane']
+    raw_policy = state['options'].get('project_policy', 1)
     return dict(tasks=lane['tasks'],files=sorted(lane['allowed_files']),tests=lane['gate_tests'],
                 api=digest(state['design'].get('api_contracts',[])),
                 workflow=state['options'].get('flow',{}).get('digest'),
-                checks=['scope','review','integration'],policy=state['options'].get('project_policy', 1),
+                checks=['scope','review','integration'],
+                policy=compact_policy_for_prompt(raw_policy, lane.get('allowed_files')),
                 acceptance=state['options'].get('flow',{}).get('lanes',{}).get(lane['id'],{}).get(
                     'policy',dict(tier='deterministic')))
 

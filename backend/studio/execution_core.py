@@ -18,9 +18,14 @@ from langgraph.types import Send, interrupt, Command
 from .sandbox import Sandbox, safe_name, resolve_file
 from .sandbox import uses_maven, verification_command
 from .codegen import contract_synthesizer, module_coder
-from .codegen.context_retriever import retrieve
+from .codegen.context_retriever import retrieve, retrieve_scoped_signatures
 from .codegen.reflector import reflect
-from .codegen.policy import project_policy
+from .codegen.policy import (
+    check_files_against_policy,
+    compact_policy_for_prompt,
+    project_policy,
+    render_project_dev_spec_markdown,
+)
 from .agent_routes import run_route
 from . import collaboration
 from .flow import execute_check, reconcile, lane_ledger, execution_trace
@@ -56,6 +61,105 @@ def merge_order(lanes):
     只按泳道 ID 排序会把 WP10 排在 WP9 之前，跨越依赖层合并。
     """
     return sorted(lanes, key=lambda key: ((lanes[key].get('layer') or 0), key))
+
+
+def _compact_lines(lines, head=30, tail=20):
+    if not isinstance(lines, list):
+        return lines, False
+    if len(lines) <= head + tail:
+        return lines, False
+    omitted = len(lines) - (head + tail)
+    return [*lines[:head], f"... [truncated {omitted} lines from checkpoint; read worktree file for full diff] ...", *lines[-tail:]], True
+
+
+def _compact_diff_entry(entry):
+    if not isinstance(entry, dict):
+        return entry
+    compacted = dict(entry)
+    truncated = False
+    for key in ('before_lines', 'after_lines'):
+        if key in compacted and isinstance(compacted[key], list):
+            total = len(compacted[key])
+            trimmed, was_cut = _compact_lines(compacted[key])
+            if was_cut:
+                compacted[key] = trimmed
+                compacted[f'{key}_total'] = total
+                truncated = True
+    if truncated:
+        compacted['truncated'] = True
+    return compacted
+
+
+def _compact_context_meta(ctx):
+    if not isinstance(ctx, dict):
+        return {}
+    files_meta = [
+        {
+            'path': f.get('path'),
+            'truncated': bool(f.get('truncated', False)),
+            'token_estimate': f.get('token_estimate', 0),
+        }
+        for f in (ctx.get('context_files') or [])
+        if isinstance(f, dict) and f.get('path')
+    ]
+    out = {
+        'context_files': files_meta,
+        'token_usage': ctx.get('token_usage'),
+        'token_estimate': ctx.get('token_estimate', 0),
+        'token_budget': ctx.get('token_budget', 4000),
+        'tokenizer': ctx.get('tokenizer', 'utf8-byte-upper-bound'),
+    }
+    if 'directory_tree' in ctx:
+        out['directory_tree_count'] = len(ctx.get('directory_tree') or [])
+    if 'available_signatures' in ctx:
+        out['available_signatures_chars'] = len(ctx.get('available_signatures') or '')
+    return out
+
+
+def _compact_prompt_messages(messages, max_chars=800):
+    compacted = []
+    for m in messages or []:
+        if not isinstance(m, dict):
+            continue
+        content = str(m.get('content') or '')
+        compacted.append({
+            'role': m.get('role', 'user'),
+            'chars': len(content),
+            'content': content if len(content) <= max_chars else (content[:max_chars] + f'... [+{len(content) - max_chars} chars]'),
+        })
+    return compacted
+
+
+def _task_scoped_diffs(task, compacted_diffs):
+    if not compacted_diffs:
+        return []
+    owned = {
+        str(p).replace('\\', '/')
+        for p in ((task.get('target_files') or []) + (task.get('test_files') or []))
+        if p
+    }
+    if not owned:
+        return compacted_diffs[:1]
+    matched = [
+        d for d in compacted_diffs
+        if isinstance(d, dict) and str(d.get('file_path') or '').replace('\\', '/') in owned
+    ]
+    return matched or compacted_diffs[:1]
+
+
+def _compact_interrupt_lanes(lanes):
+    if not isinstance(lanes, dict):
+        return {}
+    return {
+        k: {
+            'status': v.get('status'),
+            'error': v.get('error'),
+            'conflicts': v.get('conflicts'),
+            'task_ids': [t.get('id') for t in (v.get('tasks') or []) if isinstance(t, dict) and t.get('id')],
+        }
+        for k, v in lanes.items()
+        if isinstance(v, dict)
+    }
 
 
 class State(TypedDict, total=False):
@@ -308,7 +412,7 @@ class ExecutionCore:
                 self.validate(design, plan)
                 opts = dict(options or {})
                 if opts.get("recovery"):
-                    opts["project_policy"] = project_policy(design)
+                    opts["project_policy"] = project_policy(design, plan)
                 if opts.get("flow"):
                     opts["collaboration_enabled"]=True
                 opts['max_retries'] = max(0, min(int(opts.get('max_retries', 2)), 5))
@@ -362,7 +466,7 @@ class ExecutionCore:
         graph.add_node('dispatch', self._tracked('dispatch', self._dispatch))
         graph.add_node('module_sandbox_worker', self._tracked('module_sandbox_worker', self._lane))
         graph.add_node('merge', self._tracked('merge', self._merge))
-        graph.add_node('human', lambda s: (interrupt(dict(reason='门禁失败或合并冲突，请编辑或提交批注', lanes=s['lanes'])), dict(status='running'))[1])
+        graph.add_node('human', lambda s: (interrupt(dict(reason='门禁失败或合并冲突，请编辑或提交批注', lanes=_compact_interrupt_lanes(s.get('lanes')))), dict(status='running'))[1])
         graph.add_node('integration', self._tracked('integration', self._integrate))
         graph.add_node('qa_rework', self._tracked('qa_rework', self._qa_rework))
         graph.add_edge(START, 'contract')
@@ -420,6 +524,11 @@ class ExecutionCore:
                 root.gradle_wrapper(allowed)
             commit = root.commit('Create declared application contracts and scaffold')
             marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit)))
+        dev_spec_doc = s['options'].get('project_policy') if isinstance(s['options'].get('project_policy'), dict) else project_policy(design, s['plan'])
+        (root.root / '.git' / 'project-dev-spec.md').write_text(
+            render_project_dev_spec_markdown(dev_spec_doc),
+            encoding='utf-8',
+        )
         lanes = {}
         windows = design['target_stack'].get('backend') == 'windows-desktop'
         roles = {item['path']: item['role'] for item in design['repo_layout']}
@@ -552,19 +661,35 @@ class ExecutionCore:
         lane = result['lane']
         test = result.get('test_summary', {})
         logs = [dict(level=level, text=test[key]) for key,level in (('stdout','info'),('stderr','error')) if test.get(key)]
-        tasks = [dict(id=t['id'], title=t.get('title', t['id']), role=t.get('role','developer'), primitive='verifier' if t.get('kind') in ('verification','integration') else 'generator',
-                 status='done' if result['status']=='passed' else result['status'], files_diff=result.get('files_diff', []),
-                 diff=(result.get('files_diff') or [{}])[0], test_summary=test.get('checks', {}).get(t['id'], test),
-                 retry=dict(count=result.get('retry_count', 0), max=result['max_retries']),
-                 context=result.get('context', {}), context_files=[f['path'] for f in result.get('context',{}).get('context_files',[])],
-                 token_usage=(result.get('model_usage') or {}).get('prompt_tokens'),
-                 token_usage_kind='provider_reported' if (result.get('model_usage') or {}).get('prompt_tokens') is not None else 'unavailable',
-                 token_estimate=result.get('context',{}).get('token_estimate'), model_usage=result.get('model_usage'),
-                 prompt_messages=result.get('prompt_preview', []), prompt_preview='\n\n'.join(m['role']+':\n'+m['content'] for m in result.get('prompt_preview', [])),
-                 logs=[dict(level=level,text=summary[k]) for summary in [test['checks'][t['id']]]
-                       for k,level in (('stdout','info'),('stderr','error')) if summary.get(k)]
-                      if t['id'] in test.get('checks', {}) else logs,
-                 hitl_status='awaiting_approval' if result['status'] != 'passed' else 'pending') for t in lane['tasks']]
+        compacted_diffs = [_compact_diff_entry(d) for d in (result.get('files_diff') or [])]
+        compact_ctx = _compact_context_meta(result.get('context'))
+        compact_msgs = _compact_prompt_messages(result.get('prompt_preview'))
+        preview_str = '\n\n'.join(m['role'] + ':\n' + m['content'] for m in compact_msgs)[:1200]
+        raw_ctx_paths = [f['path'] for f in (result.get('context') or {}).get('context_files', []) if isinstance(f, dict) and f.get('path')]
+        tasks = []
+        for idx, t in enumerate(lane['tasks']):
+            task_diffs = _task_scoped_diffs(t, compacted_diffs)
+            tasks.append(dict(
+                id=t['id'], title=t.get('title', t['id']), role=t.get('role', 'developer'),
+                primitive='verifier' if t.get('kind') in ('verification', 'integration') else 'generator',
+                status='done' if result['status'] == 'passed' else result['status'],
+                files_diff=task_diffs,
+                diff=(task_diffs[0] if task_diffs else {}),
+                test_summary=test.get('checks', {}).get(t['id'], test),
+                retry=dict(count=result.get('retry_count', 0), max=result['max_retries']),
+                context=compact_ctx if idx == 0 else {'token_estimate': compact_ctx.get('token_estimate', 0)},
+                context_files=raw_ctx_paths,
+                token_usage=(result.get('model_usage') or {}).get('prompt_tokens'),
+                token_usage_kind='provider_reported' if (result.get('model_usage') or {}).get('prompt_tokens') is not None else 'unavailable',
+                token_estimate=(result.get('context') or {}).get('token_estimate'),
+                model_usage=result.get('model_usage'),
+                prompt_messages=compact_msgs if idx == 0 else [],
+                prompt_preview=preview_str if idx == 0 else '',
+                logs=[dict(level=level, text=summary[k]) for summary in [test['checks'][t['id']]]
+                      for k, level in (('stdout', 'info'), ('stderr', 'error')) if summary.get(k)]
+                     if t['id'] in test.get('checks', {}) else logs,
+                hitl_status='awaiting_approval' if result['status'] != 'passed' else 'pending',
+            ))
         if checks := test.get('checks'):
             for task in tasks:
                 check = checks.get(task['id'])
@@ -594,22 +719,18 @@ class ExecutionCore:
         patterns = s['options'].get('scope_paths') or layout
         if isinstance(patterns,str):
             patterns = [p.strip() for p in patterns.split(',') if p.strip()]
-        scope = s['lane']['allowed_files'] + [f['path'] for f in s['design']['repo_layout'] if f['role'] in ('contract','scaffold')]
-        scope += [name for name in layout if any(fnmatch.fnmatchcase(name,p) for p in patterns)]
-        if s['design']['target_stack'].get('backend') == 'windows-desktop':
+        allowed_files = list(s['lane'].get('allowed_files') or [])
+        contracts = [f['path'] for f in s['design']['repo_layout'] if f['role'] in ('contract','scaffold')]
+        scope = allowed_files + contracts + [name for name in layout if any(fnmatch.fnmatchcase(name,p) for p in patterns)]
+        is_win = s['design']['target_stack'].get('backend') == 'windows-desktop'
+        if is_win:
             scope.sort(key=lambda p: (not p.endswith('.cs'), p.endswith('Designer.cs')))
-            signatures = []
-            for name in dict.fromkeys(scope):
-                path = resolve_file(sandbox.root, name)
-                if name.endswith('.cs') and path.is_file():
-                    signatures.extend(line.strip() for line in path.read_text(encoding='utf8').splitlines()
-                                      if line.strip().startswith(('namespace ', 'public ', 'internal ')))
-        context = retrieve(sandbox.root, scope, s['options'].get('token_budget', 4000))
-        if s['design']['target_stack'].get('backend') == 'windows-desktop':
-            context['available_signatures'] = '\n'.join(signatures)[:40000]
+        context = retrieve(sandbox.root, scope, s['options'].get('token_budget', 4000), priority_paths=allowed_files + contracts)
+        if is_win:
+            context['available_signatures'] = retrieve_scoped_signatures(sandbox.root, scope, allowed_files, max_chars=14000)
         context['directory_tree'] = [name for name in layout if resolve_file(sandbox.root,name).exists()]
         if 'project_policy' in s['options']:
-            context['project_policy'] = s['options']['project_policy']
+            context['project_policy'] = compact_policy_for_prompt(s['options']['project_policy'], allowed_files)
         return dict(context=context)
 
     def _generate(self,s):
@@ -698,7 +819,7 @@ class ExecutionCore:
                     batches = [[p] for p in sorted(paths)] if large_windows else [sorted(paths)]
                     for batch in batches:
                         scoped = dict(view, allowed_files=batch)
-                        ctx = self._context(s)['context']
+                        ctx = self._context(dict(s, lane=dict(lane, allowed_files=batch)))['context']
                         conversation = module_coder.messages(scoped, ctx, s['constraints'], s['design'], s.get('feedback'))
                         if large_windows:
                             conversation[0]['content'] += (
@@ -710,7 +831,7 @@ class ExecutionCore:
                             raise ValueError('未按当前 L2 任务生成文件：期望 '+str(batch)+'，实际 '+str(actual)[:500])
                         sandbox.write_files(out['files'], batch)
                     pending -= paths
-                return dict(error='',prompt_preview=conversation,model_usage=usage)
+                return dict(error='', prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
             if (s['design']['target_stack'].get('backend') == 'windows-desktop' and 1 < len(allowed) <= 8
                     and '生成文件清单不匹配' in (s.get('feedback') or {}).get('failure_output', '')):
                 result = module_coder.regenerate_files(task_view, s['context'], s['constraints'], s['design'],
@@ -724,9 +845,9 @@ class ExecutionCore:
             if actual != set(allowed):
                 raise ValueError(f'生成文件清单不匹配。缺少：{sorted(set(allowed) - actual)}；额外：{sorted(actual - set(allowed))}')
             sandbox.write_files(result['files'], allowed)
-            return dict(error='', prompt_preview=conversation, model_usage=usage)
+            return dict(error='', prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
         except Exception as exc:
-            return dict(error=str(exc), prompt_preview=conversation, model_usage=usage)
+            return dict(error=str(exc), prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
 
     def _gate(self, s):
         rid, lane = s['run_id'], s['lane']
@@ -734,7 +855,26 @@ class ExecutionCore:
         callback = lambda kind, data: self.emit(rid, kind, dict(data, workstream_id=lane['id']))
         revision=None
         guarded=s['options'].get('recovery')
-        if not s.get('error'):
+        policy_result = None
+        if not s.get('error') and guarded and lane['allowed_files']:
+            policy_violations = [
+                v for v in check_files_against_policy(sandbox.root, lane['allowed_files'], s['options'].get('project_policy'))
+                if v.get('severity', 'error') == 'error'
+            ]
+            if policy_violations:
+                policy_result = dict(
+                    exit_code=1,
+                    passed=0,
+                    failed=len(policy_violations),
+                    coverage=None,
+                    stdout='',
+                    stderr='\n'.join(
+                        f"{v['path']}:{v['line']}: {v['rule']} {v['reason']}（错误原因：{v['detailed_error_reason']}）"
+                        for v in policy_violations[:6]
+                    ),
+                    policy_violations=policy_violations,
+                )
+        if not s.get('error') and policy_result is None:
             try:
                 if guarded:
                     parent=sandbox.git('rev-parse','HEAD')
@@ -751,6 +891,8 @@ class ExecutionCore:
         file_gate = s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design']) or lane.get('deferred')
         if s.get('error'):
             result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr=s['error'])
+        elif policy_result is not None:
+            result = policy_result
         elif file_gate and guarded and not lane['allowed_files']:
             result = sandbox.run(verification_command(s['design'],s['options']),s['options']['timeout'],callback)
         elif file_gate:
@@ -830,7 +972,7 @@ class ExecutionCore:
             else:
                 route='takeover'
             result.update(route=route,category=category,owner=owner,
-                          diagnostics=reflect(result, [])['diagnostics'])
+                          diagnostics=reflect(result, [], project_policy=s['options'].get('project_policy'))['diagnostics'])
             recovery.record(self,rid,lane['id'],'route',revision or '',dict(
                 owner=owner,category=category,route=route,diagnostics=result['diagnostics'],attempt=s['retry_count']+1,
                 reason=(result.get('stderr') or result.get('stdout') or '')[-900:]))
@@ -842,7 +984,7 @@ class ExecutionCore:
 
     def _reflect(self, s):
         count = s['retry_count'] + 1
-        feedback = reflect(s['test_summary'], s['constraints'])
+        feedback = reflect(s['test_summary'], s['constraints'], project_policy=s['options'].get('project_policy'))
         self.emit(s['run_id'], 'retry.triggered', dict(workstream_id=s['lane']['id'], retry_count=count))
         return dict(retry_count=count, feedback=feedback)
 
@@ -1063,7 +1205,7 @@ class ExecutionCore:
             comments = worker.get('constraints', []) + ([constraint] if comment else [])
             # Keep the parent interrupt checkpoint intact; update only this worker.
             # The merge node incorporates persisted human constraints after resume.
-            self.worker.update_state(cfg, dict(constraints=comments, feedback=reflect(worker.get('test_summary', {}), comments), retry_count=0,
+            self.worker.update_state(cfg, dict(constraints=comments, feedback=reflect(worker.get('test_summary', {}), comments, project_policy=state['options'].get('project_policy')), retry_count=0,
                                                error='', status='awaiting_approval'), as_node='generator_node' if edited_code is not None or recheck else 'reflection_node')
             with self.db() as db:
                 row = db.execute('SELECT lane_id FROM execution_hitl_pending WHERE run_id=?', (rid,)).fetchone()
@@ -1077,6 +1219,44 @@ class ExecutionCore:
             return dict(status='ready_to_resume', workstream_id=lane['id'])
         finally:
             lock.release()
+
+    def compact_checkpoints(self, rid=None, keep_latest=10, vacuum=False):
+        """Retain recent checkpoints per thread while pruning historical intermediate state blobs."""
+        keep = max(1, int(keep_latest))
+        prefix = f'execution:{safe_name(rid)}' if rid else 'execution:'
+        deleted_ckpts = 0
+        deleted_writes = 0
+        with self.connection:
+            threads = [
+                r[0] for r in self.connection.execute(
+                    'SELECT DISTINCT thread_id FROM checkpoints WHERE thread_id LIKE ?',
+                    (prefix + '%',),
+                ).fetchall()
+            ]
+            for tid in threads:
+                ids = [
+                    r[0] for r in self.connection.execute(
+                        'SELECT checkpoint_id FROM checkpoints WHERE thread_id=? ORDER BY checkpoint_id DESC',
+                        (tid,),
+                    ).fetchall()
+                ]
+                stale = ids[keep:]
+                if not stale:
+                    continue
+                placeholders = ','.join('?' for _ in stale)
+                cur_w = self.connection.execute(
+                    f'DELETE FROM writes WHERE thread_id=? AND checkpoint_id IN ({placeholders})',
+                    (tid, *stale),
+                )
+                cur_c = self.connection.execute(
+                    f'DELETE FROM checkpoints WHERE thread_id=? AND checkpoint_id IN ({placeholders})',
+                    (tid, *stale),
+                )
+                deleted_writes += max(0, cur_w.rowcount)
+                deleted_ckpts += max(0, cur_c.rowcount)
+        if vacuum:
+            self.connection.execute('VACUUM')
+        return {'threads_scanned': len(threads), 'deleted_checkpoints': deleted_ckpts, 'deleted_writes': deleted_writes}
 
     def close(self):
         self.connection.close()
