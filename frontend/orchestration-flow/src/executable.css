@@ -374,8 +374,29 @@
   pointer-events: visibleStroke;
 }
 .live-flow .react-flow__edges {
-  z-index: 2 !important;
+  z-index: 3 !important;
   pointer-events: none;
+}
+.live-flow .react-flow__edge-path {
+  vector-effect: non-scaling-stroke;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.lane-deps-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 5px 12px;
+  font-size: 11px;
+  line-height: 1.4;
+  color: #475569;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+.lane-dep-item b {
+  color: #1e293b;
+  font-weight: 600;
+  margin-right: 4px;
 }
 .live-flow .react-flow__edge-text {
   font-family: system-ui;
