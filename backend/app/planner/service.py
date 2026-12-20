@@ -1,5 +1,6 @@
 """生成主流程：预检 → 调用 → 校验 → 最多一次修复 → 返回四种状态之一。"""
 import hashlib
+import os
 import json
 import time
 import uuid
@@ -219,6 +220,7 @@ def generate(
     *,
     require_workstreams: bool = False,
     proposal_handoff: dict | None = None,
+    previous_output: str | None = None,
 ) -> GenerationResult:
     started = time.time()
     trace = Trace(
@@ -239,7 +241,7 @@ def generate(
 
     # 2. 首次调用
     try:
-        raw = provider.complete(messages)
+        raw = previous_output if previous_output is not None else provider.complete(messages)
     except ProviderError as e:
         trace.attempts = 1
         trace.latency_ms = int((time.time() - started) * 1000)
@@ -265,6 +267,10 @@ def generate(
         if not isinstance(payload, dict):
             return None, [PlanIssue("E001", "error", "规划输出的顶层须为 JSON 对象。")]
         plan = envelope(payload, spec, template, config, provider.name, trace.trace_id)
+        if windows and proposal_handoff and os.getenv("STUDIO_CHAT_SANDBOX") == "1" and all(
+                isinstance(t, dict) for t in plan['tasks']):
+            from .workstreams import assign_crosscutting_writes
+            assign_crosscutting_writes(plan['tasks'], payload.get('workstreams'))
         issues = _run_validation(plan, spec, template, require_handoff=live)
         if require_workstreams or "workstreams" in payload:
             if not all(isinstance(task, dict) for task in plan["tasks"]):
@@ -310,8 +316,10 @@ def generate(
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))
         return plan, issues
 
-    trace.attempts = 1
+    trace.attempts = int(previous_output is None)
     plan, issues = inspect_output(raw)
+    if previous_output is not None and errors(issues):
+        return GenerationResult("invalid_output", issues=issues, trace=trace, rejected_output=raw)
 
     # 3. 有 error 才修复；只有 warning 直接通过
     if errors(issues):

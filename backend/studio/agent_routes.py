@@ -198,6 +198,13 @@ def run_route(core,s,scope,root,constraints,paths=()):
             raise
 
     def record(event):
+        if options.get('recovery'):
+            from .recovery import digest, record as save_evidence
+            revision=digest([flow['digest'],scope,event['id'],event['visit'],graph])
+            save_evidence(core,rid,lane or scope,'agent',revision,dict(
+                scope=scope,agent=event['id'],visit=event['visit'],decision=event['decision'],
+                branch=event['target'],note=event['note'],output_hash=digest(event),
+                contract_hash=digest(graph),batch=batch))
         core.emit(rid,'flow.step',dict(common,node='agent.'+event['id'],
                   status='failed' if event['target']=='block' else 'done',**event))
 

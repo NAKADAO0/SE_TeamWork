@@ -29,8 +29,13 @@ export function ExecutableFlow({ compiled: f, state: s = {}, level, plan, focusL
   const [coop,setCoop]=useState(false);
   const [show, showPanel] = useState(false);
   const inspector = React.useRef(null);
+  const defaultFolded = (flowObj) => {
+    const ord = flowObj?.order || [];
+    const tot = ord.reduce((acc, k) => acc + (flowObj?.lanes?.[k]?.tasks?.length || 0), 0);
+    return ord.length >= 5 && tot >= 24 ? Object.fromEntries(ord.map((id) => [id, true])) : {};
+  };
   const [layouts, setLayouts] = useState({});
-  const [folded, setFolded] = useState({});
+  const [folded, setFolded] = useState(() => defaultFolded(f));
   const [reset, refit] = useState(0);
   const ids = f.order;
   const [pick, setPick] = useState(null),
@@ -120,6 +125,9 @@ export function ExecutableFlow({ compiled: f, state: s = {}, level, plan, focusL
     select("");
     msg("");
   }, [level, focusLane, runId]);
+  useEffect(() => {
+    setFolded(defaultFolded(f));
+  }, [runId, f.digest]);
   const anchors = level === "l1" || !["contract", "reuse"].includes(spec.mode) ? [...ports(level, lane), ...(isLane ? ports("l3", lane) : [])] : [];
   useEffect(() => {
     if (isLane || detail) send("flow-selection", { lane });

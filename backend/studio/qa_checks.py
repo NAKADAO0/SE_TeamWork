@@ -60,6 +60,8 @@ def repair(engine, state, root, issues):
             guard()
             if not edits:
                 raise ValueError(summary or '模型没有提供修复方案')
+            from .recovery import approve_patch
+            approve_patch(engine,state,root,paths,edits,batch)
             files = apply_edits(root, paths, edits)
             root.git('add','--',*files)
             root.git('commit','-m','QA '+lane+' '+','.join(q['id'] for q in batch),'--',*files)
@@ -72,4 +74,6 @@ def repair(engine, state, root, issues):
             q['attempts'].append(dict(baseline=state['report']['commit_sha'],commit=commit,summary=summary))
             engine.emit(rid,'qa.rework',q)
     retry = bool(groups) and rounds(issues) < min(3, options.get('qa_budget',0))
+    if options.get('recovery'):
+        retry=False
     return dict(qa=issues,status='running' if retry or any(q['status']=='retesting' for q in issues) else 'awaiting_approval')

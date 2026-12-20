@@ -173,6 +173,8 @@ def execution_router(store):
         from .flow import compile_flow
         from .execution_core import android_build_plan
         design = state['detailed_design']
+        if isinstance(cfg,dict) and cfg.get('policies') and os.getenv('STUDIO_CHAT_SANDBOX')!='1':
+            raise HTTPException(422,'分级策略仅限沙盒')
         try:
             return compile_flow(android_build_plan(design, plan), design, options, cfg)
         except (KeyError, TypeError, ValueError) as exc:
@@ -241,6 +243,8 @@ def execution_router(store):
             options = ExecuteBody.model_validate({k:v for k,v in options.items() if k != 'scope_paths'}).model_dump() | ({'scope_paths':options['scope_paths']} if 'scope_paths' in options else {})
             if chat_enabled():
                 sandbox_options(state, plan, options)
+                if os.getenv('STUDIO_CHAT_SANDBOX')=='1':
+                    options['recovery']=True
                 options['flow'] = compile_canvas(state,plan,options,state.get('flow_config',{}))
                 if body.flow_digest and body.flow_digest != options['flow']['digest']:
                     raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')
@@ -295,6 +299,27 @@ def execution_router(store):
             state['status'] = 'running'
         # Prompt and context are bounded and contain no server credential values.
         return dict(state=state, checkpoints=engine.history(rid))
+
+    @router.post('/recovery-decision')
+    def decide(rid:str, body:dict, request:Request, background:BackgroundTasks):
+        import sqlite3
+        from .iteration_api import require_local
+        from . import recovery
+        require_local(request)
+        if os.getenv('STUDIO_CHAT_SANDBOX')!='1' or request.client.host not in ('127.0.0.1','::1','testclient'):
+            raise HTTPException(403,'仅限本机沙盒')
+        if not request.headers.get('origin') or type(body.get('approved')) is not bool:
+            raise HTTPException(403,'需要用户在本机浏览器明确选择')
+        engine=core(rid)
+        if not body.get('checkpoint') or body['checkpoint']!=engine.read(rid).get('checkpoint_id'):
+            raise HTTPException(409,'检查点已变化')
+        try:
+            recovery.decide(engine,rid,str(body.get('lane')),str(body.get('revision')),body['approved'])
+        except (ValueError,sqlite3.IntegrityError) as exc:
+            raise HTTPException(409,'审批无效或已处理：'+str(exc)) from exc
+        if body['approved']:
+            background.add_task(engine.execute,rid)
+        return dict(approved=body['approved'])
 
     @router.get('/orchestration-stream')
     async def stream(rid: str, request: Request, after: int = Query(default=0, ge=0)):

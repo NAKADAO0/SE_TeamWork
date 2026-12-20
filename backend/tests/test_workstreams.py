@@ -50,3 +50,19 @@ class WorkstreamsTest(unittest.TestCase):
         self.assertGreaterEqual(len(workstreams), 4)
         self.assertLessEqual(len(workstreams), 8)
         self.assertEqual(validate_workstreams(workstreams, res["plan"]["tasks"]), workstreams)
+
+
+def test_shared_optimization_is_delegated_only_with_direct_dependency():
+    from backend.app.planner.workstreams import assign_crosscutting_writes
+
+    tasks = [
+        dict(id='A', target_files=['store.cs'], description='load', depends_on=[]),
+        dict(id='B', target_files=['store.cs','ui.cs'], description='speed', depends_on=[]),
+    ]
+    groups = [dict(id='x',task_ids=['A']),dict(id='y',task_ids=['B'])]
+    assert not assign_crosscutting_writes(tasks,groups)
+    tasks[1]['depends_on']=[dict(task_id='A')]
+    assert assign_crosscutting_writes(tasks,groups)
+    assert tasks[1]['target_files']==['ui.cs']
+    assert 'speed' in tasks[0]['description']
+    assert not assign_crosscutting_writes(tasks,groups)
