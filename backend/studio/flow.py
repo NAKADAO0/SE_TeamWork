@@ -10,7 +10,7 @@ from .collaboration import validate as validate_contracts
 
 
 def compile_flow(plan, design, options, config):
-    if not isinstance(config, dict) or config.keys() - {'edges','steps','before_integration','routes'}:
+    if not isinstance(config, dict) or config.keys() - {'edges','steps','before_integration','routes','policies'}:
         raise ValueError('工作流包含未注册的配置项')
     groups = plan['workstreams']
     tasks = {t['id']:t for t in plan['tasks']}
@@ -53,6 +53,21 @@ def compile_flow(plan, design, options, config):
                 raise ValueError('包内任务顺序违反依赖 '+i)
             seen.add(i)
         lanes[key]=dict(mode=mode, tasks=ids, title=w.get('title',key), steps=checks(steps.get(key,[])))
+    policies=config.get('policies',{})
+    if not isinstance(policies,dict) or policies.keys()-lanes.keys():
+        raise ValueError('验收策略引用未知泳道')
+    for key,policy in policies.items():
+        if (not isinstance(policy,dict) or policy.keys()-{'tier','criterion','demo','rollback'}
+                or lanes[key]['mode'] not in ('work','patch')
+                or policy.get('tier') not in ('high','explore','deterministic')
+                or not all(isinstance(v,str) and len(v)<=1000 for v in policy.values())
+                or not policy.get('criterion','').strip()):
+            raise ValueError('必须指定可执行泳道、分级和验收条款')
+        if policy['tier']=='high' and not policy.get('rollback','').strip():
+            raise ValueError('请填写灰度范围和回滚方案')
+        if policy['tier']=='explore' and not any(policy.get('demo') in tasks[t].get('target_files',[]) for t in lanes[key]['tasks']):
+            raise ValueError('请指定本泳道交付的演示文件')
+        lanes[key]['policy']=policy
     edges = config.get('edges',[])
     if not isinstance(edges,list):
         raise ValueError('依赖格式错误')

@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from . import storage
 from .execution_api import core_for
 from .iterations import impact
+from .workspace_git import bind_workspace_remote, publish_workspace_commit, workspace_git_status
 from ..workflow import transaction
 
 
@@ -26,6 +27,22 @@ class Checkpoint(BaseModel):
 
 class Iteration(BaseModel):
     change: str = Field(min_length=2, max_length=2400)
+
+
+class WorkspaceGitConfig(BaseModel):
+    remote: str = Field(min_length=1, max_length=400)
+    base_branch: str = Field(default='main', min_length=1, max_length=120)
+    branch_prefix: str = Field(default='studio/release', min_length=1, max_length=120)
+
+
+class WorkspaceGitPublish(BaseModel):
+    commit_sha: str = Field(pattern=r'^[0-9a-f]{40}$')
+    branch: str | None = Field(default=None, max_length=120)
+    tag: str | None = Field(default=None, max_length=80)
+    create_pr: bool = False
+    pr_title: str | None = Field(default=None, max_length=120)
+    note: str = Field(default='', max_length=1200)
+    publisher: str = Field(default='local', max_length=80)
 
 
 def require_local(request):
@@ -133,5 +150,76 @@ def iteration_router(store, adapter):
             state['version'] = 1 + max((json.loads(row[0])['version'] for row in rows), default=0)
             db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (child, state['updated_at'], json.dumps(state, ensure_ascii=False)))
         return storage.change(store, child, 'iteration.created', dict(parent=rid, baseline=sha))
+
+    @router.get('/runs/{rid}/git-status')
+    def git_status(rid: str, request: Request):
+        require_local(request)
+        state = storage.read(store, rid)
+        engine = core_for(store)
+        execution = engine.read(rid)
+        root = engine.directory_for(rid)
+        workspace = engine.workspace(rid) if (root / '.git').exists() else None
+        return workspace_git_status(state, execution, workspace)
+
+    @router.put('/runs/{rid}/git-remote')
+    def bind_git_remote(rid: str, body: WorkspaceGitConfig, request: Request):
+        require_local(request)
+        if request.headers.get('x-studio-intent') != 'bind-workspace-git':
+            raise HTTPException(403, '需要本地显式确认绑定 Git 远端')
+        storage.read(store, rid)
+        engine = core_for(store)
+        root = engine.directory_for(rid)
+        workspace = engine.workspace(rid) if (root / '.git').exists() else None
+        try:
+            bound = bind_workspace_remote(workspace, body.remote, body.base_branch, body.branch_prefix)
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(409, str(exc)) from exc
+
+        def mutate(s):
+            existing = dict(s.get('git_delivery') or {})
+            releases = list(existing.get('releases') or [])
+            s['git_delivery'] = {**bound, 'releases': releases}
+
+        return storage.change(store, rid, 'git.remote_bound', dict(bound), mutate)
+
+    @router.post('/runs/{rid}/git-publish')
+    def publish_git(rid: str, body: WorkspaceGitPublish, request: Request):
+        require_local(request)
+        client_host = request.client.host if request.client else ''
+        if request.headers.get('x-studio-intent') != 'publish-workspace-git' or client_host not in ('127.0.0.1', '::1', 'testclient'):
+            raise HTTPException(403, '仅允许本机审查后推送 Git')
+        state = storage.read(store, rid)
+        engine = core_for(store)
+        checked_report(engine, rid, body.commit_sha)
+        workspace = engine.workspace(rid)
+        try:
+            release = publish_workspace_commit(
+                state,
+                workspace,
+                body.commit_sha,
+                branch=body.branch,
+                tag=body.tag,
+                create_pr=body.create_pr,
+                pr_title=body.pr_title,
+                note=body.note,
+                publisher=body.publisher,
+            )
+        except ValueError as exc:
+            message = str(exc)
+            code = 409 if any(k in message for k in ('绑定', '一致', '变化', '初始化')) else 422
+            raise HTTPException(code, message) from exc
+        except (RuntimeError, subprocess.TimeoutExpired) as exc:
+            raise HTTPException(502, str(exc)) from exc
+
+        def mutate(s):
+            cfg = dict(s.get('git_delivery') or {})
+            releases = [*list(cfg.get('releases') or []), release]
+            cfg['releases'] = releases
+            s['git_delivery'] = cfg
+
+        storage.change(store, rid, 'git.published', dict(release), mutate)
+        return release
 
     return router

@@ -373,6 +373,28 @@ class Sandbox:
                     **(dict(unit_tests=unit, integration_tests=integration) if maven else {}),
                     coverage_source='coverage.py' if measure_coverage and coverage_value is not None else None)
 
+    def compile_windows_library(self, timeout, emit):
+        """Compile a partial tree without launching it or producing a release candidate."""
+        compiler = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
+        sources = [resolve_file(self.root, p.relative_to(self.root).as_posix())
+                   for p in sorted((self.root / 'src').rglob('*.cs'))]
+        evidence = dict(passed=0, coverage=None, verification='compile_only',
+                        checked_files=[p.relative_to(self.root).as_posix() for p in sources])
+        with tempfile.TemporaryDirectory(prefix='studio-compile-') as folder:
+            cmd = [str(compiler), '/nologo', '/utf8output', '/codepage:65001',
+                   '/reference:System.Runtime.Serialization.dll', '/target:library',
+                   '/out:' + str(Path(folder) / 'check.dll'), *map(str, sources)]
+            try:
+                result = subprocess.run(cmd, cwd=self.root, env=clean_env(), capture_output=True,
+                                        timeout=timeout, text=True, encoding='utf8', errors='replace')
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                return dict(**evidence, exit_code=1, failed=1, stdout='', stderr=str(exc))
+        for stream in ('stdout', 'stderr'):
+            if getattr(result, stream):
+                emit('terminal.chunk', dict(stream=stream, text=getattr(result, stream)))
+        return dict(**evidence, exit_code=result.returncode, failed=int(bool(result.returncode)),
+                    stdout=result.stdout, stderr=result.stderr)
+
     def verify_windows(self, timeout, emit):
         compiler = Path(os.environ.get("WINDIR", "C:/Windows")) / "Microsoft.NET/Framework64/v4.0.30319/csc.exe"
         output = resolve_file(self.root, ".studio-delivery/StudioApp.exe")

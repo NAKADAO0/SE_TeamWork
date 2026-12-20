@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import closing
+import os
 import json
 from typing import Any
 
@@ -72,6 +73,16 @@ def _load_plan_bundle(state: dict[str, Any], store: Any = None) -> dict[str, Any
     except Exception:
         review_gates = None
 
+    if (plan_doc and plan_doc.get("workstreams") and os.getenv("STUDIO_CHAT_SANDBOX") == "1"
+            and (state.get("detailed_design") or {}).get("target_stack", {}).get("backend") == "windows-desktop"):
+        from ..app.planner.workstreams import route_terminal_checks
+        try:
+            groups = route_terminal_checks(plan_doc["workstreams"], plan_doc["tasks"])
+        except ValueError:
+            # Keep the original plan inspectable. Compilation reports the cycle.
+            pass
+        else:
+            plan_doc = dict(plan_doc, workstreams=groups)
     return {"plan": plan_doc, "review_gates": review_gates}
 
 

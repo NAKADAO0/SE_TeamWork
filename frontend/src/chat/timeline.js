@@ -164,7 +164,7 @@ function progress(run) {
   return `<div class="live"><i></i>${h(text)}</div>`;
 }
 export function thread(data) {
-  const { run, execution, docs, review, release } = data;
+  const { run, execution, docs, review, release, gitStatus } = data;
   const now = stageOf(run, execution);
   const parts = [
     own([run.source, ...(run.input_attachments || []).map((a) => "附件 · " + a.name)].join("\n")),
@@ -249,14 +249,20 @@ export function thread(data) {
           needs_attention: "审查遇到阻断，请检查报告",
           rejected: "审查已拒绝",
         };
+        const lastGit = gitStatus?.releases?.at(-1);
+        const gitSummary = lastGit
+          ? `<p class="verified">已推送至 Git 分支 <b>${h(lastGit.branch)}</b>${lastGit.tag ? ` · 标签 <b>${h(lastGit.tag)}</b>` : ""}（提交 ${h((lastGit.commit_sha || "").slice(0, 8))}）${lastGit.pr && /^https:\/\//.test(lastGit.pr) ? ` · <a href="${h(lastGit.pr)}" target="_blank" rel="noopener">查看 PR ↗</a>` : ""}</p>`
+          : "";
         parts.push(
           agent(
             "delivery",
             "交付 Agent",
-            `<p>集成验证已通过。${release?.approval ? "正式版本已发布" : h(same ? status[current?.status] || "请检查审查记录" : "等待当前提交的代码审查")}。</p>
+            `<p>集成验证已通过。${release?.approval ? "正式版本已发布" : h(same ? status[current?.status] || "请检查审查记录" : "等待当前提交的代码审查")}。</p>${gitSummary}
           <div class="actions">${release?.candidate ? link(data.path + "/release/candidate", "候选包") : ""}${release?.approval ? link(data.path + "/release/published", "正式包") : ""}
           ${!execution.report.exe ? link(data.path + "/workspace-archive", "源码包") : ""}
-          ${execution.design?.target_stack?.backend?.toLowerCase() === "fastapi" ? button("preview", "启动 Web 预览", true) : ""}</div>`,
+          ${execution.design?.target_stack?.backend?.toLowerCase() === "fastapi" ? button("preview", "启动 Web 预览", true) : ""}
+          ${button("gitRemote", gitStatus?.configured ? "Git 远端设置" : "绑定 Git 仓库")}
+          ${gitStatus?.ready_to_publish ? button("gitPublish", "推送到 Git", true) : ""}</div>`,
           ),
         );
       }
@@ -269,7 +275,13 @@ export function thread(data) {
     if (active) break;
   }
   if (["running", "pausing", "confirming"].includes(run.status)) parts.push(progress(run));
-  if (run.error) parts.push(`<div class="problem">${h(run.error)}</div>`);
+  if (run.error) {
+    const failure = run.executions?.at(-1)?.route;
+    const help = failure?.category === "billing"
+      ? "模型账户余额或额度不足。请检查服务商账户，恢复额度后继续当前节点。已完成的步骤会保留。"
+      : failure ? "建议处理方 · " + failure.owner : "";
+    parts.push(`<div class="problem">${h(run.error)}${help ? "<br>" + h(help) : ""}</div>`);
+  }
   return parts.join("");
 }
 

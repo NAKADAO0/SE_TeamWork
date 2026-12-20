@@ -135,6 +135,8 @@ internal class Program {
 
         class WindowsModel:
             def complete(self, messages):
+                if 'Code Review Agent' in messages[0]['content']:
+                    return json.dumps(dict(passed=True,risk='normal',reason='fixture'))
                 payload = json.loads(messages[1]["content"])
                 task = payload["task"]
                 calls.append(task["id"])
@@ -147,7 +149,7 @@ internal class Program {
                 ]})
 
         core = self.engine(WindowsModel())
-        result = core.execute("RUN-WINDOWS-DAG", design, plan, {"max_retries": 0})
+        result = core.execute("RUN-WINDOWS-DAG", design, plan, {"max_retries": 0, "recovery": True})
         artifact_dir = os.environ.get("STUDIO_WINDOWS_CI_ARTIFACTS")
         if artifact_dir:
             directory = Path(artifact_dir)
@@ -178,6 +180,13 @@ internal class Program {
         reopened = core.execute("RUN-WINDOWS-DAG")
         self.assertEqual(reopened["status"], "awaiting_approval")
         self.assertFalse(reopened["report"])
+        core.hitl("RUN-WINDOWS-DAG", "T2", "src/Like.cs", source["src/Like.cs"] + " // corrected")
+        corrected = core.execute("RUN-WINDOWS-DAG")
+        self.assertEqual(corrected["status"], "complete", corrected.get("last_error"))
+        checks = [e for e in corrected["recovery_log"]
+                  if e["lane"] == "WP4" and e["kind"] == "verified"]
+        self.assertEqual(len(checks), 2)
+        self.assertNotEqual(checks[0]["revision"], checks[1]["revision"])
 
     def test_real_failure_reflection_then_passes(self):
         core = self.engine(FakeModel(fail_first=True))

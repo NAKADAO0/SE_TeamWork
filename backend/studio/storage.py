@@ -1,7 +1,9 @@
 """Atomic run state and ordered, replayable events in the existing SQLite database."""
+import base64
 import copy
 import json
 import lzma
+import zlib
 from pathlib import Path
 from contextlib import closing
 from datetime import datetime, timezone
@@ -9,6 +11,23 @@ from uuid import uuid4
 from fastapi import HTTPException
 from ..workflow import transaction
 from .requirements_handoff import populate_legacy
+
+
+def _encode_snapshot(state_json: str) -> str:
+    """Compress full JSON snapshots transparently to curb studio_events DB growth."""
+    raw = str(state_json or "")
+    if raw.startswith("zjson:") or len(raw) < 1024:
+        return raw
+    compressed = zlib.compress(raw.encode("utf-8"), level=6)
+    return "zjson:" + base64.b64encode(compressed).decode("ascii")
+
+
+def _decode_snapshot(raw: str) -> str:
+    text = str(raw or "")
+    if not text.startswith("zjson:"):
+        return text
+    payload = base64.b64decode(text[6:].encode("ascii"))
+    return zlib.decompress(payload).decode("utf-8")
 
 
 def now():
@@ -93,7 +112,7 @@ def load_xiaohongshu_sample(store):
         event["run_id"] = rid
         if isinstance(event.get("plan_ref"), dict):
             event["plan_ref"] = {"plan_id": pid, "revision": rev}
-        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), state_json))
+        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), _encode_snapshot(state_json)))
 
     with transaction(store) as db:
         db.execute("INSERT INTO plans VALUES (?,?)", (pid, rev))
@@ -121,7 +140,7 @@ def load_erp_desktop_sample(store):
     state_json = json.dumps(state, ensure_ascii=False)
     history = []
     for event in copy.deepcopy(bundle.get("events") or []):
-        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), state_json))
+        history.append((rid, event["sequence"], json.dumps(event, ensure_ascii=False), _encode_snapshot(state_json)))
 
     plan_ref = state.get("plan_ref") or {}
     pid = plan_ref.get("plan_id")
@@ -155,7 +174,8 @@ def read(store, rid, sequence=None):
             if event["sequence"] == sequence:
                 snapshot["id"] = rid
                 return populate_legacy(snapshot)
-    return populate_legacy(json.loads(row[0]))
+    decoded = _decode_snapshot(row[0]) if sequence is not None else row[0]
+    return populate_legacy(json.loads(decoded))
 
 
 def list_runs(store, limit=50):
@@ -197,8 +217,28 @@ def change(store, rid, event_type, payload=None, mutate=None, expected=None):
         event.update(payload or {})
         body = json.dumps(state, ensure_ascii=False)
         db.execute("UPDATE studio_runs SET updated_at=?,body=? WHERE id=?", (state["updated_at"], body, rid))
-        db.execute("INSERT INTO studio_events VALUES (?,?,?,?)", (rid, state["sequence"], json.dumps(event, ensure_ascii=False), body))
+        db.execute("INSERT INTO studio_events VALUES (?,?,?,?)", (rid, state["sequence"], json.dumps(event, ensure_ascii=False), _encode_snapshot(body)))
     return copy.deepcopy(state)
+
+
+def compact_studio_events(store) -> dict:
+    """Offline/maintenance helper to transparently compress legacy plain-text snapshots."""
+    converted = 0
+    saved_bytes = 0
+    with transaction(store) as db:
+        rows = db.execute("SELECT run_id, sequence, snapshot FROM studio_events").fetchall()
+        for run_id, seq, snap in rows:
+            if not isinstance(snap, str) or snap in SAMPLE_ARCHIVES or snap.startswith("zjson:"):
+                continue
+            encoded = _encode_snapshot(snap)
+            if encoded.startswith("zjson:") and len(encoded) < len(snap):
+                db.execute(
+                    "UPDATE studio_events SET snapshot=? WHERE run_id=? AND sequence=?",
+                    (encoded, run_id, seq),
+                )
+                converted += 1
+                saved_bytes += len(snap) - len(encoded)
+    return {"converted": converted, "saved_bytes": saved_bytes}
 
 
 def events(store, rid, after=0):

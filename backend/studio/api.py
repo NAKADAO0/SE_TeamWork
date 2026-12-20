@@ -24,7 +24,7 @@ from .convergence import budget, topic_key
 
 class InputAttachment(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    text: str = Field(min_length=1, max_length=60000)
+    text: str = Field(min_length=1, max_length=600000)
 
 
 class NewRun(BaseModel):
@@ -73,6 +73,8 @@ class DslNodeUpdate(BaseModel):
 
 class OrchestrationHitlBody(BaseModel):
     defer_resume: bool = False
+    checkpoint: str | None = None
+    recheck: bool = False
     task_id: str = Field(min_length=1, max_length=80)
     file_path: str = Field(default="", max_length=255)
     line_number: int = Field(default=1, ge=1, le=50000)
@@ -102,12 +104,17 @@ def definitions():
         "planning": dict(nodes=[dict(id="spec_adapter", label="整理设计规格", renderer="artifact"), dict(id="plan", label="生成任务计划", renderer="tasks")],
                          edges=[dict(source="spec_adapter", target="plan", type="forward")]),
         "confirmation": dict(nodes=[dict(id="validate", label="契约与依赖校验", renderer="review"), dict(id="compile", label="资源编排", renderer="dag"), dict(id="confirm", label="人工确认计划", renderer="interaction")],
-                             edges=[dict(source="validate", target="compile", type="forward"), dict(source="compile", target="confirm", type="forward")])})
+                             edges=[dict(source="validate", target="compile", type="forward"), dict(source="compile", target="confirm", type="forward")])},
+                capabilities=dict(git_delivery=os.getenv("STUDIO_CHAT_SANDBOX") == "1",
+                                  chat_iterations=chat_enabled()))
 
 
 def studio_router(store, workflow, delivery):
     router = APIRouter(prefix="/studio", tags=["Observable workflow"])
     adapter = PlanningAdapter(workflow, delivery)
+    if os.getenv("STUDIO_CHAT_SANDBOX") == "1":
+        from .git_delivery import delivery_router
+        router.include_router(delivery_router())
     if chat_enabled():
         from .iteration_api import iteration_router
         router.include_router(iteration_router(store, adapter))
@@ -154,8 +161,16 @@ def studio_router(store, workflow, delivery):
         start_meeting = body.roundtable and body.coordinated
         if start_meeting and not live_llm_env_ready():
             raise HTTPException(503, "模型尚未配置，无法召开圆桌")
+        attachments=[item.model_dump() for item in body.attachments]
+        for item in attachments:
+            if len(item['text'])>60000:
+                if os.getenv('STUDIO_CHAT_SANDBOX')!='1' or not start_meeting:
+                    raise HTTPException(422,'长文档仅限沙盒圆桌')
+                from .spec_sections import index
+                item['sections']=index(item['text'])
+                item['sha256']=content_digest(item['text'])
         state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting,
-                          input_attachments=[item.model_dump() for item in body.attachments])
+                          input_attachments=attachments)
         if start_meeting:
             background.add_task(work, store, state["id"], adapter)
         return state
@@ -305,7 +320,7 @@ def studio_router(store, workflow, delivery):
         core = core_for(store)
         if core.read(rid):
             try:
-                pending = core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number)
+                pending = core.hitl(rid, body.task_id, body.file_path, body.edited_code, body.comment, body.line_number, body.recheck, body.checkpoint)
             except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
             if body.defer_resume:
