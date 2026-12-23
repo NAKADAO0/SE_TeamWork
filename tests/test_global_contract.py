@@ -85,3 +85,35 @@ def test_pm_whitelist_keeps_final_inputs_and_human_constraints():
     assert pm_handoff(state)["proposals"][0]["vote_results"] == [1]
     state["imported_design"] = True
     assert "长原文" not in json.dumps(build_pm_planning_context(state), ensure_ascii=False)
+
+
+@pytest.mark.parametrize("backend,database,http,sql,xml", [
+    ("windows-desktop", "none", False, False, False),
+    ("windows-desktop", "xml", False, False, True),
+    ("windows-desktop", "sqlite", False, True, False),
+    ("fastapi", "none", True, False, False),
+    ("fastapi", "sqlite", True, True, False),
+    ("cli", "none", False, False, False),
+])
+def test_policy_matches_actual_stack(backend, database, http, sql, xml):
+    from backend.studio.global_contract import freeze_contract, planning_contract
+    design = dict(summary="预约管理", target_stack=dict(backend=backend, database=database),
+                  repo_layout=[dict(path="app.py", owner_module="M1", responsibility="查询预约")],
+                  api_contracts=[dict(path="/appointments", name="查询预约", method="GET")],
+                  db_ddl=[dict(table="dummy", sql="CREATE TABLE dummy(id INT)")],
+                  interfaces=[dict(path="Booking.Find", name="查询预约")],
+                  smoke_scenarios=[dict(name="查询", steps=[dict(path="/appointments")])])
+    state = dict(spec={"modules": [{"id": "M1", "name": "预约模块"}]}, detailed_design=design)
+    contract = state["global_contract"] = freeze_contract(state)
+    md = contract_markdown(state)
+    for text in (md, json.dumps(planning_contract(contract), ensure_ascii=False)):
+        assert ("HTTP" in text) == http
+        assert ("SQL 查询" in text) == sql
+        assert ("数据库" in text) == sql
+        assert ("XML 文件" in text) == xml
+    assert "| 预约模块 | 查询预约 | `app.py` |" in md
+    assert md.index("## 技术校验信息") < md.index(contract["digest"])
+    if http:
+        assert "| `/appointments` | 查询预约 | GET |" in md
+    if backend == "windows-desktop":
+        assert "/appointments" not in md and "Booking.Find" in md
