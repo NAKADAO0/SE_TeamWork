@@ -898,8 +898,16 @@ def detailed_design_work(store, rid):
 def planning_work(store, rid, adapter):
     state = checkpoint(store, rid)
     prefix = f"planning:{state.get('planning_epoch', 1)}"
+    handoff = pm_handoff(state)
+    if handoff and state.get("detailed_design"):
+        from .global_contract import checked_contract, freeze_contract, planning_contract
+        if not state.get("global_contract"):
+            contract = freeze_contract(state)
+            state = db.change(store, rid, "global_contract.frozen", {"digest": contract["digest"]},
+                              lambda s: s.update(global_contract=contract), expected=state["sequence"])
+        handoff["global_contract"] = planning_contract(checked_contract(state))
     spec_ref = operation(store, rid, prefix+":spec", "spec_adapter", lambda: adapter.create_spec(state["spec"]))
-    ref = operation(store, rid, prefix+":plan", "plan", lambda: adapter.plan(spec_ref, pm_handoff(state)))
+    ref = operation(store, rid, prefix+":plan", "plan", lambda: adapter.plan(spec_ref, handoff))
     db.change(store, rid, "plan.created", {"plan_ref": ref}, lambda s: s.update(plan_ref=ref, stage="confirmation"))
     validation = operation(store, rid, prefix+":validate", "validate", lambda: adapter.validate(ref))
     if validation.get("errors"):

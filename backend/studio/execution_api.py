@@ -250,6 +250,12 @@ def execution_router(store):
                     raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')
         except ValidationError as exc:
             raise HTTPException(422, '蓝图执行配置不合法：'+str(exc)) from exc
+        if state.get("global_contract"):
+            from .global_contract import checked_contract
+            try:
+                options["project_policy"] = checked_contract(state)["policy"]
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
         if not options.get('verify_command'):
             options.pop('verify_command', None)
         from .sandbox import command_args

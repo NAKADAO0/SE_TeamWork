@@ -411,7 +411,10 @@ class ExecutionCore:
             else:
                 self.validate(design, plan)
                 opts = dict(options or {})
-                if opts.get("recovery"):
+                if opts.get("project_policy"):
+                    if not opts["project_policy"].get("test_matrix"):
+                        opts["project_policy"] = dict(opts["project_policy"], test_matrix=project_policy(design, plan)["test_matrix"])
+                elif opts.get("recovery"):
                     opts["project_policy"] = project_policy(design, plan)
                 if opts.get("flow"):
                     opts["collaboration_enabled"]=True

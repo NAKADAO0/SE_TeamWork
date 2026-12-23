@@ -480,6 +480,7 @@ def studio_router(store, workflow, delivery):
                 epoch = s.get("planning_epoch", 1) + 1
                 s["answers"].append(dict(stage_id="detailed_design", text=body.note.strip(),
                                          action=action, epoch=epoch, timestamp=db.now()))
+                s.pop("global_contract", None)
                 s.pop("detailed_design")
                 s.update(stage="detailed_design", status="running", planning_epoch=epoch,
                          step_remaining=None, pause_requested=False, error=None)
@@ -589,6 +590,7 @@ def studio_router(store, workflow, delivery):
                 s.update(stage=target, status="running", error=None, pause_requested=False, plan_ref=None, step_remaining=None)
                 if target in ("requirements", "product"):
                     s.pop("detailed_design", None)
+                s.pop("global_contract", None)
                 s.pop("execution", None)
                 s.pop("validation", None)
                 s["planning_epoch"] = s.get("planning_epoch", 1)+1
