@@ -14,7 +14,7 @@ from ..app.planner.providers import HttpProvider
 from ..app.planner.models import ProviderError
 from ..app.contracts.spec_intake import normalize_spec_dict, gap_check_spec
 from . import storage as db
-from .adapter import pm_handoff
+from .adapter import build_pm_planning_context, pm_handoff
 from .models import OUTPUTS
 from .convergence import budget, remaining_requests, auto_records, topic_key
 from .prompts import STAGES, ROLES, VERSION, messages
@@ -898,7 +898,7 @@ def detailed_design_work(store, rid):
 def planning_work(store, rid, adapter):
     state = checkpoint(store, rid)
     prefix = f"planning:{state.get('planning_epoch', 1)}"
-    handoff = pm_handoff(state)
+    handoff = build_pm_planning_context(state)
     if handoff and state.get("detailed_design"):
         from .global_contract import checked_contract, freeze_contract, planning_contract
         if not state.get("global_contract"):

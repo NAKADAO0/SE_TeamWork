@@ -67,3 +67,21 @@ def test_contract_document_endpoint(tmp_path):
         assert response.status_code == 200
         assert state["global_contract"]["digest"] in response.text
         assert "global-contract.md" in response.headers["content-disposition"]
+
+
+def test_pm_whitelist_keeps_final_inputs_and_human_constraints():
+    from backend.studio.adapter import build_pm_planning_context, pm_handoff
+    ui = [{"content": "错误后保留输入"}]
+    design = {"ui_acceptance": ui, "repo_layout": [{"path": "login.py"}]}
+    state = dict(id="r", source="长原文", roundtable=True, detailed_design=design,
+                 stages={s: dict(confirmed=True, draft={"ui_acceptance": ui}, confirmation_note="保留 XML")
+                         for s in ("requirements", "product")},
+                 artifacts=[dict(stage_id=s, spec={"old": True}, vote_results=[1]) for s in ("requirements", "product")],
+                 decision_ledger=[dict(stage_id="product", question="离线？", answer="是", status="answered", key="x")])
+    context = build_pm_planning_context(state)
+    assert context == dict(detailed_design=design,
+                           confirmation_notes={"requirements": "保留 XML", "product": "保留 XML"},
+                           human_decisions=[dict(stage_id="product", question="离线？", answer="是")])
+    assert pm_handoff(state)["proposals"][0]["vote_results"] == [1]
+    state["imported_design"] = True
+    assert "长原文" not in json.dumps(build_pm_planning_context(state), ensure_ascii=False)

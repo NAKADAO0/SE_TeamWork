@@ -67,6 +67,35 @@ def pm_handoff(state):
     return dict(packet, **architecture_handoff(state))
 
 
+def build_pm_planning_context(state):
+    """Keep approval checks from the design handoff, but send only planning inputs."""
+    full = pm_handoff(state)
+    if full is None:
+        return None
+    context = {}
+    # Imported designs use the entire source as a synthetic brief.
+    summary = (state.get("input_brief") or {}).get("summary")
+    if summary:
+        context["input_brief"] = {"summary": summary}
+    design = full.get("detailed_design") or {}
+    if design:
+        context["detailed_design"] = design
+    if full.get("ui_acceptance") and not design.get("ui_acceptance"):
+        context["ui_acceptance"] = full["ui_acceptance"]
+    notes = {stage: info["confirmation_note"] for stage, info in state.get("stages", {}).items()
+             if stage in ("requirements", "product", "architecture") and info.get("confirmed")
+             and (info.get("confirmation_note") or "").strip()}
+    if notes:
+        context["confirmation_notes"] = notes
+    decisions = [{"stage_id": d["stage_id"], "question": d["question"], "answer": d["answer"]}
+                 for d in state.get("decision_ledger", [])
+                 if d.get("stage_id") in ("requirements", "product", "architecture")
+                 and d.get("status") == "answered" and d.get("question") and d.get("answer")]
+    if decisions:
+        context["human_decisions"] = decisions
+    return context
+
+
 class PlanningAdapter:
     def __init__(self, workflow, delivery):
         self.handlers = {route.path: route.endpoint for route in [*workflow.routes, *delivery.routes]}

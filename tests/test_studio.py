@@ -255,8 +255,11 @@ class StudioTests(unittest.TestCase):
         self.assertEqual(planned["stage"], "confirmation", planned.get("error"))
         packet = pm.call_args.kwargs["proposal_handoff"]
         self.assertEqual(packet["input_brief"]["summary"], "确定会议室预约输入")
-        self.assertEqual([(p["stage_id"], p["version"]) for p in packet["proposals"]],
+        from backend.studio.adapter import pm_handoff
+        original = pm_handoff(planned)
+        self.assertEqual([(p["stage_id"], p["version"]) for p in original["proposals"]],
                          [("requirements", 2), ("product", 1)])
+        self.assertFalse({"project_input", "proposals", "run_id", "architecture_decisions"} & packet.keys())
         from backend.app.planner.prompt import build_messages, build_repair_messages
         for msgs in (build_messages(SPEC, {}, {}, packet), build_repair_messages(SPEC, {}, {}, "{}", [], packet)):
             self.assertEqual(json.loads(msgs[1]["content"])["proposal_handoff"], packet)
