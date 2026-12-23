@@ -39,7 +39,7 @@ def test_frozen_before_planning_and_reused(monkeypatch):
     runtime.planning_work(None, "run", adapter)
     assert events.count("global_contract.frozen") == 1
     doc = contract_markdown(state)
-    assert "app.py" in doc and "新增预约" in doc and state["global_contract"]["digest"] in doc
+    assert "app.py" not in doc and "新增预约" not in doc and state["global_contract"]["digest"] in doc
     state["detailed_design"]["title"] = "已修改"
     with pytest.raises(ValueError, match="重新规划"):
         checked_contract(state)
@@ -111,9 +111,27 @@ def test_policy_matches_actual_stack(backend, database, http, sql, xml):
         assert ("SQL 查询" in text) == sql
         assert ("数据库" in text) == sql
         assert ("XML 文件" in text) == xml
-    assert "| 预约模块 | 查询预约 | `app.py` |" in md
+    assert all(value not in md for value in ("预约模块", "app.py", "/appointments", "Booking.Find"))
     assert md.index("## 技术校验信息") < md.index(contract["digest"])
-    if http:
-        assert "| `/appointments` | 查询预约 | GET |" in md
-    if backend == "windows-desktop":
-        assert "/appointments" not in md and "Booking.Find" in md
+    assert contract["policy"]["test_matrix"][0]["target"] == "查询"
+
+
+def test_contract_only_displays_shared_policy():
+    from backend.studio.global_contract import freeze_contract
+    spec = dict(constraints=[dict(id="C1", status="specified", detail="仅限本人预约"),
+                             dict(id="C2", status="unspecified", detail="每日次数"),
+                             dict(status="not_applicable", detail="异地审批")],
+                design_items=[dict(id="D1", kind="rule", description="时段不可重叠")],
+                scope={"excluded": ["批量预约"]})
+    check = dict(title="预约表单", content="冲突时保留已选日期", requirement_ids=["R1"])
+    state = dict(spec=spec, detailed_design=dict(title="预约", ui_acceptance=[check]),
+                 stages={"product": dict(confirmed=True, draft={"ui_acceptance": [check]})})
+    state["global_contract"] = freeze_contract(state)
+    md = contract_markdown(state)
+    public, technical = md.split("## 技术详情")
+    assert all(x not in md for x in ["仅限本人预约", "时段不可重叠", "批量预约", "关联需求：R1",
+                                     "每日次数", "冲突时保留已选日期", "异地审批"])
+    policy = state["global_contract"]["policy"]
+    assert all(rule in public for rule in policy["rules"].values())
+    assert "错误原因" not in public and "错误原因" in technical
+    assert state["global_contract"]["digest"] in technical

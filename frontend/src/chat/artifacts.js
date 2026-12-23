@@ -182,6 +182,18 @@ export function panelBar(doc) {
 }
 export function renderFile(doc, data, md) {
   if (doc.id === "dag") return graph(data.plan);
+  let body;
+  const boundary = doc.id === "global_contract" ? md.lastIndexOf("\n## 技术详情\n") : -1;
+  if (boundary >= 0) {
+    const details = md.slice(boundary + "\n## 技术详情\n".length);
+    const hashes = details.lastIndexOf("\n## 技术校验信息\n");
+    body = renderMarkdown(md.slice(0, boundary)) +
+      `<details><summary>技术详情 · 代码示例、错误原因与修复建议</summary>${renderMarkdown(hashes < 0 ? details : details.slice(0, hashes))}</details>`;
+    if (hashes >= 0)
+      body += `<details><summary>技术校验信息 · SHA-256</summary>${renderMarkdown(details.slice(hashes + "\n## 技术校验信息\n".length))}</details>`;
+  } else {
+    body = renderMarkdown(md);
+  }
   const diff = doc.id === "diff" ? `<pre class="diff">${h(data.execution.report.diff)}</pre>` : "";
-  return `<article class="document"><small>${stages[doc.stage]}　/　${h(data.run.id)}</small>${renderMarkdown(md)}${diff}</article>`;
+  return `<article class="document"><small>${stages[doc.stage]}　/　${h(data.run.id)}</small>${body}${diff}</article>`;
 }

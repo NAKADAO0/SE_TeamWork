@@ -1225,3 +1225,15 @@ dialog::backdrop,
 .recovery-panel summary,.recovery-panel button{cursor:pointer}
 .rc-risk,.recovery-panel [role=alert]:not(:empty){background:#fff1df;color:#973c1b;padding:15px}
 #rc-save,#rc-yes{color:white;background:#126d62}
+
+.document > details {
+  margin-top: 16px;
+  border-top: 1px solid #dce2ed;
+  overflow-wrap: anywhere;
+}
+.document > details > summary {
+  cursor: pointer;
+  padding: 12px 0;
+  color: #223154;
+  font-weight: 600;
+}

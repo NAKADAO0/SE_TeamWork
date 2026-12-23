@@ -1,6 +1,6 @@
 """Freeze the approved design and development rules before task planning."""
 from ..app.contracts.models import content_digest
-from .codegen.policy import project_policy, render_project_dev_spec_markdown
+from .codegen.policy import project_policy
 
 
 def freeze_contract(state):
@@ -30,46 +30,30 @@ def planning_contract(contract):
 
 
 def contract_markdown(state):
+    """Show shared rules without repeating the source specifications."""
     contract = checked_contract(state)
-    design, spec = state["detailed_design"], state["spec"]
-    stack = design.get("target_stack") or {}
-
-    def cell(value):
-        return " ".join(str(value or "—").split()).replace("|", "&#124;")
-
-    lines = ["# 项目全局契约", "", "任务规划前已冻结。完整接口与业务流程见同版本详细设计。",
-             "", "## 项目概述", "", design.get("summary") or design.get("title") or "暂无项目摘要", ""]
-    for key, label in (("language", "语言"), ("backend", "运行框架"), ("database", "存储方式")):
-        if stack.get(key):
-            lines.append(f"- {label}：{stack[key]}")
-
-    modules = {m["id"]: m for m in spec.get("modules") or [] if isinstance(m, dict) and m.get("id")}
-    lines.extend(["", "## 模块职责", "", "| 模块名称 | 职责 | 负责文件 |", "| --- | --- | --- |"])
-    for item in design.get("repo_layout") or []:
-        owner = item.get("owner_module")
-        module = modules.get(owner, {})
-        name = module.get("name") or owner or item.get("role") or "未指定"
-        duty = item.get("responsibility") or module.get("responsibility")
-        lines.append(f"| {cell(name)} | {cell(duty)} | `{cell(item['path'])}` |")
-    if not design.get("repo_layout"):
-        lines.append("| 暂无文件清单 | — | — |")
-
-    local = str(stack.get("backend", "")).lower() in {"windows-desktop", "android", "android-native", "none", "cli", "static"}
-    interfaces = (design.get("interfaces") if local else design.get("api_contracts")) or design.get("interfaces")
-    lines.extend(["", "## 公共接口", ""])
-    if interfaces:
-        lines.extend(["| 接口 | 功能 | 方式 |", "| --- | --- | --- |"])
-        for api in interfaces:
-            if isinstance(api, str):
-                api = {"path": api}
-            function = api.get("name") or api.get("output_result")
-            lines.append(f"| `{cell(api.get('path'))}` | {cell(function)} | {cell(api.get('method'))} |")
-    else:
-        lines.append("未声明公共接口。")
-
-    rules = render_project_dev_spec_markdown(contract["policy"], design.get("title"))
-    lines.extend(["", "## 开发与测试规范", rules.partition("\n")[2].strip(),
-                  "", "## 技术校验信息", "", "以下 SHA-256 摘要用于核对冻结版本。",
+    policy = contract["policy"]
+    lines = ["# 项目全局契约", "", "任务规划前已冻结，适用于所有工作包。", "",
+             "## 工程协作约束", ""]
+    rules = policy["rules"]
+    if rules.get("SCOPE"):
+        lines.append(f"- {rules['SCOPE']}")
+    lines.extend(["", "## 开发与质量约束", ""])
+    lines.extend(f"- {value}" for key, value in rules.items() if key != "SCOPE")
+    details = policy.get("detailed_rules") or []
+    lines.extend(f"- {rule['requirement']}" for rule in details if rule.get("requirement"))
+    lines.extend(["", "## 冻结依据", "",
+                  "业务范围与验收要求见需求规格说明书，文件归属和接口定义见详细设计说明书。",
+                  "", "## 技术详情", ""])
+    for rule in details:
+        lines.extend([f"### {rule['title']}", ""])
+        for key, label in (("correct_example", "正确示例"), ("wrong_example", "错误示例")):
+            if rule.get(key):
+                lines.extend([f"**{label}**", "```", rule[key], "```", ""])
+        for key, label in (("detailed_error_reason", "错误原因"), ("fix_suggestion", "修复建议")):
+            if rule.get(key):
+                lines.extend([f"**{label}**：{rule[key]}", ""])
+    lines.extend(["## 技术校验信息", "", "以下 SHA-256 摘要用于核对冻结版本。",
                   "", f"- 契约摘要 `{contract['digest']}`", f"- 需求规格摘要 `{contract['spec_digest']}`",
                   f"- 详细设计摘要 `{contract['design_digest']}`"])
     return "\n".join(lines)
