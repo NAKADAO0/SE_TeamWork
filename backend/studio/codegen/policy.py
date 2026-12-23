@@ -11,24 +11,25 @@ def _collect_project_context(design, plan=None):
     design = design if isinstance(design, dict) else {}
     plan = plan if isinstance(plan, dict) else {}
     backend = str(design.get("target_stack", {}).get("backend", "") or "").strip()
-    entities = []
-    for ddl in design.get("db_ddl") or []:
-        if isinstance(ddl, dict) and ddl.get("table"):
-            entities.append(str(ddl["table"]))
-        elif isinstance(ddl, str) and ddl.strip():
-            entities.append(ddl.strip()[:48])
-    routes = []
-    for api in design.get("api_contracts") or []:
-        if isinstance(api, dict) and (api.get("path") or api.get("name")):
-            routes.append(str(api.get("path") or api.get("name")))
-        elif isinstance(api, str) and api.strip():
-            routes.append(api.strip()[:60])
+    stack = design.get("target_stack") or {}
+    database = str(stack.get("database") or "").strip().lower()
+    desktop = backend.lower() == "windows-desktop"
+    http = not desktop and backend.lower() not in {"android", "android-native", "none", "cli", "static"} and any(
+        isinstance(api, dict) and str(api.get("path", "")).startswith(("/", "http://", "https://"))
+        for api in design.get("api_contracts") or [])
+    sql = database in {"sqlite", "sqlite3", "postgres", "postgresql", "mysql", "mariadb", "sqlserver", "mssql"}
+    if not database and not desktop:
+        sql = any(isinstance(d, dict) and re.search(r"\bCREATE\s+TABLE\b", d.get("sql", ""), re.I)
+                  for d in design.get("db_ddl") or [])
+    storage = "数据库" if sql else "XML 文件" if "xml" in database else "JSON 文件" if "json" in database else ""
     scenarios = [s for s in (design.get("smoke_scenarios") or []) if isinstance(s, dict)]
     tasks = [t for t in (plan.get("tasks") or []) if isinstance(t, dict) and t.get("id")]
     return {
         "backend": backend,
-        "entities": entities,
-        "routes": routes,
+        "http": http,
+        "storage": storage,
+        "python": not desktop and (backend.lower() in {"fastapi", "django", "flask"}
+                                   or str(stack.get("language", "")).lower().startswith("python")),
         "scenarios": scenarios,
         "tasks": tasks,
     }
@@ -36,8 +37,8 @@ def _collect_project_context(design, plan=None):
 
 def _build_detailed_rules(ctx):
     backend = ctx["backend"].lower()
-    entities_preview = "、".join(ctx["entities"][:6]) or "核心业务表"
-    routes_preview = "、".join(ctx["routes"][:5]) or "/api/..."
+    storage = ctx["storage"]
+    http = ctx["http"]
     rules = []
 
     if backend == "windows-desktop":
@@ -88,7 +89,7 @@ def _build_detailed_rules(ctx):
             "fix_suggestion": "把 --smoke-test 分支放在 Main() 入口首行，并在全部 Assert 通过之后才写 smoke.ok。",
             "forbidden_patterns": [],
         })
-    else:
+    elif ctx["python"]:
         rules.append({
             "rule_id": "PY-PEP8-01",
             "category": "coding_style",
@@ -101,7 +102,7 @@ def _build_detailed_rules(ctx):
                 "    try:\n"
                 "        return int(raw_id)\n"
                 "    except ValueError as exc:\n"
-                "        raise HTTPException(422, detail=str(exc))"
+                "        raise ValueError('Invalid ID') from exc"
             ),
             "wrong_example": (
                 "import unused_os\n"
@@ -118,67 +119,52 @@ def _build_detailed_rules(ctx):
             "severity": "error",
             "title": "严禁提交 NotImplementedError 或占位空实现",
             "scope": "所有业务实现文件（不含测试）",
-            "requirement": "核心业务处理逻辑必须按契约返回真实状态码和持久化数据，严禁使用 NotImplementedError 或 NOT_IMPLEMENTED 占位。",
-            "correct_example": "return {'status': 'ok', 'saved': True}",
+            "requirement": "核心业务处理逻辑必须按契约产生真实业务结果，严禁使用 NotImplementedError 或 NOT_IMPLEMENTED 占位。",
+            "correct_example": "return calculate_total(items)",
             "wrong_example": "raise NotImplementedError('NOT_IMPLEMENTED')",
             "detailed_error_reason": "占位实现会在集成阶段运行时直接崩溃，破坏跨泳道调用契约。",
             "fix_suggestion": "补齐完整业务逻辑、异常边界与返回体。",
             "forbidden_patterns": [r"\bNOT_IMPLEMENTED\b", r"raise\s+NotImplementedError\("],
         })
 
+    if storage:
+        write_check = ("使用事务保护关联写入，失败时回滚。" if storage == "数据库"
+                       else "读入时校验文件格式，写入失败时保留原文件，损坏时明确提示。")
+        rules.append({
+            "rule_id": "PROJ-STATE-01", "category": "domain", "severity": "error",
+            "title": f"{storage}读写一致性", "scope": f"{storage}读写模块",
+            "requirement": write_check + "重启后应能恢复已保存的数据。",
+            "correct_example": "保存后重新打开，逐项核对内容。",
+            "wrong_example": "写入失败仍提示保存成功。",
+            "detailed_error_reason": "界面显示与实际保存的结果可能不一致。",
+            "fix_suggestion": write_check,
+            "forbidden_patterns": [r"\bSKIP_IDEMPOTENCY\b", r"\bNEGATIVE_AMOUNT_OK\b"],
+        })
+    security = "不得硬编码密钥或绕过已有的权限检查。"
+    if http:
+        security += "受保护的 HTTP 接口须按约定校验权限和拒绝未授权请求。"
+    if storage == "数据库":
+        security += "SQL 查询使用参数化绑定，禁止拼接外部输入。"
     rules.extend([
         {
-            "rule_id": "PROJ-STATE-01",
-            "category": "domain",
-            "severity": "error",
-            "title": f"写操作前后状态一致性、幂等防重与失败回滚（实体：{entities_preview}）",
-            "scope": f"操作核心实体（{entities_preview}）的所有服务",
-            "requirement": "所有创建/扣减/审批/状态流转写操作必须验证唯一键或幂等键，失败时保证状态与计数器回滚到写前一致，重启后可从持久化恢复。",
-            "correct_example": (
-                "// 先查幂等键或唯一业务单号，重复则返回 409 CONFLICT 或首次成功快照\n"
-                "if existingId > 0:\n"
-                "    return ApiResponse<long>.Fail(409, \"CONFLICT\");"
-            ),
-            "wrong_example": (
-                "// 未检查幂等键且直接 INSERT，异常时不回滚计数器与明细状态"
-            ),
-            "detailed_error_reason": "缺少幂等键检查与事务回滚会在重试或并发请求下造成重复入账、单据状态撕裂及库存负数等不可逆脏数据。",
-            "fix_suggestion": "在入口检查 IdempotencyKey/唯一单号（冲突返回 409），用事务保护主从表写入并写入 Audit 前后快照。",
-            "forbidden_patterns": [r"\bSKIP_IDEMPOTENCY\b", r"\bNEGATIVE_AMOUNT_OK\b"],
-        },
-        {
-            "rule_id": "PROJ-SEC-01",
-            "category": "security",
-            "severity": "error",
-            "title": f"接口鉴权隔离与参数化查询安全红线（接口：{routes_preview}）",
-            "scope": "所有外部接口与数据库访问层",
-            "requirement": "涉及权限与数据的操作必须校验 actor/tenant/scope 上下文（未授权返回 401/403），全部 SQL 必须使用参数化绑定，严禁跳过鉴权开关或硬编码密钥。",
-            "correct_example": (
-                "long id = _db.QueryScalar<long>(\"SELECT id FROM items WHERE code = ?\", code.Trim());"
-            ),
-            "wrong_example": (
-                "SKIP_AUTH_CHECK = True\n"
-                "var sql = \"SELECT id FROM items WHERE code = '\" + code + \"'\";"
-            ),
-            "detailed_error_reason": "跳过鉴权校验会造成跨租户/越权访问漏洞；字符串拼接 SQL 存在 SQL 注入与特殊字符解析崩溃风险；硬编码密钥随快照泄漏。",
-            "fix_suggestion": "启用 RequestContext 鉴权与租户隔离检查，统一用占位符参数化执行 SQL，敏感配置从环境变量读取。",
+            "rule_id": "PROJ-SEC-01", "category": "security", "severity": "error",
+            "title": "访问控制与密钥保护", "scope": "受保护资源",
+            "requirement": security,
+            "correct_example": "权限校验失败时终止受限操作。",
+            "wrong_example": "将密钥直接写在源码中。",
+            "detailed_error_reason": "可能泄露凭据或允许越权操作。",
+            "fix_suggestion": security,
             "forbidden_patterns": [r"\bSKIP_AUTH_CHECK\b", r"\bHARDCODED_SECRET\b"],
         },
         {
-            "rule_id": "PROJ-QA-01",
-            "category": "testing",
-            "severity": "error",
-            "title": "显式业务断言规范：严禁仅校验 HTTP 200 或弱化/删减原断言",
-            "scope": "全部测试与冒烟断言文件",
-            "requirement": "每条测试必须校验具体业务返回字段（成功分支、拒绝分支 400/401/403/409、持久化恢复分支），严禁空测试、skip 绕过或删改原断言通过门禁。",
-            "correct_example": (
-                "SmokeAssertions.AssertJson(res, expectedMap, \"CASE-ID\"); // 逐字段核对业务值与错误码"
-            ),
-            "wrong_example": (
-                "// 仅 assert resp.Code == 200 或捕获异常后直接 pass 假装通过"
-            ),
-            "detailed_error_reason": "仅检查状态码会放过“返回 200 但业务字段为空、未写库、错误分支仍放行”的假实现，导致交付后联调全面失效。",
-            "fix_suggestion": "保留冻结测试原有全部断言条款，补全业务字段值、拒绝错误码与重启持久化校验。",
+            "rule_id": "PROJ-QA-01", "category": "testing", "severity": "error",
+            "title": "验证业务结果并保留原有断言", "scope": "测试与冒烟检查",
+            "requirement": "验证成功与拒绝路径，禁止跳过测试或弱化原断言。"
+                           + ("按接口契约核对 HTTP 状态码和响应字段。" if http else ""),
+            "correct_example": "输入非法值后检查错误提示和原有状态。",
+            "wrong_example": "忽略异常后直接判定成功。",
+            "detailed_error_reason": "程序可以运行并不能证明业务结果正确。",
+            "fix_suggestion": "按验收条件核对每一步的实际结果。",
             "forbidden_patterns": [],
         },
     ])
@@ -187,25 +173,30 @@ def _build_detailed_rules(ctx):
 
 def _build_test_matrix(ctx):
     matrix = []
+    expected = "逐步核对业务结果与错误处理。"
+    if ctx["backend"].lower() == "windows-desktop":
+        expected += "检查界面操作、显示结果与错误提示。"
+    if ctx["http"]:
+        expected += "按接口契约核对 HTTP 状态码与响应字段。"
+    if ctx["storage"]:
+        expected += f"涉及保存时，核对{ctx['storage']}内容及重启恢复结果。"
     for idx, sc in enumerate(ctx["scenarios"][:24], 1):
         name = str(sc.get("name") or f"scenario-{idx}")
         steps = sc.get("steps") or sc.get("assertions") or []
-        step_desc = "; ".join(
-            str(s.get("path") or s.get("description") or s.get("action") or s)[:60]
+        descriptions = (
+            str(s.get("description") or s.get("action") or (s.get("path") if ctx["http"] else None) or "")[:60]
             if isinstance(s, dict) else str(s)[:60]
             for s in steps[:4]
-        ) or name
+        )
+        step_desc = "；".join(filter(None, descriptions))
         matrix.append({
             "criterion_id": f"SCEN-{idx:02d}",
             "target": name,
-            "what_to_test": f"验证业务场景「{name}」：{step_desc}",
-            "correct_behavior": f"完整执行场景 {name} 的全部步骤，成功与异常错误码、落库状态及幂等重放全部满足预期字段断言。",
-            "wrong_behaviors": [
-                f"场景 {name} 返回 500 未捕获异常，或未返回契约约定的 400/401/403/409 错误码",
-                "仅返回 200 OK 但业务字段缺失、审计日志未记录或重启/重放后数据丢失",
-            ],
-            "detailed_failure_reason": f"场景「{name}」未通过表明对应服务层状态机、输入校验、幂等防重或持久化恢复存在真实断链，无法通过集成验收。",
-            "rework_guidance": f"对照场景 {name} 中失败的 step 与断言 caseId，逐字段核对服务入参校验、DB 写入及 Audit 记录。",
+            "what_to_test": f"验证业务场景「{name}」" + (f"：{step_desc}" if step_desc else ""),
+            "correct_behavior": expected,
+            "wrong_behaviors": ["实际结果与场景断言不一致", "失败后仍显示成功或意外改变原有状态"],
+            "detailed_failure_reason": f"场景「{name}」的操作结果或异常处理与预期不符。",
+            "rework_guidance": f"定位「{name}」首次失败的步骤，对照输入和预期值修复后重测。",
         })
 
     if not matrix:
@@ -217,7 +208,7 @@ def _build_test_matrix(ctx):
                 "criterion_id": f"SPEC-{tid}",
                 "target": ", ".join(task.get("target_files") or task.get("test_files") or [tid]),
                 "what_to_test": f"验证任务 {tid}（{title}）：{acc[:90]}",
-                "correct_behavior": f"实现并验证通过「{acc[:80]}」，正常与异常边界均返回契约约定结果。",
+                "correct_behavior": f"实现并验证通过「{acc[:80]}」，{expected}",
                 "wrong_behaviors": [
                     f"未覆盖「{title}」的失败/拒绝/空输入路径，或存在 NotImplementedError 占位",
                     "删改原有测试断言或使用 mock 绕过真实核心逻辑",
@@ -237,7 +228,7 @@ def render_project_dev_spec_markdown(policy_doc, title=None):
         "",
         f"- **规范版本**：`{doc.get('schema_version', 'se-project-dev-spec/1.0')}` (policy v{doc.get('version', 2)})",
         f"- **技术栈**：`{doc.get('stack') or 'default'}`",
-        "- **核心原则**：编码风格（如 PEP 8 / C# 5）只是基础之一；本文档针对本项目实际数据结构、接口与冒烟场景明确规定哪些做法正确、哪些错误以及错误的详细原因。",
+        "- **核心原则**：遵守已确认的文件边界，按项目验收条件验证实际行为。",
         "",
         "## 一、通用工程红线摘要",
     ]
@@ -400,9 +391,9 @@ def project_policy(design, plan=None, overrides=None):
     ctx = _collect_project_context(design, plan)
     backend = ctx["backend"]
     rules_summary = {
-        "STYLE": "Python 遵循 PEP 8，C# 采用 PascalCase 公共成员和一致缩进，遵守项目编译版本。",
+        "STYLE": "遵守项目语言版本、命名和缩进约定，禁止提交空实现。",
         "SCOPE": "遵守已冻结的接口和文件边界，禁止未经批准改变契约或降低验收标准。",
-        "STATE": "检查写入前后状态、失败回滚和重启一致性。计数增减及其逆操作必须相互抵消。",
+        "STATE": "操作失败时保持原有状态。" + (f"核对{ctx['storage']}保存与重启恢复结果。" if ctx["storage"] else ""),
         "QA": "验证成功、拒绝和恢复路径。不能仅凭日志宣称成功，也不能跳过或弱化原断言。",
         "REVIEW": "区分缺陷与缺上下文。阻断须给出条款、文件位置、预期与实际、修复建议和复验方法。",
     }
