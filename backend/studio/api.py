@@ -487,11 +487,15 @@ def studio_router(store, workflow, delivery):
             elif action == "reassess":
                 reassess_stage(s)
             elif action == "accept_risk":
-                if status != "needs_input" or stage not in STAGES:
+                if status not in ("needs_input", "needs_resolution") or stage not in STAGES:
                     raise HTTPException(409, "当前没有可接受风险的方案")
                 current = s["stages"][stage]
                 if not body.note.strip():
                     raise HTTPException(422, "请填写明确接受哪些风险及原因")
+                if current.get("hard_conflicts") or not any(
+                    i["severity"] == "blocking" for i in current["review"]["issues"]
+                ):
+                    raise HTTPException(409, "请先修订方案并重新审查")
                 if current.get("questions") or any(i.get("requires_user") for i in current["review"]["issues"]):
                     raise HTTPException(409, "需求或基线问题必须先回答并重新审查，不能仅接受风险")
                 current["risk_accepted"] = dict(note=body.note, timestamp=db.now(), issues=current["review"]["issues"])

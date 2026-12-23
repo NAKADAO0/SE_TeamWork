@@ -559,7 +559,7 @@ class StudioTests(unittest.TestCase):
             return result
         self.mock.side_effect=fail_review
         rid=self.create();state=self.command(rid,'start')
-        self.assertEqual(state['status'],'needs_input',state.get('error'))
+        self.assertEqual(state['status'],'needs_resolution',state.get('error'))
         self.assertEqual(len(state['artifacts']),3)
         self.assertEqual(sum(f.get('trigger')=='automatic_revision' for f in state['feedback']),2)
         self.assertEqual(state['feedback'][0]['source_node'],'generate')
@@ -567,6 +567,11 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(all(f['resolved'] for f in state['feedback']))
         self.assertEqual(sum(c.args[0]=='review' for c in self.mock.call_args_list),3)
         self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),4)
+
+        self.mock.side_effect=model
+        repaired=self.command(rid,'replan',note='补充接口设计并重新审查')
+        self.assertEqual(repaired['status'],'awaiting_confirmation')
+        self.assertEqual(repaired['stage_budgets'],state['stage_budgets'])
 
     def test_explicit_risk_acceptance_keeps_failed_review_and_requires_confirmation(self):
         def fail_review(kind,context,role=None):

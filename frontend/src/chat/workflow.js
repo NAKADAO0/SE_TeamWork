@@ -1,3 +1,5 @@
+import { repairPending } from "../shared/review.js";
+
 export const phases = [
   {
     name: "需求与设计",
@@ -72,6 +74,7 @@ export function intent(run, execution) {
     !run.plan_ref
   )
     return "revise_design";
+  if (repairPending(run)) return "replan";
   if (run.status === "needs_input") {
     const b = run.stages[run.stage]?.budget;
     return b && b.used >= b.limit ? "extend_clarification" : "answer";

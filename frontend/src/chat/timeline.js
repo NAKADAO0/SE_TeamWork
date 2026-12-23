@@ -1,3 +1,4 @@
+import { repairPending } from "../shared/review.js";
 import { escapeHtml as h } from "../shared/dom.js";
 import { icon } from "./icons.js";
 import { fileCard } from "./artifacts.js";
@@ -120,13 +121,17 @@ function history(run, stage, info, active) {
   );
 }
 function issues(info) {
-  const requests = [...(info.draft?.decision_requests || [])];
+  const requests = (info.draft?.decision_requests || []).filter(q => info.questions?.includes(q.question));
+  const reviewIssues = info.review?.issues || [];
+  for (const issue of reviewIssues.filter(i => i.requires_user && i.question)) {
+    if (!requests.some(q => q.question === issue.question)) requests.push(issue);
+  }
   const list = [
     ...new Set([
       ...(info.questions || []),
       ...(info.review?.issues || [])
-        .filter((i) => i.requires_user || i.severity === "blocking")
-        .map((i) => i.question || i.message),
+        .filter((i) => i.requires_user)
+        .map((i) => i.question || `请确认应采用什么规则？审查意见：${i.message}`),
     ]),
   ];
   if (info.draft?.clarification) requests.push(info.draft.clarification);
@@ -135,6 +140,9 @@ function issues(info) {
       ${(q.options || []).map((o) => `<button data-answer="${h(q.question + " " + o.label)}" title="${h(o.description)}">${h(o.label)}</button>`).join("")}</div>`,
   );
   for (const q of list) if (!requests.some((r) => r.question === q)) blocks.push(`<div>${h(q)}</div>`);
+  const repairs = reviewIssues.filter(i => !i.requires_user && i.severity === "blocking");
+  if (repairs.length)
+    blocks.push(`<details data-key="repairs" ${blocks.length ? "" : "open"}><summary>团队待修复（${repairs.length} 项，无需回答）</summary>${repairs.map(i => `<p>${h(i.message)}</p>`).join("")}</details>`);
   const notes = (info.review?.issues || []).filter((i) => i.severity === "warning" && !i.requires_user);
   if (notes.length)
     blocks.push(
@@ -299,6 +307,8 @@ export function gate(data) {
       status === "failed" ? "运行中断，已保留进度" : "已暂停",
       button("resume", status === "failed" ? "重试失败节点" : "继续运行", true),
     );
+  if (repairPending(run))
+    return row("审查未通过，可继续修订或补充意见", button("repair", "让团队修复并重审", true));
   if (status === "needs_input" || status === "needs_resolution")
     return row(
       status === "needs_input" ? "请在下方回答问题" : "请说明如何修订方案",

@@ -757,6 +757,15 @@ const commands = {
       throw Error("有尚未发送的详细设计意见，请先发送或清空。");
     return command("start");
   },
+  repair: async () => {
+    if (input.value.trim()) throw Error("有尚未发送的修改意见，请先发送或清空。");
+    const info = data.run.stages[data.run.stage];
+    const defects = info.review.issues.filter(i => i.severity === "blocking").map(i => i.message);
+    const note = ["保持已确认的业务需求和约束，逐项修复以下审查问题并重新审查。仅在确需业务决策时提问。",
+      ...(defects.length ? defects : [info.review.summary])].filter(Boolean).join("\n");
+    await command("replan", { note });
+    dismiss();
+  },
   delegate: () => command("answer", { delegate_input: true }),
   include: () => command("replan", { note: pendingNotes(data.run) }),
   confirm: async () => {

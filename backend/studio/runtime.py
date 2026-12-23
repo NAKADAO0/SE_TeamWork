@@ -791,10 +791,10 @@ def stage_work(store, rid):
         if autonomous and hard:
             db.change(store,rid,"interaction.requested",{"reason":"明确约束或程序校验仍冲突，请编辑方案；不会自动追问"},lambda s:s.update(status="needs_resolution"))
             return
-        if revision == 2 and not questions and not user_issues and not blocked:
-            db.change(store,rid,"interaction.requested",{"reason":"审查未通过但没有具体阻断项，自动修订已达上限，请核对审查结果或编辑方案"},lambda s:s.update(status="needs_resolution"))
+        if revision == 2 and not questions and not user_issues:
+            db.change(store,rid,"interaction.requested",{"reason":"自动修订已达上限，请继续修订并重审"},lambda s:s.update(status="needs_resolution"))
             return
-        if questions or user_issues or revision == 2:
+        if questions or user_issues:
             db.change(store,rid,"interaction.requested",{"reason":"需要回答问题或处理未解决的分歧"},lambda s:s.update(status="needs_input"))
             return
         context["review_feedback"] = review
