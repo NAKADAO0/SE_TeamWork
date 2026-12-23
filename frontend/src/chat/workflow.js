@@ -105,6 +105,7 @@ export function outputs(run, plan, execution, review) {
     add("requirements_spec", "requirements", "需求分析文档", "需求规格说明书 · SRS");
   if (current("product")) add("overview_design", "product", "产品设计文档", "概要设计说明书");
   if (run.detailed_design) add("detailed_design", "detailed_design", "详细设计文档", "模块、接口与验收");
+  if (run.global_contract) add("global_contract", "planning", "项目全局契约", "已冻结 · 文件边界、开发规范与验收标准");
   if (run.plan_ref && plan?.tasks?.length) {
     add("tasks", "planning", "任务计划", plan.tasks.length + " 项任务", "list");
     if (run.status === "complete") {

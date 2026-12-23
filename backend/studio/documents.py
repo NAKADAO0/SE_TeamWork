@@ -676,6 +676,10 @@ def list_documents(state: dict[str, Any], store: Any = None) -> list[dict[str, A
         ("requirements_review", "delivery", "需求评审文档", "requirements-review.md", "delivery", _requirements_review_md(state, bundle)),
         ("experiment_review", "delivery", "基础实验评审表", "experiment-review-table.md", "delivery", _experiment_review_md(state, bundle)),
     ]
+    if state.get("global_contract"):
+        from .global_contract import contract_markdown
+        specs.insert(3, ("global_contract", "design_spec", "项目全局契约", "global-contract.md",
+                         "planning", (contract_markdown(state), True, [])))
     docs: list[dict[str, Any]] = []
     for doc_id, group, title, filename, stage_id, (markdown, ready, keywords) in specs:
         docs.append({

@@ -43,3 +43,27 @@ def test_frozen_before_planning_and_reused(monkeypatch):
     state["detailed_design"]["title"] = "已修改"
     with pytest.raises(ValueError, match="重新规划"):
         checked_contract(state)
+
+
+def test_contract_document_endpoint(tmp_path):
+    from fastapi.testclient import TestClient
+    from backend.api import create_app
+    from backend.store import PlanStore
+    from backend.studio import storage
+    from backend.studio.global_contract import freeze_contract
+
+    path = tmp_path / "contracts.sqlite3"
+    with TestClient(create_app(path)) as client:
+        rid = client.post("/studio/runs", json={"source": "预约"}).json()["id"]
+        url = f"/studio/runs/{rid}/documents/global_contract"
+        assert client.get(url).status_code == 404
+
+        def freeze(state):
+            state["detailed_design"] = dict(title="预约", summary="预约管理")
+            state["global_contract"] = freeze_contract(state)
+
+        state = storage.change(PlanStore(path), rid, "global_contract.frozen", mutate=freeze)
+        response = client.get(url, params={"sequence": state["sequence"], "download": True})
+        assert response.status_code == 200
+        assert state["global_contract"]["digest"] in response.text
+        assert "global-contract.md" in response.headers["content-disposition"]
