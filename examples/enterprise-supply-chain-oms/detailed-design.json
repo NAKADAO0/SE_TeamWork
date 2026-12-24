@@ -1,0 +1,326 @@
+{
+  "acceptance_profile": "enterprise-supply-chain-oms",
+  "title": "企业级多仓供应链与订单履约平台 详细设计说明书",
+  "name": "企业级多仓供应链与订单履约平台",
+  "summary": "包含多角色鉴权、仓库与 SKU 主数据、多仓非负库存账本与低库存预警、幂等订单履约状态机、全链路审计与原生管理台的 FastAPI + SQLite 系统。",
+  "introduction": {
+    "purpose": "为 SE Studio 大型多泳道端到端验证提供完整、可编译、可测试、可冒烟的工程蓝图。",
+    "terms": [
+      { "term": "SKU", "definition": "库存量单位（Stock Keeping Unit），全系统唯一商品编码。" },
+      { "term": "available_qty", "definition": "可用库存数量，必须始终 >= 0。" },
+      { "term": "reserved_qty", "definition": "已被 RESERVED 订单预占的库存数量，必须始终 >= 0。" },
+      { "term": "idempotency_key", "definition": "下单幂等键，重复提交相同键时返回原订单快照而不重复扣减。" }
+    ]
+  },
+  "overview": {
+    "scope": "涵盖身份鉴权、仓库与 SKU 管理、多仓账本、订单状态机与履约、全链路审计日志和原生 Web 管理台。",
+    "dependencies": ["FastAPI", "Pydantic v2", "SQLite 3", "Uvicorn", "Pytest", "HTTPX"]
+  },
+  "target_stack": {
+    "language": "python3.12",
+    "backend": "fastapi",
+    "database": "sqlite",
+    "frontend": "vanilla-web",
+    "install_command": "pip install -r requirements.txt",
+    "test_command": "python -m pytest -q",
+    "start_command": "uvicorn app.main:app --host 127.0.0.1 --port {port}"
+  },
+  "repo_layout": [
+    { "path": "requirements.txt", "role": "scaffold", "owner_module": "M-BASE", "responsibility": "Python 依赖清单（fastapi、uvicorn、pydantic、pytest、httpx）" },
+    { "path": "app/__init__.py", "role": "scaffold", "owner_module": "M-BASE", "responsibility": "应用包入口标记" },
+    { "path": "tests/conftest.py", "role": "scaffold", "owner_module": "M-BASE", "responsibility": "QA 独立数据与客户端夹具" },
+    { "path": "app/db.py", "role": "contract", "owner_module": "M-BASE", "responsibility": "SQLite 连接管理（WAL、外键、DATABASE_PATH）、事务上下文与全部 7 张表 DDL 初始化" },
+    { "path": "app/schemas.py", "role": "contract", "owner_module": "M-BASE", "responsibility": "共享 Pydantic 请求/响应模型与统一错误结构" },
+    { "path": "app/main.py", "role": "contract", "owner_module": "M-BASE", "responsibility": "FastAPI 应用工厂、生命周期 init_db、路由挂载、静态管理台与 /health 接口" },
+    { "path": "app/auth.py", "role": "backend", "owner_module": "M-AUTH", "responsibility": "注册、加盐密码哈希、Bearer Token 签发/解析与角色鉴权依赖" },
+    { "path": "tests/test_auth.py", "role": "test", "owner_module": "M-AUTH", "responsibility": "注册/重复冲突 409、登录/错密 401、匿名 401 与角色越权 403 单元测试" },
+    { "path": "app/catalog.py", "role": "backend", "owner_module": "M-CATALOG", "responsibility": "仓库与商品 SKU 主数据创建与查询路由" },
+    { "path": "tests/test_catalog.py", "role": "test", "owner_module": "M-CATALOG", "responsibility": "创仓/创 SKU、重复编码 409、负价格/负安全库存 422 与越权 403 单元测试" },
+    { "path": "app/inventory.py", "role": "backend", "owner_module": "M-INVENTORY", "responsibility": "库存入库/盘点调整、非负约束事务与低库存预警查询" },
+    { "path": "tests/test_inventory.py", "role": "test", "owner_module": "M-INVENTORY", "responsibility": "入库/调整、扣负拦截 409、低库存预警筛选与并发/回滚单元测试" },
+    { "path": "app/orders.py", "role": "backend", "owner_module": "M-ORDER", "responsibility": "幂等下单预占、超卖回滚 409、发货核销与取消原子释放库存路由" },
+    { "path": "tests/test_orders.py", "role": "test", "owner_module": "M-ORDER", "responsibility": "下单预占、幂等重放不双扣、超卖 409 回滚、发货/取消与非法状态转换 409 单元测试" },
+    { "path": "app/audit.py", "role": "backend", "owner_module": "M-AUDIT", "responsibility": "全链路审计日志写入辅助函数与 admin 专属查询路由" },
+    { "path": "static/index.html", "role": "frontend", "owner_module": "M-WEB", "responsibility": "原生单页 Web 管理台（登录、仓库/SKU、库存预警、订单履约与审计日志）" },
+    { "path": "tests/test_audit.py", "role": "test", "owner_module": "M-AUDIT", "responsibility": "审计记录完整性、admin 查询与非 admin 403 单元测试" },
+    { "path": "tests/test_e2e_oms.py", "role": "test", "owner_module": "M-E2E", "responsibility": "全链路端到端履约闭环与 SQLite 重启持久化集成测试" }
+  ],
+  "db_ddl": [
+    {
+      "table": "users",
+      "sql": "CREATE TABLE IF NOT EXISTS users (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('admin','warehouse_ops','buyer')), created_at TEXT NOT NULL);",
+      "indexes": ["CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username ON users(username);"]
+    },
+    {
+      "table": "warehouses",
+      "sql": "CREATE TABLE IF NOT EXISTS warehouses (id INTEGER PRIMARY KEY AUTOINCREMENT, code TEXT NOT NULL UNIQUE, name TEXT NOT NULL, city TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL);",
+      "indexes": ["CREATE UNIQUE INDEX IF NOT EXISTS idx_warehouses_code ON warehouses(code);"]
+    },
+    {
+      "table": "products",
+      "sql": "CREATE TABLE IF NOT EXISTS products (id INTEGER PRIMARY KEY AUTOINCREMENT, sku TEXT NOT NULL UNIQUE, name TEXT NOT NULL, unit_price_cents INTEGER NOT NULL CHECK(unit_price_cents >= 0), safety_stock INTEGER NOT NULL DEFAULT 0 CHECK(safety_stock >= 0), created_at TEXT NOT NULL);",
+      "indexes": ["CREATE UNIQUE INDEX IF NOT EXISTS idx_products_sku ON products(sku);"]
+    },
+    {
+      "table": "inventory_ledger",
+      "sql": "CREATE TABLE IF NOT EXISTS inventory_ledger (id INTEGER PRIMARY KEY AUTOINCREMENT, warehouse_id INTEGER NOT NULL REFERENCES warehouses(id), product_id INTEGER NOT NULL REFERENCES products(id), available_qty INTEGER NOT NULL CHECK(available_qty >= 0), reserved_qty INTEGER NOT NULL DEFAULT 0 CHECK(reserved_qty >= 0), updated_at TEXT NOT NULL, UNIQUE(warehouse_id, product_id));",
+      "indexes": ["CREATE UNIQUE INDEX IF NOT EXISTS idx_ledger_wh_prod ON inventory_ledger(warehouse_id, product_id);"]
+    },
+    {
+      "table": "orders",
+      "sql": "CREATE TABLE IF NOT EXISTS orders (id INTEGER PRIMARY KEY AUTOINCREMENT, order_no TEXT NOT NULL UNIQUE, idempotency_key TEXT NOT NULL UNIQUE, buyer_id INTEGER NOT NULL REFERENCES users(id), warehouse_id INTEGER NOT NULL REFERENCES warehouses(id), status TEXT NOT NULL CHECK(status IN ('PENDING','RESERVED','SHIPPED','CANCELLED')), total_cents INTEGER NOT NULL CHECK(total_cents >= 0), created_at TEXT NOT NULL, updated_at TEXT NOT NULL);",
+      "indexes": ["CREATE UNIQUE INDEX IF NOT EXISTS idx_orders_idem ON orders(idempotency_key);"]
+    },
+    {
+      "table": "order_items",
+      "sql": "CREATE TABLE IF NOT EXISTS order_items (id INTEGER PRIMARY KEY AUTOINCREMENT, order_id INTEGER NOT NULL REFERENCES orders(id), product_id INTEGER NOT NULL REFERENCES products(id), qty INTEGER NOT NULL CHECK(qty > 0), unit_price_cents INTEGER NOT NULL CHECK(unit_price_cents >= 0));",
+      "indexes": ["CREATE INDEX IF NOT EXISTS idx_order_items_order_id ON order_items(order_id);"]
+    },
+    {
+      "table": "audit_logs",
+      "sql": "CREATE TABLE IF NOT EXISTS audit_logs (id INTEGER PRIMARY KEY AUTOINCREMENT, actor_username TEXT NOT NULL, action TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL, before_json TEXT, after_json TEXT, created_at TEXT NOT NULL);",
+      "indexes": ["CREATE INDEX IF NOT EXISTS idx_audit_entity ON audit_logs(entity_type, entity_id);"]
+    }
+  ],
+  "api_contracts": [
+    {
+      "name": "健康检查",
+      "method": "GET",
+      "path": "/health",
+      "auth_required": false,
+      "request_schema": {},
+      "response_schema": { "ok": "bool" },
+      "error_codes": []
+    },
+    {
+      "name": "用户注册",
+      "method": "POST",
+      "path": "/api/v1/auth/register",
+      "auth_required": false,
+      "request_schema": { "username": "str", "password": "str", "role": "admin|warehouse_ops|buyer" },
+      "response_schema": { "id": "int", "username": "str", "role": "str" },
+      "error_codes": ["409 DUPLICATE_USERNAME", "422 VALIDATION_ERROR"]
+    },
+    {
+      "name": "用户登录",
+      "method": "POST",
+      "path": "/api/v1/auth/login",
+      "auth_required": false,
+      "request_schema": { "username": "str", "password": "str" },
+      "response_schema": { "access_token": "str", "token_type": "bearer", "role": "str", "username": "str" },
+      "error_codes": ["401 INVALID_CREDENTIALS"]
+    },
+    {
+      "name": "创建仓库",
+      "method": "POST",
+      "path": "/api/v1/warehouses",
+      "auth_required": true,
+      "request_schema": { "code": "str", "name": "str", "city": "str" },
+      "response_schema": { "id": "int", "code": "str", "name": "str", "city": "str", "active": "int" },
+      "error_codes": ["401 UNAUTHORIZED", "403 FORBIDDEN", "409 DUPLICATE_CODE"]
+    },
+    {
+      "name": "查询仓库列表",
+      "method": "GET",
+      "path": "/api/v1/warehouses",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "items": "list" },
+      "error_codes": ["401 UNAUTHORIZED"]
+    },
+    {
+      "name": "创建商品 SKU",
+      "method": "POST",
+      "path": "/api/v1/products",
+      "auth_required": true,
+      "request_schema": { "sku": "str", "name": "str", "unit_price_cents": "int>=0", "safety_stock": "int>=0" },
+      "response_schema": { "id": "int", "sku": "str", "name": "str", "unit_price_cents": "int", "safety_stock": "int" },
+      "error_codes": ["401 UNAUTHORIZED", "403 FORBIDDEN", "409 DUPLICATE_SKU", "422 VALIDATION_ERROR"]
+    },
+    {
+      "name": "查询商品列表",
+      "method": "GET",
+      "path": "/api/v1/products",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "items": "list" },
+      "error_codes": ["401 UNAUTHORIZED"]
+    },
+    {
+      "name": "库存入库或盘点调整",
+      "method": "POST",
+      "path": "/api/v1/inventory/adjust",
+      "auth_required": true,
+      "request_schema": { "warehouse_id": "int", "product_id": "int", "delta": "int", "reason": "str" },
+      "response_schema": { "warehouse_id": "int", "product_id": "int", "available_qty": "int", "reserved_qty": "int" },
+      "error_codes": ["401 UNAUTHORIZED", "403 FORBIDDEN", "404 NOT_FOUND", "409 NEGATIVE_STOCK"]
+    },
+    {
+      "name": "查询多仓库存",
+      "method": "GET",
+      "path": "/api/v1/inventory",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "items": "list" },
+      "error_codes": ["401 UNAUTHORIZED"]
+    },
+    {
+      "name": "低库存预警查询",
+      "method": "GET",
+      "path": "/api/v1/inventory/alerts",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "items": "list" },
+      "error_codes": ["401 UNAUTHORIZED"]
+    },
+    {
+      "name": "创建幂等订单并预占库存",
+      "method": "POST",
+      "path": "/api/v1/orders",
+      "auth_required": true,
+      "request_schema": { "warehouse_id": "int", "idempotency_key": "str", "items": "list[{product_id, qty}]" },
+      "response_schema": { "id": "int", "order_no": "str", "status": "RESERVED", "total_cents": "int", "idempotency_key": "str" },
+      "error_codes": ["401 UNAUTHORIZED", "404 NOT_FOUND", "409 INSUFFICIENT_STOCK"]
+    },
+    {
+      "name": "查询订单列表",
+      "method": "GET",
+      "path": "/api/v1/orders",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "items": "list" },
+      "error_codes": ["401 UNAUTHORIZED"]
+    },
+    {
+      "name": "订单发货核销",
+      "method": "POST",
+      "path": "/api/v1/orders/{order_id}/ship",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "id": "int", "status": "SHIPPED" },
+      "error_codes": ["401 UNAUTHORIZED", "403 FORBIDDEN", "404 NOT_FOUND", "409 INVALID_STATUS"]
+    },
+    {
+      "name": "订单取消并释放预占库存",
+      "method": "POST",
+      "path": "/api/v1/orders/{order_id}/cancel",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "id": "int", "status": "CANCELLED" },
+      "error_codes": ["401 UNAUTHORIZED", "403 FORBIDDEN", "404 NOT_FOUND", "409 INVALID_STATUS"]
+    },
+    {
+      "name": "查询全链路审计日志",
+      "method": "GET",
+      "path": "/api/v1/audit-logs",
+      "auth_required": true,
+      "request_schema": {},
+      "response_schema": { "items": "list" },
+      "error_codes": ["401 UNAUTHORIZED", "403 FORBIDDEN"]
+    }
+  ],
+  "flows": [
+    {
+      "name": "下单与库存预占事务流",
+      "steps": [
+        "1. 校验 Bearer Token 与请求体数量 > 0",
+        "2. 按 idempotency_key 查询 orders，存在则直接返回原订单快照",
+        "3. BEGIN IMMEDIATE 单一事务逐项校验 inventory_ledger.available_qty >= qty",
+        "4. 扣减 available_qty、增加 reserved_qty，写入 orders(RESERVED)、order_items 与 audit_logs"
+      ],
+      "exception_branches": [
+        "任一 SKU 可用库存不足时整体回滚并返回 409 INSUFFICIENT_STOCK，不得产生半成品订单或扣减其他 SKU"
+      ]
+    },
+    {
+      "name": "发货核销与取消释放状态机",
+      "steps": [
+        "1. 发货仅接受 RESERVED 状态，更新为 SHIPPED 并扣减 reserved_qty，写入 audit_logs",
+        "2. 取消仅接受 PENDING 或 RESERVED 状态，更新为 CANCELLED，RESERVED 时将 reserved_qty 加回 available_qty，写入 audit_logs"
+      ],
+      "exception_branches": [
+        "非法状态跃迁（如重复发货、取消已发货订单）返回 409 INVALID_STATUS 且不修改库存或审计状态"
+      ]
+    }
+  ],
+  "smoke_scenarios": [
+    {
+      "name": "health_check",
+      "steps": [
+        { "method": "GET", "path": "/health", "expect_status": 200, "expect_json": { "ok": true } }
+      ]
+    },
+    {
+      "name": "auth_guard",
+      "steps": [
+        { "method": "GET", "path": "/api/v1/orders", "expect_status": 401 },
+        { "method": "GET", "path": "/api/v1/audit-logs", "expect_status": 401 }
+      ]
+    },
+    {
+      "name": "admin_login_and_catalog",
+      "steps": [
+        {
+          "method": "POST",
+          "path": "/api/v1/auth/register",
+          "json": { "username": "smoke_admin", "password": "SmokePassword123", "role": "admin" },
+          "expect_status": 201
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/auth/login",
+          "json": { "username": "smoke_admin", "password": "SmokePassword123" },
+          "expect_status": 200
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/warehouses",
+          "headers": { "Authorization": "Bearer {access_token}" },
+          "json": { "code": "WH-SH", "name": "上海中心仓", "city": "上海" },
+          "expect_status": 201
+        },
+        {
+          "method": "POST",
+          "path": "/api/v1/products",
+          "headers": { "Authorization": "Bearer {access_token}" },
+          "json": { "sku": "SKU-1001", "name": "蓝牙耳机", "unit_price_cents": 19900, "safety_stock": 5 },
+          "expect_status": 201
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/warehouses",
+          "headers": { "Authorization": "Bearer {access_token}" },
+          "expect_status": 200
+        }
+      ]
+    },
+    {
+      "name": "inventory_queries",
+      "steps": [
+        {
+          "method": "GET",
+          "path": "/api/v1/inventory",
+          "headers": { "Authorization": "Bearer {access_token}" },
+          "expect_status": 200
+        },
+        {
+          "method": "GET",
+          "path": "/api/v1/inventory/alerts",
+          "headers": { "Authorization": "Bearer {access_token}" },
+          "expect_status": 200
+        }
+      ]
+    },
+    {
+      "name": "audit_logs_query",
+      "steps": [
+        {
+          "method": "GET",
+          "path": "/api/v1/audit-logs",
+          "headers": { "Authorization": "Bearer {access_token}" },
+          "expect_status": 200
+        }
+      ]
+    }
+  ]
+}

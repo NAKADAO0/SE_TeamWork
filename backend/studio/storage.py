@@ -183,7 +183,7 @@ def list_runs(store, limit=50):
         return [json.loads(row[0]) for row in db.execute("SELECT body FROM studio_runs ORDER BY updated_at DESC LIMIT ?", (limit,))]
 
 
-def create(store, source, input_mode, spec, roundtable=False, coordinated=False, input_attachments=None):
+def create(store, source, input_mode, spec, roundtable=False, coordinated=False, input_attachments=None, project_template=None):
     rid = "RUN-" + uuid4().hex[:12]
     state = dict(id=rid, source=source, input_mode=input_mode, status="ready", stage="requirements", sequence=0,
                  created_at=now(), updated_at=now(), spec=spec, stages={}, executions=[], artifacts=[],
@@ -192,6 +192,8 @@ def create(store, source, input_mode, spec, roundtable=False, coordinated=False,
         state.update(stage="input", roundtable=True, roundtable_messages=[], review_history=[])
     if input_attachments:
         state["input_attachments"] = input_attachments
+    if project_template:
+        state["project_template"] = project_template
     if coordinated:
         state.update(coordinated=True, status="running")
     with transaction(store) as db:

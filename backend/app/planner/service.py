@@ -254,9 +254,14 @@ def generate(
     layout = design.get("repo_layout") if isinstance(design, dict) else None
     windows = isinstance(design, dict) and (design.get("target_stack") or {}).get("backend") == "windows-desktop"
     allowed_files = None
+    file_roles = None
     if isinstance(layout, list):
         allowed_files = {
             item["path"] for item in layout
+            if isinstance(item, dict) and isinstance(item.get("path"), str)
+        }
+        file_roles = {
+            item["path"]: item.get("role", "") for item in layout
             if isinstance(item, dict) and isinstance(item.get("path"), str)
         }
 
@@ -267,10 +272,12 @@ def generate(
         if not isinstance(payload, dict):
             return None, [PlanIssue("E001", "error", "规划输出的顶层须为 JSON 对象。")]
         plan = envelope(payload, spec, template, config, provider.name, trace.trace_id)
-        if windows and proposal_handoff and os.getenv("STUDIO_CHAT_SANDBOX") == "1" and all(
+        if windows and proposal_handoff and all(
                 isinstance(t, dict) for t in plan['tasks']):
-            from .workstreams import assign_crosscutting_writes
-            assign_crosscutting_writes(plan['tasks'], payload.get('workstreams'))
+            from ...chat_mode import chat_enabled
+            if chat_enabled():
+                from .workstreams import assign_crosscutting_writes
+                assign_crosscutting_writes(plan['tasks'], payload.get('workstreams'))
         issues = _run_validation(plan, spec, template, require_handoff=live)
         if require_workstreams or "workstreams" in payload:
             if not all(isinstance(task, dict) for task in plan["tasks"]):
@@ -280,6 +287,7 @@ def generate(
                 try:
                     plan["workstreams"] = validate_workstreams(
                         groups, plan["tasks"], allowed_files=allowed_files, exclusive_files=windows,
+                        file_roles=file_roles,
                     )
                 except ValueError as conflict:
                     if not proposal_handoff or "存在 target_files 冲突" not in str(conflict):
@@ -310,8 +318,13 @@ def generate(
                             break
                         owner, index = pair
                         groups[owner]["task_ids"] = groups[owner]["task_ids"] + groups.pop(index)["task_ids"]
-                    plan["workstreams"] = validate_workstreams(groups, plan["tasks"], allowed_files=allowed_files)
+                    plan["workstreams"] = validate_workstreams(
+                        groups, plan["tasks"], allowed_files=allowed_files, file_roles=file_roles,
+                    )
                 validate_traceability(plan["tasks"], spec)
+                if isinstance(design, dict) and design.get("engineering_v2") is not None:
+                    from ...studio.blueprint import compile_design
+                    compile_design(design, plan)
             except ValueError as exc:
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))
         return plan, issues
@@ -321,32 +334,78 @@ def generate(
     if previous_output is not None and errors(issues):
         return GenerationResult("invalid_output", issues=issues, trace=trace, rejected_output=raw)
 
-    # 3. 有 error 才修复；只有 warning 直接通过
+    # 3. 有 error 才修复（最多 2 轮自动打回）；只有 warning 直接通过
     if errors(issues):
-        messages = build_repair_messages(spec, template, config, raw, errors(issues), proposal_handoff)
-        try:
-            raw2 = provider.complete(messages)
-            trace.attempts = 2
-        except ProviderError as e:
-            trace.latency_ms = int((time.time() - started) * 1000)
-            return GenerationResult(
-                "failed",
-                issues=[PlanIssue("E900", "error", "修复调用失败：" + str(e))],
-                trace=trace,
-                rejected_output=raw,
-            )
-
-        plan2, issues2 = inspect_output(raw2)
-
-        if errors(issues2):
-            trace.latency_ms = int((time.time() - started) * 1000)
-            return GenerationResult(
-                "invalid_output",
-                issues=issues2,
-                trace=trace,
-                rejected_output=raw2,
-            )
-        plan, issues = plan2, issues2
+        cur_raw = raw
+        cur_plan = plan
+        cur_issues = issues
+        for attempt in range(2, 4):
+            messages = build_repair_messages(spec, template, config, cur_raw, errors(cur_issues), proposal_handoff)
+            try:
+                cur_raw = provider.complete(messages)
+                trace.attempts = attempt
+            except ProviderError as e:
+                trace.latency_ms = int((time.time() - started) * 1000)
+                return GenerationResult(
+                    "failed",
+                    issues=[PlanIssue("E900", "error", "修复调用失败：" + str(e))],
+                    trace=trace,
+                    rejected_output=cur_raw,
+                )
+            cur_plan, cur_issues = inspect_output(cur_raw)
+            if not errors(cur_issues):
+                plan, issues = cur_plan, cur_issues
+                break
+        else:
+            # 若 2 轮后仍仅剩第 0 层混装、工作包依赖成环或基座 scaffold 重复写类阻塞，使用确定性修复自动收敛。
+            err_list = errors(cur_issues)
+            if (
+                isinstance(design, dict)
+                and cur_plan
+                and err_list
+                and all(
+                    i.code == "E_WORKSTREAMS"
+                    and (
+                        "ORCH-LAYER0-01" in i.message
+                        or "ORCH-CYCLE-01" in i.message
+                        or "ORCH-SCOPE-01" in i.message
+                        or "工作包依赖成环" in i.message
+                    )
+                    for i in err_list
+                )
+            ):
+                from ...studio.preflight_repair import (
+                    repair_duplicate_writes,
+                    repair_layer0_mix,
+                    repair_workstream_cycle,
+                )
+                repair_input = dict(cur_plan)
+                if not repair_input.get("workstreams"):
+                    parsed_raw, _ = _parse(cur_raw)
+                    if isinstance(parsed_raw, dict) and isinstance(parsed_raw.get("workstreams"), list):
+                        repair_input["workstreams"] = parsed_raw["workstreams"]
+                fixed_plan, layer_repairs = repair_layer0_mix(design, repair_input)
+                fixed_plan, cycle_repairs = repair_workstream_cycle(design, fixed_plan)
+                dup_repairs = []
+                for _ in range(4):
+                    next_plan, step_dups = repair_duplicate_writes(design, fixed_plan)
+                    if not step_dups:
+                        break
+                    fixed_plan = next_plan
+                    dup_repairs.extend(step_dups)
+                if layer_repairs or cycle_repairs or dup_repairs:
+                    fixed_plan, fixed_issues = inspect_output(json.dumps(fixed_plan, ensure_ascii=False))
+                    if not errors(fixed_issues):
+                        plan, issues = fixed_plan, fixed_issues
+                        cur_issues = fixed_issues
+            if errors(cur_issues):
+                trace.latency_ms = int((time.time() - started) * 1000)
+                return GenerationResult(
+                    "invalid_output",
+                    issues=cur_issues,
+                    trace=trace,
+                    rejected_output=cur_raw,
+                )
 
     trace.latency_ms = int((time.time() - started) * 1000)
     return GenerationResult("ok", plan=plan, issues=issues, trace=trace)

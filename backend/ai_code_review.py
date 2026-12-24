@@ -4,10 +4,11 @@ import logging
 import re
 import time
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import copy_context
 from pydantic import ValidationError
 
 from .app.planner.models import ProviderError
-from .app.planner.providers import HttpProvider
+from .app.planner.providers import HttpProvider, chat_factory
 
 REVIEW_BATCH_SIZE = 24000
 MAX_REVIEW_DIFF = 280000
@@ -30,7 +31,8 @@ def review_batches(diff, size=REVIEW_BATCH_SIZE):
 
 
 def generate_code_review(diff, task_context):
-    provider = HttpProvider.from_env()
+    factory = chat_factory.get()
+    provider = factory('review') if factory else HttpProvider.from_env()
     batches = review_batches(diff)
     if len(batches) == 1:
         return _review_batch(provider, diff, task_context)
@@ -45,10 +47,11 @@ def generate_code_review(diff, task_context):
 
     def review(item):
         batch, context = item
-        return _review_batch(provider, batch, task_context, context)
+        return _review_batch(factory('review') if factory else provider, batch, task_context, context)
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        results = list(pool.map(review, zip(batches, contexts)))
+        futures = [pool.submit(copy_context().run, review, pair) for pair in zip(batches, contexts)]
+        results = [future.result() for future in futures]
     combined = {}
     for check in CHECK_NAMES:
         findings = {}

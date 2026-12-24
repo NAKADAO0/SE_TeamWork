@@ -33,9 +33,10 @@
 }
 #route:not(:empty) {
   flex: none;
-  padding: 10px clamp(12px, 2vw, 30px) 12px;
+  padding: 6px clamp(12px, 2vw, 24px) 7px;
   border-bottom: 1px solid var(--line);
   container-type: inline-size;
+  background: #fbfcff;
 }
 .tools-line,
 .milestones,
@@ -72,6 +73,53 @@
 .delta button:hover {
   background: var(--soft);
   color: var(--accent);
+}
+button[data-rewind] {
+  cursor: pointer;
+}
+button[data-rewind]:hover {
+  background: var(--soft);
+}
+.rewind-dialog {
+  width: min(440px, 92vw);
+  border: 1px solid #d5e0e6;
+  border-radius: 14px;
+  padding: 22px 24px;
+  background: #fff;
+  color: #1f3342;
+  box-shadow: 0 20px 56px rgba(15, 23, 42, 0.2);
+}
+.rewind-dialog::backdrop {
+  background: rgba(15, 23, 42, 0.36);
+}
+.rewind-dialog h3 {
+  margin: 0 0 10px;
+  font-size: 16px;
+}
+.rewind-dialog p {
+  margin: 8px 0;
+  font-size: 13px;
+  line-height: 1.6;
+  color: #465b6c;
+}
+.rewind-dialog .rewind-note {
+  padding: 8px 11px;
+  border-radius: 8px;
+  background: #f2f8f7;
+  color: #185850;
+  font-size: 12px;
+}
+.rewind-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 18px;
+}
+.rewind-actions button {
+  padding: 8px 14px;
+  border-radius: 8px;
+  font-size: 13px;
+  cursor: pointer;
 }
 #start-dir {
   font-size: 12px;
@@ -115,28 +163,36 @@
   font-weight: 600;
 }
 .milestones {
-  align-items: stretch;
+  align-items: center;
   display: grid;
-  grid-template-columns: 1fr 1fr 1.25fr;
-  margin: 10px auto 0;
+  grid-template-columns: 1fr 1fr 1.15fr;
+  margin: 6px auto 0;
   gap: 6px;
 }
 .milestones button {
-  padding: 8px 10px;
+  padding: 4px 9px;
   text-align: left;
-  font-size: 13px;
+  font-size: 12px;
   color: var(--muted);
   border: 1px solid var(--line);
-  border-radius: 11px;
-  line-height: 1.45;
-  gap: 9px;
+  border-radius: 8px;
+  line-height: 1.3;
+  gap: 7px;
+}
+.milestones button > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .milestones button:last-child {
   border-style: dashed;
 }
 .milestones small {
   font-size: 11px;
-  display: block;
+  display: inline;
   color: var(--muted);
   font-weight: 400;
 }
@@ -144,10 +200,10 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 21px;
-  height: 21px;
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  font: 600 12px "Segoe UI";
+  font: 600 11px "Segoe UI";
   background: #f0f3f9;
 }
 .milestones i svg {

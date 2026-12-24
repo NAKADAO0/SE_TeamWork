@@ -35,7 +35,7 @@ def state():
 
 def test_contract_and_peer_delivery(core,monkeypatch):
     calls=[]
-    def ask(provider,prompt,data,record):
+    def ask(provider,prompt,data,record,**kwargs):
         calls.append(data)
         return [dict(decision='pass',note='ok',output={'fields':'intro'}),
                 dict(question='what about title?'),dict(decision='revise',note='include title'),
@@ -86,7 +86,7 @@ def test_contracts_reject_invalid_sources():
 
 @pytest.mark.parametrize('result',[{}, {'fields':''},{'fields':1},{'a':'x'}])
 def test_invalid_output_never_published(core,monkeypatch,result):
-    monkeypatch.setattr(ar,'ask',lambda *args:dict(decision='pass',note='ok',output=result))
+    monkeypatch.setattr(ar,'ask',lambda *args, **kwargs:dict(decision='pass',note='ok',output=result))
     s=state()
     with pytest.raises(ValueError,match='字段'):
         ar.run_route(core,s,'l1:plan',None,[])
@@ -96,7 +96,7 @@ def test_invalid_output_never_published(core,monkeypatch,result):
 def test_block_no_delivery(core,monkeypatch):
     s=state()
     s['options']['flow']['routes']['l1:plan']['nodes'][0]['next']='block'
-    monkeypatch.setattr(ar,'ask',lambda *args:dict(decision='revise',note='stop',output={'fields':'ok'}))
+    monkeypatch.setattr(ar,'ask',lambda *args, **kwargs:dict(decision='revise',note='stop',output={'fields':'ok'}))
     with pytest.raises(ValueError,match='阻断'):
         ar.run_route(core,s,'l1:plan',None,[])
     assert not Bus(core,s).read()['facts']

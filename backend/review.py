@@ -29,6 +29,8 @@ class Snapshot(BaseModel):
 
 
 class Submission(Snapshot):
+    release_digest: str | None = Field(default=None,pattern=r"^[0-9a-f]{64}$")
+    manifest_digest: str | None = Field(default=None,pattern=r"^[0-9a-f]{64}$")
     previous_sha: Sha | None = None
     author: Name
     change_ref: Name
@@ -202,7 +204,7 @@ def review_router(store):
             state, confirmation = load_writable(db, pid, request)
             previous = state["current"]
             if previous and previous["commit_sha"] == request.commit_sha:
-                if (previous["author"] != request.author or previous["change_ref"] != request.change_ref or
+                if (previous.get("release_digest") != request.release_digest or previous.get("manifest_digest") != request.manifest_digest or previous["author"] != request.author or previous["change_ref"] != request.change_ref or
                         previous.get("mode","demo") != request.mode or previous.get("diff_digest") != digest):
                     raise HTTPException(409, "当前提交已绑定其他审查信息或差异内容")
                 return public(state, True)
@@ -227,7 +229,7 @@ def review_router(store):
                 "execution_plan_id": confirmation["execution_plan_id"],
                 "change_ref": request.change_ref, "author": request.author, "submitted_at": now(),
                 "status": "checking", "automatic_decision": None, "decision": None,
-                "mode":request.mode, "diff":request.diff, "diff_digest":digest,
+                "mode":request.mode, "release_digest":request.release_digest, "manifest_digest":request.manifest_digest, "diff":request.diff, "diff_digest":digest,
                 "checks": {name: [{"attempt": 1, "outcome": "pending"}] for name in CHECKS},
             }
             return save(db, pid, state)
@@ -328,3 +330,69 @@ def review_router(store):
             return save(db, pid, state)
 
     return router
+
+
+def quick_approve_live(store, pid, revision, commit_sha, reviewer, reason, change_ref, release_digest=None, manifest_digest=None):
+    """Single-step human approval bound to verified lanes, integration evidence, and release digests."""
+    if not reviewer or not reviewer.strip() or not reason or not reason.strip():
+        raise HTTPException(422, "请填写审批人和审批说明")
+    if reviewer.strip().casefold() == "execution core":
+        raise HTTPException(403, "提交作者不能审核自己的变更")
+    with transaction(store) as db:
+        req = Snapshot(revision=revision, commit_sha=commit_sha)
+        state, confirmation = load_writable(db, pid, req)
+        previous = state["current"]
+        if previous and previous["commit_sha"] == commit_sha:
+            if (previous.get("release_digest") != release_digest
+                    or previous.get("manifest_digest") != manifest_digest):
+                raise HTTPException(409, "当前提交已绑定其他候选制品摘要，请重新验证")
+            round_ = previous
+            if round_["status"] == "approved":
+                return public(state, True)
+        else:
+            if previous:
+                if previous["status"] in ("needs_attention", "rejected", "stopped"):
+                    raise HTTPException(409, "当前轮已阻塞或结束，不能直接开启下一轮")
+                if any(r["commit_sha"] == commit_sha for r in state["history"]):
+                    raise HTTPException(409, "不能重复使用本修订中的历史提交")
+                state["history"].append({k: v for k, v in previous.items() if k != "diff"})
+            note = "已由泳道独立审查与集成门禁全量验证，跳过可选全量 AI_Review"
+            round_ = {
+                "round": len(state["history"]) + 1,
+                "commit_sha": commit_sha,
+                "execution_plan_id": confirmation["execution_plan_id"],
+                "change_ref": change_ref,
+                "author": "Execution Core",
+                "submitted_at": now(),
+                "status": "awaiting_human",
+                "automatic_decision": "passed",
+                "decision": None,
+                "mode": "live",
+                "release_digest": release_digest,
+                "manifest_digest": manifest_digest,
+                "diff": None,
+                "diff_digest": None,
+                "checks": {
+                    name: [{
+                        "attempt": 1,
+                        "outcome": "completed",
+                        "note": note,
+                        "findings": [],
+                        "received_at": now(),
+                        "source": "verified_lanes",
+                    }]
+                    for name in CHECKS
+                },
+            }
+            state["mode"] = "live"
+            state["current"] = round_
+        if round_["status"] not in ("awaiting_human", "checking"):
+            raise HTTPException(409, "当前轮次状态不允许直接一键放行")
+        round_["decision"] = {
+            "decision": "approve",
+            "reviewer": reviewer.strip(),
+            "reason": reason.strip(),
+            "decided_at": now(),
+        }
+        round_["status"] = "approved"
+        return save(db, pid, state)

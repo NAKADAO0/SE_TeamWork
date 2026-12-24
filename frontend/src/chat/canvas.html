@@ -1,5 +1,5 @@
 <!doctype html><html lang="zh-CN"><meta charset="utf-8">
-<link rel="stylesheet" href="../../built/orchestration-flow.css">
+<link rel="stylesheet" href="../../built/orchestration-flow.css?v=20261223-l2">
 <link rel="stylesheet" href="../studio/studio.css">
 <style>html,body,#host,.rf-shell.is-expanded{width:100%;height:100%;min-height:0;margin:0;padding:0;overflow:hidden}body{display:block}#host{padding:6px;box-sizing:border-box}.rf-shell .rf-toolbar{overflow:auto;max-height:130px}</style>
 <style>
@@ -8,7 +8,7 @@
 <div id="host"></div>
 <button hidden id="waits" title="打开证据与接管"></button>
 <script type="module">
-import {mountOrchestrationFlow} from "../../built/orchestration-flow.js";
+import {mountOrchestrationFlow} from "../../built/orchestration-flow.js?v=20261223-l2";
 let flow;
 window.addEventListener("message",e=>{
  if(e.origin!==location.origin||e.source!==parent||e.data?.kind!=="studio-flow")return;

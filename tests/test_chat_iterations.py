@@ -217,3 +217,168 @@ def test_hitl_reopens_transitive_readonly_checks():
                 workstreams=[dict(id=name, task_ids=[name]) for name in 'ABCD'])
     deps = {'A': set(), 'B': {'A'}, 'C': {'B'}, 'D': set()}
     assert _affected_checks(plan, deps, {'A'}) == {'B', 'C'}
+
+
+def test_rerun_execution_clones_clean_version_and_confirms_plan(tmp_path):
+    from contextlib import closing
+    from backend.review import confirmed_snapshot
+
+    store = PlanStore(tmp_path / 'state' / 'studio.sqlite3')
+    store.initialize()
+    storage.initialize(store)
+    design, plan = example()
+    parent = storage.create(store, 'App', 'requirements', {})
+    rid = parent['id']
+    storage.change(store, rid, 'ready', mutate=lambda s: s.update(
+        detailed_design=design,
+        status='complete',
+        plan_ref=dict(plan_id='orig-plan', revision=1),
+        project_rules=dict(status='frozen', digest='old-frozen-digest', detailed_rules=[]),
+        project_template=dict(template_id='win-desktop-business', status='frozen'),
+    ))
+    with closing(store.connect()) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS artifacts (plan_id TEXT, revision INTEGER, kind TEXT, body TEXT, PRIMARY KEY(plan_id, revision, kind))')
+        db.execute('INSERT INTO plans VALUES (?,1)', ('orig-plan',))
+        db.execute('INSERT INTO revisions VALUES (?,1,?)', ('orig-plan', json.dumps(plan, ensure_ascii=False)))
+        db.commit()
+
+    engine = ExecutionCore(tmp_path / 'state')
+    store._execution_core = engine
+    confirmed_calls = []
+
+    class Adapter:
+        def validate(self, ref):
+            return dict(errors=[])
+
+        def compile(self, ref):
+            return dict(compiled=True, execution_plan_id='EP-NEW-1')
+
+        def confirm(self, ref, exec_id):
+            confirmed_calls.append((ref, exec_id))
+            with closing(store.connect()) as db:
+                db.execute('INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?)', (
+                    ref['plan_id'], ref['revision'], 'execution',
+                    json.dumps(dict(execution_plan_id=exec_id, compiled=True)),
+                ))
+                db.execute('INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?)', (
+                    ref['plan_id'], ref['revision'], 'confirmation',
+                    json.dumps(dict(execution_plan_id=exec_id)),
+                ))
+                db.commit()
+            return dict(confirmed=True)
+
+    try:
+        app = FastAPI()
+        app.include_router(iteration_router(store, Adapter()))
+        with TestClient(app) as client:
+            resp = client.post(f'/runs/{rid}/rerun-execution', json={})
+            assert resp.status_code == 201, resp.text
+            child = resp.json()
+            assert child['id'] != rid
+            assert child['project_id'] == rid
+            assert child['version'] == 1
+            assert child['rerun_from'] == rid
+            assert child['status'] == 'complete'
+            assert child['stage'] == 'confirmation'
+            assert child['plan_ref']['plan_id'] != 'orig-plan'
+            assert 'project_rules' not in child
+            assert child['project_template']['status'] == 'draft'
+            assert child['detailed_design'] == design
+            assert len(confirmed_calls) == 1
+            with closing(store.connect()) as db:
+                assert confirmed_snapshot(db, child['plan_ref']['plan_id'], 1) is not None
+            # Original V1.0 record remains untouched.
+            orig = storage.read(store, rid)
+            assert orig['plan_ref'] == dict(plan_id='orig-plan', revision=1)
+            assert orig['project_rules']['status'] == 'frozen'
+    finally:
+        engine.close()
+
+
+def test_rewind_to_design_end_and_execution_start(tmp_path):
+    from contextlib import closing
+
+    store = PlanStore(tmp_path / 'state' / 'studio.sqlite3')
+    store.initialize()
+    storage.initialize(store)
+    design, plan = example()
+    parent = storage.create(store, 'App', 'requirements', {})
+    rid = parent['id']
+    storage.change(store, rid, 'ready', mutate=lambda s: s.update(
+        detailed_design=design,
+        spec=dict(product='App'),
+        stages=dict(
+            requirements=dict(confirmed=True, draft=dict(summary='req')),
+            product=dict(confirmed=True, draft=dict(summary='prod')),
+            architecture=dict(confirmed=True, draft=dict(summary='arch')),
+        ),
+        artifacts=[
+            dict(stage_id='requirements', version=1, summary='r', spec=dict(requirements=[])),
+            dict(stage_id='product', summary='p'),
+            dict(stage_id='architecture', summary='a'),
+        ],
+        status='complete',
+        stage='confirmation',
+        plan_ref=dict(plan_id='orig-plan', revision=1),
+        project_rules=dict(status='frozen', digest='old-digest', detailed_rules=[]),
+        project_template=dict(template_id='win-desktop-business', status='frozen'),
+    ))
+    with closing(store.connect()) as db:
+        db.execute('CREATE TABLE IF NOT EXISTS artifacts (plan_id TEXT, revision INTEGER, kind TEXT, body TEXT, PRIMARY KEY(plan_id, revision, kind))')
+        db.execute('INSERT INTO plans VALUES (?,1)', ('orig-plan',))
+        db.execute('INSERT INTO revisions VALUES (?,1,?)', ('orig-plan', json.dumps(plan, ensure_ascii=False)))
+        db.commit()
+
+    engine = ExecutionCore(tmp_path / 'state')
+    store._execution_core = engine
+
+    class Adapter:
+        def validate(self, ref):
+            return dict(errors=[])
+
+        def compile(self, ref):
+            return dict(compiled=True, execution_plan_id='EP-RW-1')
+
+        def confirm(self, ref, exec_id):
+            return dict(confirmed=True)
+
+    try:
+        app = FastAPI()
+        app.include_router(iteration_router(store, Adapter()))
+        with TestClient(app) as client:
+            # 1. Rewind to design_end (V1.1)
+            r1 = client.post(f'/runs/{rid}/rewind', json=dict(target='design_end'))
+            assert r1.status_code == 201, r1.text
+            c1 = r1.json()
+            assert c1['version'] == 1
+            assert c1['project_id'] == rid
+            assert c1['stage'] == 'architecture'
+            assert c1['status'] == 'ready'
+            assert c1['plan_ref'] is None
+            assert c1['execution'] is None
+            assert c1['rewind_from'] == rid
+            assert c1['rewind_target'] == 'design_end'
+            assert 'architecture' not in c1['stages']
+            assert 'requirements' in c1['stages'] and 'product' in c1['stages']
+            assert [a['stage_id'] for a in c1['artifacts']] == ['requirements', 'product']
+            assert c1['detailed_design'] == design
+            assert 'project_rules' not in c1
+            assert c1['project_template']['status'] == 'draft'
+
+            # 2. Rewind to execution_start (V1.2)
+            r2 = client.post(f'/runs/{rid}/rewind', json=dict(target='execution_start'))
+            assert r2.status_code == 201, r2.text
+            c2 = r2.json()
+            assert c2['version'] == 2
+            assert c2['stage'] == 'confirmation'
+            assert c2['status'] == 'complete'
+            assert c2['plan_ref']['plan_id'] != 'orig-plan'
+            assert c2['detailed_design'] == design
+
+            # Original V1.0 remains intact.
+            orig = storage.read(store, rid)
+            assert orig['plan_ref'] == dict(plan_id='orig-plan', revision=1)
+            assert 'architecture' in orig['stages']
+            assert orig['project_rules']['status'] == 'frozen'
+    finally:
+        engine.close()

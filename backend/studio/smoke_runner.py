@@ -1,6 +1,7 @@
 """Execute declared HTTP smoke scenarios in an isolated Python process."""
 import json
 import subprocess
+import secrets
 import sys
 from .sandbox import clean_env, kill_tree
 
@@ -48,14 +49,19 @@ print('SMOKE_RESULT='+json.dumps(results))
 
 
 def run_smoke(sandbox, scenarios, timeout):
-    proc = subprocess.Popen([sys.executable, '-c', SCRIPT, json.dumps(scenarios)], cwd=sandbox.root,
-                            env=clean_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    proc = sandbox.spawn([sys.executable, '-c', SCRIPT, json.dumps(scenarios)], cwd=sandbox.root,
+                            env=dict(clean_env(), APP_SECRET_KEY=secrets.token_hex(32),
+                                     DATABASE_PATH=str(sandbox.root / (secrets.token_hex(12)+".sqlite3"))),
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=sys.platform != 'win32', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0)
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_tree(proc)
         return [dict(name='smoke', passed=False, error='冒烟执行超时')]
+    finally:
+        if sandbox.guard:
+            sandbox.guard.done(proc)
     for line in stdout.decode('utf8', errors='replace').splitlines():
         if line.startswith('SMOKE_RESULT=') and proc.returncode == 0:
             return json.loads(line.split('=', 1)[1])

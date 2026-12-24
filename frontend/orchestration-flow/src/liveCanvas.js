@@ -85,8 +85,9 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
     for (const t of plan?.tasks || []) {
       const dstLane = taskLane.get(t.id);
       if (!dstLane) continue;
-      for (const depId of [...(t.depends_on || []), ...(t.dependencies || [])]) {
-        const srcLane = taskLane.get(depId);
+      for (const dep of [...(t.depends_on || []), ...(t.dependencies || [])]) {
+        const depId = typeof dep === "string" ? dep : dep?.task_id || dep?.id;
+        const srcLane = depId ? taskLane.get(depId) : undefined;
         if (srcLane && srcLane !== dstLane) {
           const key = `${srcLane}->${dstLane}`;
           taskDepCounts.set(key, (taskDepCounts.get(key) || 0) + 1);
@@ -208,7 +209,7 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
       const custom = !f.original[e.target].includes(e.source);
       const met = ["done", "reuse"].includes(src.data.status);
       const active = Boolean(lane && (e.source === lane || e.target === lane));
-      const color = custom ? "#7c3aed" : met ? "#0d9488" : active ? "#2563eb" : "#475569";
+      const color = custom ? "#7c3aed" : met ? "#0d9488" : active ? "#2563eb" : "#334155";
       const taskDepsCount = taskDepCounts.get(`${e.source}->${e.target}`) || 0;
       e.label = taskDepsCount ? `依赖 ${taskDepsCount} 项` : custom ? "自定义依赖" : "前置依赖";
       e.labelStyle = {
@@ -222,9 +223,9 @@ export function liveCanvas(f, s, level, lane, graphs, plan, folded = {}) {
       e.data = { dependency: true, custom, met, active, taskDepsCount };
       e.style = {
         stroke: color,
-        strokeWidth: active ? 3.2 : custom ? 2.6 : 2.2,
+        strokeWidth: active ? 3.4 : custom ? 2.8 : 2.5,
         strokeDasharray: met ? undefined : "8 5",
-        opacity: active || !lane ? 0.96 : 0.72,
+        opacity: active || !lane ? 0.98 : 0.88,
       };
       e.zIndex = active ? 10 : 2;
       e.markerEnd = { type: "arrowclosed", width: 20, height: 20, color };

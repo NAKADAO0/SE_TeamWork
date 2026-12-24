@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>实验室设备预约</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f6;color:#162736;font:16px/1.6 system-ui}
+main{width:min(680px,92%);margin:8vh auto}h1{font-size:34px;letter-spacing:.04em}
+small{color:#126453;font-weight:700;letter-spacing:.2em}
+section{background:white;padding:28px;border:1px solid #dce4e4;border-radius:14px;margin:18px 0}
+h2{font-size:18px;margin:0 0 18px}label{display:block;color:#405464;font-size:14px}
+select,input,button{font:inherit;padding:10px 14px;border-radius:7px;border:1px solid #bbcbcf;margin:6px 0 12px}
+select,input{width:100%}button{background:#096554;color:white;cursor:pointer;border-color:transparent}
+button:hover{background:#064c40}output{display:block;font-weight:600;color:#15614e}
+</style>
+<main><small>LAB / 01</small><h1>实验室设备预约</h1>
+<section><h2>发布设备</h2><label>设备名称<input id="name" maxlength="80"></label>
+<button disabled id="publish">发布设备</button></section>
+<section><h2>预约今日时段</h2><label>选择设备<select id="device"></select></label>
+<label>预约时间<select id="slot"><option>10:00</option><option>14:00</option></select></label>
+<button disabled id="book">提交预约</button><output aria-live="polite"></output></section></main>
+<script src="/index.js" type="module"></script></html>

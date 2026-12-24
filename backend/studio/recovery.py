@@ -74,12 +74,14 @@ def classify(message):
     for category,owner,markers in [
         ('high_risk','人工复核',['高风险审查退回','高风险操作等待用户审批']),
         ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
-        ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定']),
+        ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定','pytest: error:']),
         ('review_transport','审查',['独立审查连接重试耗尽']),
         ('transient','重试',['remote end closed connection','connection reset','http 504','timeout','timed out','超时','http 429','http 503','http 502']),
         ('test','QA',['error collecting','fixture not found','测试用例错误','测试本身']),
         ('contract','架构',['契约冲突','契约不一致','合并冲突','merge conflict']),
-        ('code','DEV',['assert','error cs','syntaxerror','failed','缺少泳道文件','编译失败','未按当前 l2 任务生成文件']),
+        ('code','DEV',['assert','error cs','syntaxerror','failed','缺少泳道文件','编译失败','未按当前 l2 任务生成文件','覆盖率',
+                       'py-sec-','py-impl-','py-pep8-','py-qa-','cs5-','cs-smoke-','proj-sec-','proj-state-',
+                       '命中禁止模式','禁止通过字符串拼接','validation error for codeoutput','生成文件清单不匹配']),
     ]:
         if any(x in msg for x in markers):
             return category,owner
@@ -113,6 +115,28 @@ def review_chunk(core, run, lane, revision, index, prompt, payload, on_usage):
             time.sleep(2 ** attempt)
 
 
+def review_inputs(state, root):
+    """A verification lane can have an empty diff because QA ran before DEV."""
+    from .sandbox import resolve_file
+    lane = state["lane"]
+    if not state["design"].get("engineering_v2"):
+        return {}
+    paths = {p for task in lane["tasks"] for p in task.get("test_files", [])}
+    spec = state["design"]["engineering_v2"]
+    frozen = state["options"].get("baseline",{}).get("files",{})
+    owners = {task.get("component_id") for task in lane["tasks"]}
+    paths.update(c["spec"] for c in spec.get("scenarios",[]) if c["spec"] in frozen
+                 and owners.intersection(c["targets"]))
+    if not lane["allowed_files"]:
+        paths.update(p for task in lane["tasks"] for p in task.get("target_files", []))
+    return {p: resolve_file(root,p).read_text("utf8") for p in sorted(paths)}
+
+
+def repairable_review(reviews, enabled):
+    rejected = [r for r in reviews if not r["passed"]]
+    return bool(enabled and rejected and all(r.get("owner")=="DEV" for r in rejected))
+
+
 def review(core,state,changes,tests):
     run, lane=state['run_id'],state['lane']['id']
     spec=contract(state)
@@ -123,27 +147,71 @@ def review(core,state,changes,tests):
     if any(d['file_path'] not in spec['files'] for d in changes):
         raise ValueError('修改超出任务契约')
 
-    findings=[]
+    static_findings=[]
     policy=spec['acceptance']
     if policy['tier']=='high':
-        findings.append('高风险 · '+policy['criterion']+' · 灰度与回滚：'+policy['rollback'])
+        static_findings.append('高风险 · '+policy['criterion']+' · 灰度与回滚：'+policy['rollback'])
     if policy['tier']=='explore':
         if not any(d['file_path']==policy['demo'] and any(line.strip() for line in d['after_lines']) for d in changes):
             raise ValueError('缺少必需演示文件')
-        findings.append('探索转正需审批 · '+policy['demo']+' · '+policy['criterion'])
+        static_findings.append('探索转正需审批 · '+policy['demo']+' · '+policy['criterion'])
     chunks=[]
     for d in changes:
         code='\n'.join(d['after_lines'])
         if re.search(r'(?i)\b(drop\s+(table|database)|truncate\s+table|delete\s+from\s+\w+\s*;|remove-item\s+-recurse)\b',code):
-            findings.append(d['file_path']+' 存在批量删除操作')
+            static_findings.append(d['file_path']+' 存在批量删除操作')
         for start in range(0,max(len(code),1),16000):
-            chunks.append(dict(path=d['file_path'],status=d['status'],offset=start,code=code[start:start+16000]))
+            chunks.append(dict(path=d['file_path'], status=d['status'], offset=start, total_chars=len(code),
+                               continues=start + 16000 < len(code), code=code[start:start+16000]))
+    findings=list(static_findings)
     shared = {key: state.get('context', {}).get(key, '') for key in
               ('available_signatures', 'directory_tree')}
     shared['changed_files'] = [d['file_path'] for d in changes]
+    if tests.get('inputs'):
+        shared['readonly_files'] = tests['inputs']
+        shared['verification'] = 'readonly_files 是独立 QA 冻结的验收输入，场景 JSON 按实际操作顺序执行。请逐步对照交互和响应审核，不能额外假设未声明的行为。'
+        shared['scenarios'] = [c for c in state['design']['engineering_v2']['scenarios']
+                               if c['spec'] in tests['inputs']]
     shared['stack'] = state['design'].get('target_stack', {})
-    review_key = digest([revision, shared, 'review-v2'])
-    prior = next((e for e in reversed(history(core,run))
+    if state.get('options', {}).get('baseline', {}).get('cases'):
+        shared['qa_cases'] = state['options']['baseline']['cases']
+        shared['frozen_contract'] = state['options']['baseline']['contract']
+    all_history = history(core,run)
+    # Pure frozen verification lanes in multi-component projects have no source diff to LLM-review.
+    if (not changes and state.get('design', {}).get('engineering_v2')
+            and not state.get('lane', {}).get('allowed_files') and not static_findings):
+        review_key = digest([revision, shared, 'review-deterministic-empty'])
+        reviews = [dict(
+            passed=True,
+            risk='normal',
+            owner='QA',
+            rule_ids=[],
+            deterministic=True,
+            reason='纯冻结验证工作包无源码变更，已通过 Layer 0 冻结基线校验，跳过空 Diff 模型审查',
+        )]
+        evidence = dict(
+            contract=spec, contract_hash=version, diff_hash=digest(changes),
+            review_key=review_key, reused_from=None, files=[], reviews=reviews,
+            risks=[], static_risks=[], rule_ids=[], parent=tests['parent'],
+            outcome='reviewed',
+        )
+        record(core, run, lane, 'review', revision, evidence)
+        return revision
+    review_key = digest([revision, shared, 'review-v4'])
+    prior_reviews = [e for e in all_history if e['lane'] == lane and e['kind'] == 'review' and e.get('outcome') == 'rejected'][-2:]
+    if prior_reviews:
+        shared['prior_review_summary'] = [
+            dict(
+                files=e.get('files', []),
+                issues=[
+                    dict(owner=r.get('owner'), file=r.get('file'), rule_ids=r.get('rule_ids') or [],
+                         reason=str(r.get('reason') or '')[:300])
+                    for r in (e.get('reviews') or []) if not r.get('passed')
+                ][:5],
+            )
+            for e in prior_reviews
+        ]
+    prior = next((e for e in reversed(all_history)
                   if e['lane'] == lane and e['kind'] == 'review'
                   and e.get('review_key') == review_key), None)
     reviews = []
@@ -153,21 +221,30 @@ def review(core,state,changes,tests):
         else:
             data=review_chunk(core, run, lane, revision, index,
                 '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
-                '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。分条指出预期与实际，给出修复和复验方法。输出 JSON '
-                '{"passed":true,"risk":"normal|high","reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
+                '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。'
+                '通用约束：(1) 退回必须引用 contract.policy 中真实存在的条款编号（填入 rule_ids 数组）及具体代码位置；'
+                '(2) 若 shared.readonly_files 存在冻结验收场景，交互元素 ID、操作顺序与断言文案以冻结场景为唯一事实依据，'
+                '禁止提出与冻结场景冲突或与 shared.prior_review_summary 自相矛盾的要求；'
+                '(3) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
+                '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
                 dict(contract=spec,change=chunk,planned_tests=spec['tests'],shared=shared),
                 lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
         if not isinstance(data,dict) or type(data.get('passed')) is not bool or data.get('risk') not in ('normal','high') or not str(data.get('reason') or '').strip():
             raise ValueError('独立审查结果无效')
+        raw_rule_ids = data.get('rule_ids')
+        if isinstance(raw_rule_ids, list):
+            data = dict(data, rule_ids=[str(x).strip() for x in raw_rule_ids if str(x).strip()][:10])
         if chunk:
             data = dict(data, file=chunk['path'], offset=chunk['offset'])
         reviews.append(data)
         if data['risk']=='high':
             findings.append(str(data['reason'])[:600])
     failed=next((r for r in reviews if not r['passed']),None)
+    rule_ids=sorted({rid for r in reviews if not r['passed'] for rid in (r.get('rule_ids') or [])})
     evidence=dict(contract=spec,contract_hash=version,diff_hash=digest(changes),
                   review_key=review_key, reused_from=prior['seq'] if prior else None,
                   files=[d['file_path'] for d in changes],reviews=reviews,risks=findings,
+                  static_risks=static_findings,rule_ids=rule_ids,
                   parent=tests['parent'],
                   outcome='rejected' if failed else 'approval' if findings else 'reviewed')
     record(core,run,lane,'review',revision,evidence)
@@ -175,13 +252,19 @@ def review(core,state,changes,tests):
         details = []
         for item in reviews:
             if not item['passed']:
-                details.append(' · '.join(str(item[k])[:800] for k in
+                tags = ('[' + ','.join(item['rule_ids']) + '] ') if item.get('rule_ids') else ''
+                details.append(tags + ' · '.join(str(item[k])[:800] for k in
                                ('owner','reason','suggestion','retest') if item.get(k)))
         category = {'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}
         label = '高风险审查退回' if findings else category.get(failed.get('owner'), '审查未通过')
+        allow_dev_retry = bool(state['options'].get('milestones') or (
+            state['design'].get('engineering_v2') and state['options'].get('recovery')
+        ))
+        if not static_findings and repairable_review(reviews, allow_dev_retry):
+            label = 'failed 独立审核退回实现，修正后必须重新审查'
         raise ValueError(label + ' ' + '\n'.join(details)[:12000])
     if findings:
-        decision=next((x for x in reversed(history(core,run)) if x['lane']==lane and
+        decision=next((x for x in reversed(all_history) if x['lane']==lane and
                        x['kind']=='decision' and x['revision']==revision),None)
         if not decision or not decision['approved']:
             raise ValueError('高风险操作等待用户审批或已退回')
@@ -200,8 +283,12 @@ def rejected_files(core, state, box, allowed):
             or latest['contract_hash'] != digest(contract(state))):
         return []
     issues = [r for r in latest['reviews'] if not r['passed']]
-    if not issues or any(r.get('owner') != 'DEV' or r.get('file') not in allowed
-                         or r.get('risk') != 'normal' for r in issues):
+    static_risks = latest.get('static_risks')
+    if static_risks is None:
+        has_static = any(r.get('risk') != 'normal' for r in issues)
+    else:
+        has_static = bool(static_risks)
+    if not issues or has_static or any(r.get('owner') != 'DEV' or r.get('file') not in allowed for r in issues):
         return []
     return sorted({r['file'] for r in issues})
 
@@ -272,7 +359,7 @@ def qa_retry(core,state,box):
     patch=ask(core.provider,
               '你是 QA Agent，仅修复测试自身的语法、导入或夹具问题，保留全部业务断言。'
               '只输出 JSON {"edits":[{"path":"文件","before":"唯一片段","after":"修复片段"}],"reason":"根因"}。',
-              dict(spec=contract(state),tests=before,error=state['test_summary']),usage)
+              dict(spec=contract(state),tests=before,error=state['test_summary']),usage,node='repair')
     verdict=ask(core.provider,'独立审核测试修订。如果减少断言、放宽预期、跳过测试或偏离需求则拒绝。'
                 '只输出 JSON {"approved":true,"reason":"审查依据"}。',
                 dict(spec=contract(state),tests=before,patch=patch),usage)
@@ -320,7 +407,7 @@ def missing_retests(core,run,lane,summary):
     passed=set(re.findall(r'^PASSED (\S+)',summary.get('stdout',''),re.M))
     return sorted(previous-passed)
 
-def approve_patch(core,state,root,allowed,edits,issues):
+def approve_patch(core,state,root,allowed,edits,issues,*,context_extra=None):
     """Review proposed integration edits before touching the merged workspace."""
     if not state['options'].get('recovery'):
         return
@@ -329,17 +416,22 @@ def approve_patch(core,state,root,allowed,edits,issues):
     run=state['run_id']
     baseline=root.git('rev-parse','HEAD')
     revision=digest([baseline,edits])
+    payload=dict(issues=[dict(id=q['id'],evidence=q['evidence']) for q in issues],
+                 edits=edits,contracts=state['design'].get('api_contracts',[]))
+    if isinstance(context_extra,dict) and context_extra:
+        payload.update(context_extra)
     data=ask(core.provider,
-        '作为独立 Code Review Agent 审查集成补丁。禁止削弱测试、删除断言、跳过业务校验。'
-        '涉及高风险修改、批量删除、架构变化或证据不足时退回人工。'
-        '输出 JSON {"passed":true,"risk":"normal|high","reason":"依据及条款"}。',
-        dict(issues=[dict(id=q['id'],evidence=q['evidence']) for q in issues],
-             edits=edits,contracts=state['design'].get('api_contracts',[])),
+        '作为独立 Code Review Agent 审查集成补丁。仅在削弱/跳过测试断言、修改冻结测试或契约、越界文件写入、'
+        '引入批量删除、破坏契约或证据确实不足时才退回人工；若补丁合法修复了问题且保留全部校验与断言，应放行。'
+        '严禁要求回退到需求分析或设计流程。输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据及条款"}。',
+        payload,
         lambda u:core.emit(run,'model.usage',dict(node='patch_review',usage=u)))
+    rule_ids=[str(x).strip() for x in (data.get('rule_ids') or []) if str(x).strip()][:10] if isinstance(data,dict) and isinstance(data.get('rule_ids'),list) else []
     record(core,run,'integration','patch_review',revision,
-           dict(review=data,baseline=baseline,issues=[q['id'] for q in issues]))
+           dict(review=data,rule_ids=rule_ids,baseline=baseline,issues=[q['id'] for q in issues]))
     if data.get('passed') is not True or data.get('risk')!='normal' or not data.get('reason'):
-        raise ValueError('补丁独立审查未通过，请接管对应泳道')
+        detail = str((data or {}).get('reason') or '').strip()[:300]
+        raise ValueError('补丁独立审查未通过，请接管对应泳道' + ('：' + detail if detail else ''))
     if root.git('rev-parse','HEAD')!=baseline or root.git('status','--porcelain'):
         raise ValueError('审查期间基线已改变，停止写入')
 
@@ -357,3 +449,141 @@ def check_design(spec, document):
         raise ValueError('Windows 测试命令须为 studio-windows verify')
     if not any(row['path'].startswith('src/') and row['path'].endswith('.cs') for row in document['repo_layout']):
         raise ValueError('Windows 编译器只编译 src/ 下的 .cs 源文件，请提供应用与冒烟测试源码')
+
+
+def _parse_path_list(raw):
+    items = re.findall(r"""['"]([^'"]+)['"]""", raw or '')
+    if items:
+        return list(dict.fromkeys(p.strip() for p in items if p.strip()))
+    return list(dict.fromkeys(p.strip() for p in (raw or '').split(',') if p.strip()))
+
+
+def recommend_notes(lane_id, lane_data, events=None, qa_items=None):
+    """Generate 1-3 concrete, rule-anchored recommended takeover notes for a blocked lane."""
+    lane_data = lane_data if isinstance(lane_data, dict) else {}
+    tasks = [t for t in (lane_data.get('tasks') or []) if isinstance(t, dict)]
+    events = [e for e in (events or []) if isinstance(e, dict) and e.get('lane') == lane_id]
+    qa_items = [q for q in (qa_items or []) if isinstance(q, dict) and q.get('lane') == lane_id and q.get('status') != 'verified']
+
+    texts = []
+    for t in tasks:
+        ts = t.get('test_summary') or {}
+        for k in ('stderr', 'stdout'):
+            val = str(ts.get(k) or '').strip()
+            if val and val not in texts:
+                texts.append(val)
+    latest_route = next((e for e in reversed(events) if e.get('kind') == 'route'), None)
+    if latest_route and str(latest_route.get('reason') or '').strip():
+        reason_text = str(latest_route['reason']).strip()
+        if reason_text not in texts:
+            texts.append(reason_text)
+    combined = '\n'.join(texts)
+
+    suggestions = []
+    seen_notes = set()
+
+    def add(label, rule_ids, note):
+        clean = str(note or '').strip()
+        if not clean or clean in seen_notes:
+            return
+        seen_notes.add(clean)
+        suggestions.append(dict(
+            label=str(label),
+            rule_ids=list(dict.fromkeys(str(r).strip() for r in (rule_ids or []) if str(r).strip())),
+            note=clean,
+        ))
+
+    # 1. 缺文件 / 未按当前 L2 任务生成文件
+    mismatch = re.search(r'未按当前\s*L2\s*任务生成文件[：:]\s*期望\s*\[([^\]]*)\][，,]\s*实际\s*\[([^\]]*)\]', combined)
+    if mismatch:
+        expected = _parse_path_list(mismatch.group(1))
+        actual = set(_parse_path_list(mismatch.group(2)))
+        missing = [p for p in expected if p not in actual]
+        target_desc = '、'.join(missing) if missing else '、'.join(expected)
+        actual_desc = '、'.join(sorted(actual)) if actual else '无'
+        add(
+            '补齐缺失文件并重验',
+            ['ORCH-SCOPE-01'],
+            f"请严格补齐本泳道缺失的声明文件：{target_desc}（上一轮仅生成：{actual_desc}）。"
+            "保持已生成文件与冻结接口契约一致，禁止跳过测试、修改冻结测试或输出白名单之外的文件；完成后重新执行全量测试并确认覆盖率达标。",
+        )
+
+    # 2. 独立审查退回
+    latest_review = next((e for e in reversed(events) if e.get('kind') == 'review'), None)
+    if latest_review and latest_review.get('outcome') == 'rejected':
+        issues = [r for r in (latest_review.get('reviews') or []) if isinstance(r, dict) and not r.get('passed')]
+        rule_ids = list(latest_review.get('rule_ids') or [])
+        parts = []
+        for item in issues[:4]:
+            r_tags = item.get('rule_ids') or []
+            rule_ids.extend(r_tags)
+            loc = str(item.get('file') or '').strip()
+            advice = str(item.get('suggestion') or item.get('reason') or '').strip()[:240]
+            retest = str(item.get('retest') or '').strip()[:120]
+            seg = f"{loc + '：' if loc else ''}{advice}"
+            if retest:
+                seg += f"（复验：{retest}）"
+            if seg:
+                parts.append(seg)
+        if parts:
+            add(
+                '按独立审查意见修复',
+                rule_ids,
+                f"请按独立审查退回意见逐项修复：{'；'.join(parts)}。修复时保留全部校验与冻结测试断言，完成后重新提交审查与测试。",
+            )
+
+    # 3. 覆盖率未满足要求
+    cov_match = re.search(r'覆盖率\s*([^\s未]+)\s*未满足\s*([0-9]+%?)', combined)
+    if cov_match:
+        actual_cov, target_cov = cov_match.group(1), cov_match.group(2)
+        if not target_cov.endswith('%'):
+            target_cov += '%'
+        add(
+            '修复阻断并补足覆盖率',
+            ['PROJ-QA-01'],
+            f"当前覆盖率 {actual_cov} 未达到 {target_cov}：请先修复导致测试未执行或文件缺失的阻断项，确保本泳道所有声明模块均被真实实现、导入并被现有测试覆盖（禁止删除校验、伪造断言或 skip）。",
+        )
+
+    # 4. 契约冲突 / 合并冲突
+    if re.search(r'契约冲突|契约不一致|合并冲突|merge conflict', combined, re.I):
+        add(
+            '按冻结契约对齐接口',
+            ['ORCH-SCOPE-01'],
+            "请以冻结的 api_contracts 与上游接口签名为唯一依据，对齐路由路径、参数、状态码和返回结构，消除冲突后重新执行全部验证且不得改动冻结测试。",
+        )
+
+    # 5. 测试断言失败 / 语法编译错误 / 静态规则违例
+    hit_rules = re.findall(r'\b(?:PY|CS5?|PROJ|ORCH|TXN)-[A-Z0-9-]+', combined)
+    if re.search(r'(?:assert|error cs|syntaxerror|traceback|failed|命中禁止模式|禁止通过字符串拼接)', combined, re.I) or hit_rules:
+        first_err = next(
+            (line.strip()[:220] for line in combined.splitlines()
+             if re.search(r'(?:assert|error|syntaxerror|failed|禁止|未按|覆盖率)', line, re.I)),
+            '',
+        )
+        add(
+            '修复核心报错并保持冻结测试',
+            hit_rules[:4] or ['PROJ-QA-01'],
+            f"请围绕核心报错修复实现：{first_err or '参见下方测试 stderr'}。严禁修改、弱化或跳过冻结测试，修复后复跑对应验证并检查受影响边界条件。",
+        )
+
+    # 6. 集成验收缺陷
+    if qa_items:
+        qa_desc = '；'.join(f"{q.get('key', q.get('id', '缺陷'))}（{str(q.get('summary') or q.get('evidence') or '')[:120]}）" for q in qa_items[:3])
+        add(
+            '修复集成验收缺陷',
+            ['PROJ-QA-01'],
+            f"请仅在当前泳道可写文件范围内修复以下未核销集成缺陷：{qa_desc}，保留已有权限与事务校验并复验对应场景。",
+        )
+
+    # 7. 兜底推荐
+    if not suggestions:
+        first_task = tasks[0] if tasks else {}
+        title = str(first_task.get('title') or lane_id)
+        snippet = (combined.splitlines()[0].strip()[:180] if combined else '参见执行记录与测试输出')
+        add(
+            '按报错定向修复并复验',
+            [],
+            f"请针对泳道 {lane_id}（{title}）的最新阻断原因定向修复实现：{snippet}。保留冻结契约与测试断言，修复后重新执行测试验证。",
+        )
+
+    return suggestions[:3]

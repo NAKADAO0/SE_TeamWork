@@ -1,0 +1,45 @@
+def test_req_oms_05(oms):
+    oms.seed()
+    oms.adjust(5)
+    first = oms.order("key-replay")
+    second = oms.order("key-replay")
+    assert first["id"] == second["id"] and first["status"] == "RESERVED" and first["total_cents"] == 900
+    assert oms.stock() == [(2, 3)]
+    assert len(oms.call("GET", "orders", who="buyer")["items"]) == 1
+    assert not oms.call("GET", "orders", who="buyer2")["items"]
+
+
+def test_req_oms_06(oms):
+    oms.seed()
+    oms.adjust(5)
+    for qty, extra in [(6, False), (1, True)]:
+        error = oms.order("key-fail", qty, 409, extra)
+        assert "INSUFFICIENT_STOCK" in str(error)
+        assert not oms.rows("SELECT id FROM orders") and not oms.rows("SELECT id FROM order_items")
+        assert oms.stock() == [(5, 0)]
+
+
+def test_req_oms_07(oms):
+    oms.seed()
+    oms.adjust(5)
+    oms.order("key-ship")
+    oms.call("POST", "orders/1/ship", 403, who="buyer")
+    oms.call("POST", "orders/99/ship", 404)
+    oms.call("POST", "orders/99/cancel", 404)
+    assert len(oms.call("GET", "orders")["items"]) == 1
+    assert oms.call("POST", "orders/1/ship", who="warehouse_ops")["status"] == "SHIPPED"
+    for verb in ("ship", "cancel"):
+        oms.call("POST", "orders/1/" + verb, 409)
+    assert oms.stock() == [(2, 0)]
+
+
+def test_req_oms_08(oms):
+    oms.seed()
+    oms.adjust(5)
+    oms.order("key-cancel")
+    oms.call("POST", "orders/1/cancel", 403, who="buyer2")
+    assert oms.stock() == [(2, 3)]
+    assert oms.call("POST", "orders/1/cancel", who="buyer")["status"] == "CANCELLED"
+    oms.call("POST", "orders/1/cancel", 409)
+    oms.call("POST", "orders/1/ship", 409)
+    assert oms.stock() == [(5, 0)]

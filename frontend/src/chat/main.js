@@ -1,3 +1,4 @@
+import { governance } from "./governance.js";
 import { recoveryPanel, policyPanel } from "./recovery.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import { icon } from "./icons.js";
@@ -12,7 +13,7 @@ import {
   intent,
   approvable,
 } from "./workflow.js";
-import { thread, steps, gate } from "./timeline.js";
+import { thread, steps, gate, rewindTargetForPhase } from "./timeline.js";
 import { library, reportText, renderFile, panelBar, graph } from "./artifacts.js";
 import { routeBar, deltaView, configuration } from "./versions.js";
 
@@ -41,6 +42,13 @@ $("ideas").innerHTML = examples
   .join("");
 
 let directory = "",
+  gitDeliveryEnabled = location.port === "8015",
+  projectTemplates = [],
+  runFilter = "all",
+  selectedAnswers = new Map(),
+  liveSource = null,
+  liveStream = null,
+  streamRefreshTimer = null,
   data = { run: null, docs: [] },
   runs = [],
   attachments = [],
@@ -54,6 +62,134 @@ let serial = 0,
   runningUntil = 0;
 const pathOf = (id) => "/studio/runs/" + encodeURIComponent(id);
 const refOf = (ref) => "/plans/" + encodeURIComponent(ref.plan_id);
+function showToast(message, tone = "info") {
+  const host = $("toast-host");
+  if (!host || !message) return;
+  const el = document.createElement("div");
+  el.className = `toast toast-${tone}`;
+  el.textContent = String(message);
+  host.append(el);
+  setTimeout(() => el.remove(), 3500);
+}
+function closeStream() {
+  if (liveSource) {
+    liveSource.close();
+    liveSource = null;
+  }
+  clearTimeout(streamRefreshTimer);
+  streamRefreshTimer = null;
+}
+function renderLiveStream() {
+  if (!liveStream) return;
+  const labelEl = $("live-stream-label");
+  const tokEl = $("live-stream-tokens");
+  const stateEl = $("live-stream-state");
+  const listEl = $("live-stream-events");
+  if (labelEl && liveStream.activeLabel) labelEl.textContent = liveStream.activeLabel;
+  if (tokEl) tokEl.textContent = `Token ${liveStream.totalTokens}`;
+  if (stateEl) stateEl.textContent = liveStream.stateText;
+  if (listEl) {
+    listEl.innerHTML = liveStream.events
+      .map((ev) => `<li><time>${h(ev.time)}</time><span>${h(ev.text)}</span></li>`)
+      .join("");
+  }
+}
+function pushLiveEvent(text) {
+  if (!liveStream) return;
+  const time = new Date().toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  liveStream.events.unshift({ time, text });
+  if (liveStream.events.length > 15) liveStream.events.length = 15;
+  renderLiveStream();
+}
+function scheduleStreamRefresh(id) {
+  if (streamRefreshTimer) return;
+  streamRefreshTimer = setTimeout(() => {
+    streamRefreshTimer = null;
+    if (!busy && data.run?.id === id) refresh(id);
+  }, 600);
+}
+function syncStream(run, execution) {
+  if (!run?.id || execution?.status !== "running") {
+    closeStream();
+    return;
+  }
+  if (liveSource && liveStream?.runId === run.id) {
+    renderLiveStream();
+    return;
+  }
+  closeStream();
+  liveStream = {
+    runId: run.id,
+    activeLabel: "",
+    totalTokens: execution.model_usage?.reported_total_tokens || 0,
+    stateText: "SSE 实时连接",
+    events: [],
+  };
+  const es = new EventSource(pathOf(run.id) + "/orchestration-stream");
+  liveSource = es;
+  const parse = (ev) => {
+    try {
+      return JSON.parse(ev.data || "{}");
+    } catch {
+      return {};
+    }
+  };
+  es.onopen = () => {
+    if (liveStream && liveSource === es) {
+      liveStream.stateText = "SSE 已连接";
+      renderLiveStream();
+    }
+  };
+  es.onerror = () => {
+    if (liveStream && liveSource === es) {
+      liveStream.stateText = "重连中…";
+      renderLiveStream();
+    }
+  };
+  for (const kind of ["stop.requested", "pause.requested", "budget.stop", "tool.denied"]) {
+    es.addEventListener(kind, (ev) => {
+      if (liveSource !== es) return;
+      const d = parse(ev);
+      pushLiveEvent([kind, d.reason, d.metric, d.action].filter(Boolean).join(" · "));
+    });
+  }
+  es.addEventListener("l2.task", (ev) => {
+    const d = parse(ev);
+    const label = `${d.lane || ""} · ${d.task || ""} · ${d.step === "generate" ? "生成" : d.step === "verify" ? "验证" : d.step || ""} ${(d.files || []).join("、")}`.trim();
+    if (liveStream) liveStream.activeLabel = label;
+    pushLiveEvent(label);
+  });
+  es.addEventListener("model.usage", (ev) => {
+    const d = parse(ev);
+    if (liveStream && typeof d.usage?.total_tokens === "number") {
+      liveStream.totalTokens += d.usage.total_tokens;
+      renderLiveStream();
+    }
+  });
+  es.addEventListener("runtime.preparing", (ev) => pushLiveEvent(`准备资源：${parse(ev).target || ""}`));
+  es.addEventListener("runtime.starting", (ev) => pushLiveEvent(`启动服务：${parse(ev).target || ""}`));
+  es.addEventListener("runtime.checking", (ev) => pushLiveEvent(`执行检查：${parse(ev).target || ""}`));
+  es.addEventListener("retry.triggered", (ev) => {
+    const d = parse(ev);
+    pushLiveEvent(`自动返工 #${d.retry_count || 1}：${d.workstream_id || ""}`);
+  });
+  for (const kind of ["node.status", "milestone.checked", "hitl.paused", "integration.done"]) {
+    es.addEventListener(kind, (ev) => {
+      const d = parse(ev);
+      if (kind === "milestone.checked") pushLiveEvent(`里程碑 ${d.id || ""}：${d.passed ? "通过" : "未通过"}`);
+      else if (kind === "hitl.paused") pushLiveEvent(`触发暂停：${d.reason || ""}`);
+      else if (kind === "integration.done") pushLiveEvent(`集成验收：${d.passed ? "通过" : "未通过"}`);
+      else if (d.node) pushLiveEvent(`${d.node}${d.workstream_id ? " (" + d.workstream_id + ")" : ""} → ${d.status || ""}`);
+      scheduleStreamRefresh(run.id);
+    });
+  }
+}
+function runCategory(r) {
+  if (r.status === "running" || (data.run?.id === r.id && data.execution?.status === "running")) return "running";
+  if (["failed", "paused", "needs_resolution"].includes(r.status) || (data.run?.id === r.id && ["failed", "paused", "awaiting_approval"].includes(data.execution?.status))) return "blocked";
+  if (r.status === "complete") return "done";
+  return "active";
+}
 function error(e) {
   $("error").hidden = !e;
   $("error").textContent = e?.message || e || "";
@@ -92,30 +228,52 @@ function projects() {
   const query = $("search").value.toLowerCase();
   const list = runs
     .map((r) => (data.run?.id === r.id ? data.run : r))
-    .filter((r) => title(r).toLowerCase().includes(query));
+    .filter((r) => {
+      if (!title(r).toLowerCase().includes(query)) return false;
+      const cat = runCategory(r);
+      if (runFilter === "all") return true;
+      if (runFilter === "active") return cat === "active" || cat === "running";
+      return cat === runFilter;
+    });
   $("projects").innerHTML =
     list
-      .map(
-        (
-          r,
-        ) => `<button data-run="${h(r.id)}" title="${h(title(r))}" class="${r.id === data.run?.id ? "selected" : ""}">
-    ${icon("chat")}<span>${h(title(r))}</span><small>V1.${r.version || 0}</small>${r.status === "running" ? "<i></i>" : ""}</button>`,
-      )
-      .join("") || `<small>${query ? "没有匹配的项目" : "新对话会显示在这里"}</small>`;
+      .map((r) => {
+        const cat = runCategory(r);
+        const dotLabel = { running: "运行中", blocked: "阻断/暂停", done: "已交付", active: "进行中" }[cat];
+        return `<button data-run="${h(r.id)}" title="${h(title(r) + " · " + dotLabel)}" class="${r.id === data.run?.id ? "selected" : ""}">
+    <i class="run-dot dot-${cat}" aria-label="${dotLabel}"></i><span>${h(title(r))}</span><small>V1.${r.version || 0}</small></button>`;
+      })
+      .join("") || `<small>${query || runFilter !== "all" ? "没有匹配的项目" : "新对话会显示在这里"}</small>`;
 }
 async function refreshList() {
   runs = await api("/studio/runs");
-  $("route").innerHTML = routeBar(data, runs);
+  $("route").innerHTML = routeBar(data, runs, projectTemplates);
   connection(true);
   projects();
+}
+function formatBytes(n) {
+  return n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
 }
 function files() {
   $("uploads").innerHTML = attachments
     .map(
       (a, i) =>
-        `<button type="button" data-remove="${i}">${icon("file")}${h(a.name)}${icon("close")}</button>`,
+        `<button type="button" data-remove="${i}" title="点击移除 · 约 ${formatBytes(a.text.length)}">${icon("file")}${h(a.name)}<small>${formatBytes(a.text.length)}</small>${icon("close")}</button>`,
     )
     .join("");
+}
+function renderTemplatePreview() {
+  const preview = $("template-preview");
+  const picker = $("template-picker");
+  if (!preview || !picker) return;
+  const tpl = projectTemplates.find((t) => t.id === picker.value);
+  if (!tpl) {
+    preview.hidden = true;
+    preview.replaceChildren();
+    return;
+  }
+  preview.hidden = false;
+  preview.innerHTML = `<b>${h(tpl.name)}</b><span class="rule-chip">${h(tpl.runtime_backend || "default")}</span><span>${h(tpl.summary || "")}</span>`;
 }
 function sync() {
   const { run, execution } = data;
@@ -154,7 +312,14 @@ function sync() {
   app.classList.toggle("busy", busy);
 }
 document.querySelector('[data-do="upload"]').id = "tools-upload";
+const runSettings = governance({
+  api, showToast, transact, refresh,
+  execute: () => actions.execute(),
+  getData: () => data,
+  follow: () => { runningUntil = Date.now() + 15000; },
+});
 function paint(force = false) {
+  runSettings.paint(data);
   document.getElementById("recovery-button")?.remove();
   if(data.execution?.options?.recovery){
     const btn=document.createElement("button");
@@ -190,10 +355,8 @@ function paint(force = false) {
   app.classList.toggle("home", !run);
   $("welcome").hidden = !!run;
   $("steps").innerHTML = steps(data);
-  $("route").innerHTML = routeBar(data, runs);
+  $("route").innerHTML = routeBar(data, runs, projectTemplates);
   $("count").textContent = data.docs.length || "";
-  $("classic").href =
-    "./studio.html" + (run ? "?run=" + encodeURIComponent(run.id) + "&stage=" + stageOf(run, execution) : "");
   document.title = (run ? title(run) : "项目对话") + " · SE Studio";
   $("thread").innerHTML = run ? thread(data) : "";
   for (const el of scroll.querySelectorAll("details")) if (saved.has(el.dataset.key)) el.open = true;
@@ -239,7 +402,7 @@ async function refresh(id, force = false) {
         if (execution?.status === "complete" && execution.report?.passed) {
           review = await api(refOf(ref) + "/review?revision=" + ref.revision);
           gitStatus = await api(path + "/git-status", undefined, true).catch(() => null);
-          if (execution.report.exe) {
+          if (execution.report.exe || execution.design?.engineering_v2) {
             try {
               release = await api(path + "/release");
             } catch (e) {
@@ -260,6 +423,7 @@ async function refresh(id, force = false) {
     data = { run, plan, execution, review, release, gitStatus, path, docs: outputs(run, plan, execution, review) };
     connection(true);
     paint(force);
+    syncStream(run, execution);
     if (showBlueprint) {
       const q = new URLSearchParams(location.search);
       openCanvas(["l2", "l3"].includes(q.get("view")) ? q.get("view") : "l1", q.get("lane"));
@@ -288,8 +452,12 @@ function dismiss() {
   app.classList.remove("inspecting", "wide", "show-menu");
 }
 async function navigate(id, push = true) {
+  runSettings.reset();
   ++serial;
   clearTimeout(timer);
+  closeStream();
+  liveStream = null;
+  selectedAnswers.clear();
   runningUntil = 0;
   error(null);
   dismiss();
@@ -374,7 +542,10 @@ async function submit() {
   const note = input.value.trim();
   if (!note || !mode) return;
   if (mode === "create") {
-    const r = await api("/studio/runs", { source: note, roundtable: true, coordinated: true, attachments });
+    const chosenTemplate = $("template-picker")?.value || "";
+    const payload = { source: note, roundtable: true, coordinated: true, attachments, ...runSettings.payload() };
+    if (chosenTemplate) payload.template_id = chosenTemplate;
+    const r = await api("/studio/runs", payload);
     const path = directory;
     await navigate(r.id);
     if (path) {
@@ -407,6 +578,7 @@ async function transact(fn) {
     await fn();
   } catch (e) {
     error(e);
+    showToast(e?.message || "操作失败", "error");
   } finally {
     if (id && data.run?.id === id) await refresh(id);
     busy = false;
@@ -504,13 +676,13 @@ function openCanvas(level, lane) {
   if (data.run.status === "complete" && !data.execution) {
     $("bar").insertAdjacentHTML("beforeend", '<button class="primary" data-do="execute">开始执行</button>');
   }
-  if (location.port === "8015") {
-    const btn=document.createElement("button");
-    btn.dataset.settings="policy";
-    btn.textContent="验收策略";
-    btn.onclick=(e)=>{
+  if (gitDeliveryEnabled || data.plan) {
+    const btn = document.createElement("button");
+    btn.dataset.settings = "policy";
+    btn.textContent = "项目规则与验收";
+    btn.onclick = (e) => {
       e.stopPropagation();
-      policyPanel(data.path,api,()=>refresh(data.run.id,true)).catch(error);
+      policyPanel(data.path, api, () => refresh(data.run.id, true)).catch(error);
     };
     $("bar").append(btn);
   }
@@ -608,12 +780,20 @@ function projectAction(action) {
       "分析并生成计划",
     ],
     checkpoint: [
-      "架构与编排检查点",
+      "架构与编排检查点（仅迭代基线）",
       "核对 DAG、Git 差异与测试结果。签署绑定当前提交 " +
         (execution?.report?.commit_sha || "").slice(0, 10) +
-        "，正式放行仍需独立审查。",
+        "，用于发起多期增量迭代。",
       `<label>审查人<input name="reviewer" required maxlength="80"></label><label>审查意见<textarea name="note" required maxlength="1200"></textarea></label>`,
       "确认签署",
+    ],
+    quickApprove: [
+      "一键审批放行",
+      "将签署检查点与最终正式放行合二为一（绑定当前提交 " +
+        (execution?.report?.commit_sha || "").slice(0, 10) +
+        " 与交付清单摘要）。如有多组件候选包，将复用或执行干净目录复建复验。",
+      `<label>审批人<input name="reviewer" required maxlength="80"></label><label>审批说明<textarea name="note" required maxlength="1200" placeholder="例如：已核对测试与构建报告，准予放行"></textarea></label>`,
+      "确认放行",
     ],
     gitRemote: [
       "绑定 Git 远端仓库",
@@ -676,10 +856,15 @@ function projectAction(action) {
           await panel("delta");
         } else if (action === "checkpoint") {
           await api(path + "/checkpoint", { ...body, commit_sha: execution.report.commit_sha });
+          showToast("检查点已签署", "success");
+        } else if (action === "quickApprove") {
+          await api(path + "/release/approve", { ...body, commit_sha: execution.report.commit_sha });
+          showToast("已一键审批放行，可下载正式包", "success");
         } else if (action === "gitRemote") {
           await api(path + "/git-remote", body, false, false, "PUT", {
             "x-studio-intent": "bind-workspace-git",
           });
+          showToast("项目 Git 远端已保存", "success");
         } else if (action === "gitPublish") {
           await api(
             path + "/git-publish",
@@ -696,6 +881,7 @@ function projectAction(action) {
             "POST",
             { "x-studio-intent": "publish-workspace-git" },
           );
+          showToast("已推送当前项目到 Git", "success");
         } else if (!run) directory = body.path.trim();
         else await api(path + "/workspace", body, false, false, "PUT");
         dialog.close();
@@ -706,8 +892,32 @@ function projectAction(action) {
     });
   };
 }
-$("route").addEventListener("change", (e) => {
-  if (e.target.id === "switch-version" && !busy) navigate(e.target.value);
+$("route").addEventListener("change", async (e) => {
+  if (e.target.id === "switch-version" && !busy) {
+    navigate(e.target.value);
+    return;
+  }
+  if (e.target.id === "switch-template" && !busy && data.run) {
+    const nextId = e.target.value;
+    if (!nextId || nextId === data.run.project_template?.template_id) return;
+    busy = true;
+    error("");
+    try {
+      await api(
+        pathOf(data.run.id) + "/template",
+        { template_id: nextId, expected_sequence: data.run.sequence },
+        false,
+        false,
+        "PUT",
+      );
+      await load(data.run.id);
+    } catch (err) {
+      error(err);
+      $("route").innerHTML = routeBar(data, runs, projectTemplates);
+    } finally {
+      busy = false;
+    }
+  }
 });
 function decide() {
   const { run, review, execution } = data;
@@ -736,7 +946,44 @@ function decide() {
     transact(() => api(refOf(run.plan_ref) + "/review/decision", payload));
   };
 }
+function saveRules(run, path, rule_source, structured) {
+  return api(path + "/project-rules", {
+    expected_sequence: run.sequence, rule_source, structured,
+    note: rule_source === "auto" ? "根据详细设计自动生成" : "人工上传项目规则",
+  }, false, false, "PUT");
+}
+
+function pickRules() {
+  const { run, path } = data;
+  const picker = document.createElement("input");
+  picker.type = "file";
+  picker.accept = ".json,application/json";
+  picker.onchange = () => {
+    const file = picker.files[0];
+    if (!file || data.run?.id !== run.id) return;
+    transact(async () => {
+      let document;
+      try {
+        document = JSON.parse(await file.text());
+      } catch {
+        throw Error("请上传有效的 UTF-8 JSON 文件");
+      }
+      await saveRules(run, path, "upload", document);
+    });
+  };
+  picker.click();
+}
+
 const commands = {
+  generateRules: () => saveRules(data.run, data.path, "auto"),
+  downloadRules: () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(new Blob([JSON.stringify(data.run.project_rules.structured, null, 2)],
+      { type: "application/json" }));
+    link.download = "project-rules.structured.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  },
   preview: async () => {
     const tab = window.open("about:blank", "_blank");
     if (tab) tab.opener = null;
@@ -774,12 +1021,62 @@ const commands = {
   halt: () => api(data.path + "/orchestration-pause", {}),
   review: () => api(data.path + "/execution-review", {}),
   reopen: () => api(data.path + "/execution-review/reopen", {}),
+  rebuildVerify: async () => {
+    await api(data.path + "/release/rebuild-verify", {});
+    showToast("干净目录复建复验通过", "success");
+  },
 };
 app.addEventListener("click", (e) => {
   const el = e.target.closest("button,[data-do]");
   if (!el || el.disabled) return;
   const d = el.dataset,
     action = d.do;
+  if (d.filter) {
+    runFilter = d.filter;
+    for (const b of document.querySelectorAll("#run-filters button")) {
+      const activeBtn = b.dataset.filter === runFilter;
+      b.classList.toggle("active", activeBtn);
+      b.setAttribute("aria-selected", String(activeBtn));
+    }
+    projects();
+    return;
+  }
+  if (d.reportTab) {
+    const reportRoot = el.closest(".tests-report");
+    if (reportRoot) {
+      for (const b of reportRoot.querySelectorAll("[data-report-tab]")) {
+        const isCurrent = b.dataset.reportTab === d.reportTab;
+        b.classList.toggle("active", isCurrent);
+        b.setAttribute("aria-selected", String(isCurrent));
+      }
+      for (const pane of reportRoot.querySelectorAll("[data-report-panel]")) {
+        pane.hidden = pane.dataset.reportPanel !== d.reportTab;
+      }
+    }
+    return;
+  }
+  if (action === "openPolicy") {
+    if (data.path) policyPanel(data.path, api, () => refresh(data.run.id, true)).catch(error);
+    return;
+  }
+  if (action === "openRecovery") {
+    recoveryPanel(data, api, () => refresh(data.run.id, true));
+    return;
+  }
+  if (action === "focusHitlInput") {
+    input.focus();
+    input.scrollIntoView({ behavior: "smooth", block: "center" });
+    return;
+  }
+  if (action === "acceptRecommendations") {
+    const cards = [...document.querySelectorAll("[data-q-card]")];
+    for (const card of cards) {
+      const firstOpt = card.querySelector("button[data-q-index]");
+      if (firstOpt) firstOpt.click();
+    }
+    showToast("已勾选全部推荐选项，可核对后发送", "info");
+    return;
+  }
   if (d.settings) return openConfig(d.settings);
   if (!busy && action === "changes") {
     input.placeholder = "输入退回原因，发送后重新讨论需求…";
@@ -800,7 +1097,7 @@ app.addEventListener("click", (e) => {
     if (findDocument(file)) return panel(file);
     return $("stage-" + d.step)?.scrollIntoView({ block: "start" });
   }
-  if (!busy && ["directory", "iterate", "checkpoint", "gitRemote", "gitPublish"].includes(action))
+  if (!busy && ["directory", "iterate", "checkpoint", "quickApprove", "gitRemote", "gitPublish"].includes(action))
     return projectAction(action);
   if (action === "menu") {
     if (mobile()) {
@@ -852,11 +1149,54 @@ app.addEventListener("click", (e) => {
     return;
   }
   if (d.phase !== undefined) {
-    const target = Object.keys(phases[Number(d.phase)].stages)
+    const idx = Number(d.phase);
+    const target = Object.keys(phases[idx].stages)
       .map((k) => $("stage-" + k))
       .find(Boolean);
     if (mobile()) dismiss();
     target?.scrollIntoView({ behavior: "smooth", block: "start" });
+    const rw = rewindTargetForPhase(idx, data);
+    if (rw && !busy && data.path) {
+      const dlg = document.createElement("dialog");
+      dlg.className = "rewind-dialog";
+      dlg.innerHTML = `<h3>${h(rw.title)}</h3>
+        <p>${h(rw.desc)}</p>
+        <p class="rewind-note">当前版本 <b>V1.${data.run.version || 0}</b> 的记录和目录将完整保留，不会删除。</p>
+        <div class="rewind-actions">
+          <button type="button" class="secondary" data-rw="view">仅查看当前阶段</button>
+          <button type="button" class="primary" data-rw="clone">克隆新版本并回退</button>
+        </div>`;
+      document.body.append(dlg);
+      dlg.onclose = () => dlg.remove();
+      dlg.querySelector('[data-rw="view"]').onclick = () => dlg.close();
+      dlg.querySelector('[data-rw="clone"]').onclick = () => {
+        if (busy) return;
+        busy = true;
+        sync();
+        dlg.querySelector('[data-rw="clone"]').disabled = true;
+        dlg.querySelector('[data-rw="view"]').disabled = true;
+        showToast("正在克隆新版本并回退…", "info");
+        api(data.path + "/rewind", { target: rw.target }, false, false, "POST")
+          .then(async (created) => {
+            if (!created?.id) throw new Error("未返回新版本 ID");
+            dlg.close();
+            busy = false;
+            history.replaceState(null, "", `?run=${encodeURIComponent(created.id)}`);
+            await refreshList();
+            await refresh(created.id, true);
+            showToast(`已克隆为 V1.${created.version || 1}，${rw.toast}`, "success");
+          })
+          .catch((err) => {
+            dlg.close();
+            error(err);
+          })
+          .finally(() => {
+            busy = false;
+            sync();
+          });
+      };
+      dlg.showModal();
+    }
     return;
   }
   if (busy) return;
@@ -871,6 +1211,21 @@ app.addEventListener("click", (e) => {
     files();
     return;
   }
+  if (d.qIndex !== undefined) {
+    const qi = d.qIndex;
+    selectedAnswers.set(qi, d.answer);
+    const card = el.closest("[data-q-card]");
+    if (card) {
+      for (const b of card.querySelectorAll("button[data-q-index]")) b.classList.toggle("opt-selected", b === el);
+    }
+    input.value = [...selectedAnswers.entries()]
+      .sort((a, b) => Number(a[0]) - Number(b[0]))
+      .map(([, val]) => val)
+      .join("\n");
+    input.focus();
+    sync();
+    return;
+  }
   if (d.example !== undefined || d.answer) {
     input.value = d.answer
       ? [input.value, d.answer].filter(Boolean).join("\n")
@@ -879,12 +1234,19 @@ app.addEventListener("click", (e) => {
     sync();
     return;
   }
-  if (Object.hasOwn(commands, action))
+  if (action === "uploadRules") return pickRules();
+  if (Object.hasOwn(commands, action)) {
+    el.classList.add("is-loading");
     transact(async () => {
-      await commands[action]();
-      if (["execute", "reopen", "halt"].includes(action)) runningUntil = Date.now() + 15000;
-      if (["confirm", "start", "include", "delegate"].includes(action)) dismiss();
+      try {
+        await commands[action]();
+        if (["execute", "reopen", "halt"].includes(action)) runningUntil = Date.now() + 15000;
+        if (["confirm", "start", "include", "delegate"].includes(action)) dismiss();
+      } finally {
+        el.classList.remove("is-loading");
+      }
     });
+  }
 });
 $("upload").onchange = async (e) => {
   const selected = [...e.target.files];
@@ -922,6 +1284,16 @@ $("composer").onsubmit = (e) => {
   transact(submit);
 };
 window.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+    e.preventDefault();
+    const s = $("search");
+    if (s) {
+      s.hidden = false;
+      s.focus();
+      s.select();
+    }
+    return;
+  }
   if (e.key === "Escape" && !document.querySelector("dialog")) dismiss();
 });
 function openUrl() {
@@ -933,17 +1305,27 @@ document.addEventListener("visibilitychange", () => {
 });
 openUrl();
 
-function mountGitDeliveryLink(enabled) {
-  if (!enabled || $("git-delivery-link") || !$("classic")) return;
-  const delivery = document.createElement("a");
-  delivery.id = "git-delivery-link";
-  delivery.href = "./git-delivery.html";
-  delivery.textContent = "Git 持续交付 ↗";
-  $("classic").before(delivery);
-}
 api("/studio/definition", undefined, true).then((def) => {
   const hasCaps = def && typeof def.capabilities === "object" && def.capabilities !== null;
-  mountGitDeliveryLink(hasCaps ? !!def.capabilities.git_delivery : location.port === "8015");
+  gitDeliveryEnabled = hasCaps ? !!def.capabilities.git_delivery : location.port === "8015";
+  const envLabel = $("env-label");
+  if (envLabel && def && typeof def.sandbox_mode === "boolean") {
+    envLabel.textContent = def.sandbox_mode ? "本地沙盒" : "正式工作区";
+  }
+  if (Array.isArray(def?.project_templates)) {
+    projectTemplates = def.project_templates;
+    const picker = $("template-picker");
+    if (picker) {
+      picker.innerHTML =
+        `<option value="">自动路由 (Router)</option>` +
+        projectTemplates
+          .map((t) => `<option value="${h(t.id)}">${h(t.name)} · ${h(t.runtime_backend)}</option>`)
+          .join("");
+      picker.onchange = renderTemplatePreview;
+      renderTemplatePreview();
+    }
+    if (data.run) $("route").innerHTML = routeBar(data, runs, projectTemplates);
+  }
 }).catch(() => {
   mountGitDeliveryLink(location.port === "8015");
 });

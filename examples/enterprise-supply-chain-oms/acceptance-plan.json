@@ -1,0 +1,1031 @@
+{
+  "tasks": [
+    {
+      "id": "T-BASE-01",
+      "title": "搭建 FastAPI 基座：SQLite DDL、事务辅助、Pydantic 契约与 /health",
+      "description": "创建 requirements.txt、app/__init__.py、app/db.py、app/schemas.py、app/main.py，实现 7 张表 DDL 初始化、WAL/外键连接管理、事务上下文管理器、共享 Pydantic 模型与 GET /health。所有 SQL 使用参数化占位符。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-10"
+      ],
+      "module_ids": [
+        "M-BASE"
+      ],
+      "design_refs": [],
+      "target_files": [
+        "requirements.txt",
+        "app/__init__.py",
+        "app/db.py",
+        "app/schemas.py",
+        "app/main.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "I-AUTH",
+          "type": "design_contract"
+        },
+        {
+          "source": "design",
+          "ref": "D-INVARIANTS",
+          "type": "design_contract"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-BASE-01",
+          "type": "implementation",
+          "description": "基座应用骨架：DDL 初始化、事务辅助、共享契约与 /health 接口"
+        }
+      ],
+      "acceptance": [
+        "GET /health 返回 200 且 body 为 {\"ok\": true}",
+        "app/db.py 中 7 张表 DDL 全部执行成功且含 CHECK 非负约束",
+        "所有 execute 调用使用参数化占位符，无 f-string 拼接 SQL",
+        "requirements.txt 含 fastapi、uvicorn、pydantic、pytest、httpx"
+      ],
+      "depends_on": [],
+      "priority": 1,
+      "estimated_effort": {
+        "value": 6,
+        "unit": "人时",
+        "basis": "DDL、事务辅助与应用装配"
+      }
+    },
+    {
+      "id": "T-AUTH-01",
+      "title": "实现注册、加盐密码哈希、Bearer Token 签发与角色鉴权依赖",
+      "description": "在 app/auth.py 实现 POST /api/v1/auth/register 与 /api/v1/auth/login，密码加盐哈希存储，密钥从环境变量 APP_SECRET_KEY 读取，提供角色鉴权依赖供后续路由复用。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-01",
+        "REQ-OMS-02"
+      ],
+      "module_ids": [
+        "M-AUTH"
+      ],
+      "design_refs": [
+        "I-AUTH"
+      ],
+      "target_files": [
+        "app/auth.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "I-AUTH",
+          "type": "design_contract"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-BASE-01/O-BASE-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-AUTH-01",
+          "type": "implementation",
+          "description": "注册/登录接口与角色鉴权依赖实现"
+        }
+      ],
+      "acceptance": [
+        "重复用户名注册返回 409 DUPLICATE_USERNAME",
+        "错误密码登录返回 401 INVALID_CREDENTIALS",
+        "登录成功返回 access_token、token_type=bearer 与 role",
+        "密码以加盐哈希存储，明文不出现在 users 表",
+        "APP_SECRET_KEY 未设置时报错而非硬编码默认密钥"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-BASE-01",
+          "reason": "需要基座的 DDL、事务辅助与 FastAPI 装配"
+        }
+      ],
+      "priority": 2,
+      "estimated_effort": {
+        "value": 6,
+        "unit": "人时",
+        "basis": "注册登录与鉴权依赖"
+      }
+    },
+    {
+      "id": "T-AUTH-02",
+      "title": "编写鉴权与角色隔离测试（401/403/409/401）",
+      "description": "在 tests/test_auth.py 覆盖注册冲突 409、错密 401、匿名访问受保护接口 401、buyer 调用创仓/创 SKU/库存调整/发货/审计接口返回 403 且数据未变更。",
+      "kind": "verification",
+      "stage": "verify",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-01",
+        "REQ-OMS-02"
+      ],
+      "module_ids": [
+        "M-AUTH"
+      ],
+      "design_refs": [
+        "I-AUTH"
+      ],
+      "target_files": [],
+      "test_files": [
+        "tests/test_auth.py"
+      ],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-AUTH-01/O-AUTH-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "V-AUTH-01",
+          "type": "verification_report",
+          "description": "鉴权与角色隔离测试报告"
+        }
+      ],
+      "acceptance": [
+        "重复用户名用例断言 status_code==409 且含 DUPLICATE_USERNAME",
+        "错密码用例断言 status_code==401",
+        "匿名访问 /api/v1/orders 与 /api/v1/audit-logs 断言 401",
+        "buyer 越权用例断言 403 且查询数据库确认数据未变更",
+        "无 pytest.skip、无仅校验 200 的弱断言"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-AUTH-01",
+          "reason": "测试消费鉴权实现产物"
+        }
+      ],
+      "priority": 3,
+      "estimated_effort": {
+        "value": 5,
+        "unit": "人时",
+        "basis": "鉴权与越权测试"
+      }
+    },
+    {
+      "id": "T-CATALOG-01",
+      "title": "实现仓库与 SKU 主数据创建与查询接口",
+      "description": "在 app/catalog.py 实现 POST/GET /api/v1/warehouses 与 /api/v1/products，重复编码返回 409，负价格或负安全库存返回 422，写操作同事务记审计。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-03"
+      ],
+      "module_ids": [
+        "M-CATALOG"
+      ],
+      "design_refs": [
+        "I-CATALOG"
+      ],
+      "target_files": [
+        "app/catalog.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "I-CATALOG",
+          "type": "design_contract"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-BASE-01/O-BASE-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-CATALOG-01",
+          "type": "implementation",
+          "description": "仓库与 SKU 主数据接口实现"
+        }
+      ],
+      "acceptance": [
+        "管理员创建仓库与 SKU 返回 201",
+        "重复仓库编码返回 409 DUPLICATE_CODE",
+        "重复 SKU 返回 409 DUPLICATE_SKU",
+        "负 unit_price_cents 或负 safety_stock 返回 422",
+        "创建操作写入 audit_logs 含操作者与前后快照"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-BASE-01",
+          "reason": "需要基座 DDL 与事务辅助"
+        },
+        {
+          "task_id": "T-AUTH-02",
+          "reason": "Requires prior verified API for black-box tests"
+        }
+      ],
+      "priority": 3,
+      "estimated_effort": {
+        "value": 5,
+        "unit": "人时",
+        "basis": "主数据 CRUD 与校验"
+      }
+    },
+    {
+      "id": "T-CATALOG-02",
+      "title": "编写仓库与 SKU 主数据测试",
+      "description": "在 tests/test_catalog.py 覆盖创仓/创 SKU 成功、重复编码 409、负价格/负安全库存 422、buyer 越权 403。",
+      "kind": "verification",
+      "stage": "verify",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-03"
+      ],
+      "module_ids": [
+        "M-CATALOG"
+      ],
+      "design_refs": [
+        "I-CATALOG"
+      ],
+      "target_files": [],
+      "test_files": [
+        "tests/test_catalog.py"
+      ],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-CATALOG-01/O-CATALOG-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "V-CATALOG-01",
+          "type": "verification_report",
+          "description": "主数据测试报告"
+        }
+      ],
+      "acceptance": [
+        "重复仓库编码用例断言 409 且 body 含 DUPLICATE_CODE",
+        "重复 SKU 用例断言 409",
+        "负价格用例断言 422",
+        "负安全库存用例断言 422",
+        "buyer 创建仓库用例断言 403"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-CATALOG-01",
+          "reason": "测试消费主数据实现产物"
+        }
+      ],
+      "priority": 4,
+      "estimated_effort": {
+        "value": 4,
+        "unit": "人时",
+        "basis": "主数据测试"
+      }
+    },
+    {
+      "id": "T-INV-01",
+      "title": "实现多仓库存调整、非负拦截与低库存预警接口",
+      "description": "在 app/inventory.py 实现 POST /api/v1/inventory/adjust、GET /api/v1/inventory 与 /api/v1/inventory/alerts，扣减导致 available_qty 为负时事务回滚返回 409，预警返回 available_qty <= safety_stock 记录。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-04"
+      ],
+      "module_ids": [
+        "M-INVENTORY"
+      ],
+      "design_refs": [
+        "I-INVENTORY",
+        "D-INVARIANTS"
+      ],
+      "target_files": [
+        "app/inventory.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "I-INVENTORY",
+          "type": "design_contract"
+        },
+        {
+          "source": "design",
+          "ref": "D-INVARIANTS",
+          "type": "design_contract"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-BASE-01/O-BASE-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-INV-01",
+          "type": "implementation",
+          "description": "库存调整与预警接口实现"
+        }
+      ],
+      "acceptance": [
+        "管理员与 warehouse_ops 调整库存返回 200 且数量正确",
+        "扣减导致 available_qty < 0 返回 409 NEGATIVE_STOCK 且原值不变",
+        "GET /api/v1/inventory/alerts 仅返回 available_qty <= safety_stock 记录",
+        "调整写入 audit_logs 含前后状态快照",
+        "全部 SQL 参数化无拼接"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-BASE-01",
+          "reason": "需要基座 DDL 与事务辅助"
+        },
+        {
+          "task_id": "T-CATALOG-02",
+          "reason": "Requires prior verified API for black-box tests"
+        }
+      ],
+      "priority": 3,
+      "estimated_effort": {
+        "value": 6,
+        "unit": "人时",
+        "basis": "库存账本事务与预警"
+      }
+    },
+    {
+      "id": "T-INV-02",
+      "title": "编写库存调整与预警测试",
+      "description": "在 tests/test_inventory.py 覆盖入库/调整、扣负拦截 409 且原值不变、低库存预警筛选、buyer 越权 403。",
+      "kind": "verification",
+      "stage": "verify",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-04"
+      ],
+      "module_ids": [
+        "M-INVENTORY"
+      ],
+      "design_refs": [
+        "I-INVENTORY",
+        "D-INVARIANTS"
+      ],
+      "target_files": [],
+      "test_files": [
+        "tests/test_inventory.py"
+      ],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-INV-01/O-INV-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "V-INV-01",
+          "type": "verification_report",
+          "description": "库存测试报告"
+        }
+      ],
+      "acceptance": [
+        "扣负用例断言 409 且查询库存确认原值不变",
+        "预警用例断言返回记录均满足 available_qty <= safety_stock",
+        "调整成功用例断言返回的 available_qty 等于预期值",
+        "buyer 调整用例断言 403"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-INV-01",
+          "reason": "测试消费库存实现产物"
+        }
+      ],
+      "priority": 4,
+      "estimated_effort": {
+        "value": 5,
+        "unit": "人时",
+        "basis": "库存测试"
+      }
+    },
+    {
+      "id": "T-ORDER-01",
+      "title": "实现幂等下单预占、超卖回滚、发货核销与取消释放接口",
+      "description": "在 app/orders.py 实现 POST/GET /api/v1/orders、/ship、/cancel，同事务扣减 available_qty 并增加 reserved_qty，相同 idempotency_key 重放返回原订单，超卖返回 409 INSUFFICIENT_STOCK 且全量回滚，非法状态返回 409。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-05",
+        "REQ-OMS-06",
+        "REQ-OMS-07",
+        "REQ-OMS-08"
+      ],
+      "module_ids": [
+        "M-ORDER"
+      ],
+      "design_refs": [
+        "I-ORDER",
+        "D-INVARIANTS"
+      ],
+      "target_files": [
+        "app/orders.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "I-ORDER",
+          "type": "design_contract"
+        },
+        {
+          "source": "design",
+          "ref": "D-INVARIANTS",
+          "type": "design_contract"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-BASE-01/O-BASE-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-ORDER-01",
+          "type": "implementation",
+          "description": "订单状态机与库存预占/释放接口实现"
+        }
+      ],
+      "acceptance": [
+        "下单同事务扣减 available_qty 并增加 reserved_qty",
+        "相同 idempotency_key 重放返回原订单且库存不双扣",
+        "超卖返回 409 INSUFFICIENT_STOCK 且 orders/order_items/inventory_ledger 均为下单前状态",
+        "发货仅接受 RESERVED 转 SHIPPED 并扣减 reserved_qty，重复发货返回 409",
+        "取消 RESERVED 订单原子将 reserved_qty 加回 available_qty，已发货再取消返回 409",
+        "下单/发货/取消均写入 audit_logs"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-BASE-01",
+          "reason": "需要基座 DDL 与事务辅助"
+        },
+        {
+          "task_id": "T-INV-02",
+          "reason": "Requires prior verified API for black-box tests"
+        }
+      ],
+      "priority": 2,
+      "estimated_effort": {
+        "value": 10,
+        "unit": "人时",
+        "basis": "订单状态机与原子事务"
+      }
+    },
+    {
+      "id": "T-ORDER-02",
+      "title": "编写订单预占、幂等、超卖回滚与状态机测试",
+      "description": "在 tests/test_orders.py 覆盖下单预占、幂等重放不双扣、超卖 409 全量回滚、发货/取消与非法状态 409、越权 403。",
+      "kind": "verification",
+      "stage": "verify",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-05",
+        "REQ-OMS-06",
+        "REQ-OMS-07",
+        "REQ-OMS-08"
+      ],
+      "module_ids": [
+        "M-ORDER"
+      ],
+      "design_refs": [
+        "I-ORDER",
+        "D-INVARIANTS"
+      ],
+      "target_files": [],
+      "test_files": [
+        "tests/test_orders.py"
+      ],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-ORDER-01/O-ORDER-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "V-ORDER-01",
+          "type": "verification_report",
+          "description": "订单测试报告"
+        }
+      ],
+      "acceptance": [
+        "幂等重放用例断言返回同一 order_id 且库存仅扣一次",
+        "超卖用例断言 409 且查询三张表确认回滚到下单前",
+        "重复发货用例断言 409 且 reserved_qty 不变",
+        "取消已发货订单用例断言 409",
+        "发货后 reserved_qty 减少量等于订单明细数量"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-ORDER-01",
+          "reason": "测试消费订单实现产物"
+        }
+      ],
+      "priority": 3,
+      "estimated_effort": {
+        "value": 8,
+        "unit": "人时",
+        "basis": "订单状态机测试"
+      }
+    },
+    {
+      "id": "T-AUDIT-01",
+      "title": "实现审计日志写入辅助与 admin 专属查询接口",
+      "description": "在 app/audit.py 实现审计写入辅助函数与 GET /api/v1/audit-logs，仅 admin 可查询，记录包含操作者与前后状态快照。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-09"
+      ],
+      "module_ids": [
+        "M-AUDIT"
+      ],
+      "design_refs": [
+        "I-AUDIT",
+        "D-INVARIANTS"
+      ],
+      "target_files": [
+        "app/audit.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "I-AUDIT",
+          "type": "design_contract"
+        },
+        {
+          "source": "design",
+          "ref": "D-INVARIANTS",
+          "type": "design_contract"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-BASE-01/O-BASE-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-AUDIT-01",
+          "type": "implementation",
+          "description": "审计写入辅助与查询接口实现"
+        }
+      ],
+      "acceptance": [
+        "GET /api/v1/audit-logs 仅 admin 返回 200",
+        "非 admin 查询返回 403",
+        "审计记录含 actor_username、action、before_json、after_json",
+        "写入使用参数化 SQL"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-BASE-01",
+          "reason": "需要基座 DDL 与事务辅助"
+        },
+        {
+          "task_id": "T-ORDER-02",
+          "reason": "Requires prior verified API for black-box tests"
+        }
+      ],
+      "priority": 4,
+      "estimated_effort": {
+        "value": 4,
+        "unit": "人时",
+        "basis": "审计写入与查询"
+      }
+    },
+    {
+      "id": "T-AUDIT-02",
+      "title": "编写审计日志完整性与权限测试",
+      "description": "在 tests/test_audit.py 覆盖创仓/创 SKU/库存调整/下单/发货/取消均产生审计记录、admin 查询 200、非 admin 403。",
+      "kind": "verification",
+      "stage": "verify",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-09"
+      ],
+      "module_ids": [
+        "M-AUDIT"
+      ],
+      "design_refs": [
+        "I-AUDIT"
+      ],
+      "target_files": [],
+      "test_files": [
+        "tests/test_audit.py"
+      ],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-AUDIT-01/O-AUDIT-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "V-AUDIT-01",
+          "type": "verification_report",
+          "description": "审计测试报告"
+        }
+      ],
+      "acceptance": [
+        "六类写操作用例各断言产生对应 audit_logs 记录",
+        "记录断言含 actor_username 与 before_json/after_json",
+        "非 admin 查询断言 403",
+        "admin 查询断言 200 且 items 非空"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-AUDIT-01",
+          "reason": "测试消费审计实现产物"
+        }
+      ],
+      "priority": 5,
+      "estimated_effort": {
+        "value": 4,
+        "unit": "人时",
+        "basis": "审计测试"
+      }
+    },
+    {
+      "id": "T-WEB-01",
+      "title": "实现原生 static/index.html 单页管理台",
+      "description": "在 static/index.html 实现登录、仓库/SKU 主数据、库存预警、订单操作与审计日志视图，通过 fetch 调用后端 API 并携带 Bearer Token。",
+      "kind": "implementation",
+      "stage": "implement",
+      "role": "frontend",
+      "requirement_ids": [
+        "REQ-OMS-10"
+      ],
+      "module_ids": [
+        "M-WEB"
+      ],
+      "design_refs": [
+        "P-WEB"
+      ],
+      "target_files": [
+        "static/index.html"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "design",
+          "ref": "P-WEB",
+          "type": "design_contract"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-BASE-01/O-BASE-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "O-WEB-01",
+          "type": "implementation",
+          "description": "原生单页管理台实现"
+        }
+      ],
+      "acceptance": [
+        "页面提供登录表单并存储 access_token",
+        "页面包含仓库/SKU、库存预警、订单、审计日志视图",
+        "调用受保护接口时携带 Authorization: Bearer 头",
+        "无第三方前端框架依赖"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-BASE-01",
+          "reason": "需要基座应用与 /health 装配"
+        }
+      ],
+      "priority": 5,
+      "estimated_effort": {
+        "value": 8,
+        "unit": "人时",
+        "basis": "原生单页管理台"
+      }
+    },
+    {
+      "id": "T-E2E-01",
+      "title": "编写全链路端到端履约闭环与重启持久化集成测试",
+      "description": "在 tests/test_e2e_oms.py 覆盖 health_check、auth_guard、admin_login_and_catalog、inventory_queries、audit_logs_query 五个冒烟场景，以及下单→发货/取消闭环与 SQLite 重启后数据持久化。",
+      "kind": "verification",
+      "stage": "verify",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-01",
+        "REQ-OMS-02",
+        "REQ-OMS-03",
+        "REQ-OMS-04",
+        "REQ-OMS-05",
+        "REQ-OMS-06",
+        "REQ-OMS-07",
+        "REQ-OMS-08",
+        "REQ-OMS-09",
+        "REQ-OMS-10"
+      ],
+      "module_ids": [
+        "M-BASE",
+        "M-AUTH",
+        "M-CATALOG",
+        "M-INVENTORY",
+        "M-ORDER",
+        "M-AUDIT",
+        "M-WEB"
+      ],
+      "design_refs": [
+        "D-INVARIANTS"
+      ],
+      "target_files": [],
+      "test_files": [
+        "tests/test_e2e_oms.py"
+      ],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-ORDER-01/O-ORDER-01",
+          "type": "implementation"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-AUDIT-01/O-AUDIT-01",
+          "type": "implementation"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-CATALOG-01/O-CATALOG-01",
+          "type": "implementation"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-INV-01/O-INV-01",
+          "type": "implementation"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-AUTH-01/O-AUTH-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "V-E2E-01",
+          "type": "verification_report",
+          "description": "端到端与持久化集成测试报告"
+        }
+      ],
+      "acceptance": [
+        "health_check 场景断言 200 且 ok=true",
+        "auth_guard 场景断言 /api/v1/orders 与 /api/v1/audit-logs 均 401",
+        "admin_login_and_catalog 场景断言 201/200/201/201",
+        "下单→发货闭环断言状态流转与库存扣减一致",
+        "重启应用后查询订单与库存与重启前一致",
+        "全部用例无 pytest.skip 且含业务字段断言"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-ORDER-01",
+          "reason": "端到端测试消费订单实现"
+        },
+        {
+          "task_id": "T-AUDIT-01",
+          "reason": "端到端测试消费审计实现"
+        },
+        {
+          "task_id": "T-CATALOG-01",
+          "reason": "端到端测试消费主数据实现"
+        },
+        {
+          "task_id": "T-INV-01",
+          "reason": "端到端测试消费库存实现"
+        },
+        {
+          "task_id": "T-AUTH-01",
+          "reason": "端到端测试消费鉴权实现"
+        }
+      ],
+      "priority": 6,
+      "estimated_effort": {
+        "value": 8,
+        "unit": "人时",
+        "basis": "端到端闭环与持久化"
+      }
+    },
+    {
+      "id": "T-INT-01",
+      "title": "集成联调：路由装配、静态管理台挂载与全量回归",
+      "description": "在 app/main.py 完成全部路由挂载与 static/index.html 静态挂载，运行 python -m pytest -q 全量回归，确认无 NotImplementedError、无裸 except、无 f-string SQL。",
+      "kind": "integration",
+      "stage": "integrate",
+      "role": "backend",
+      "requirement_ids": [
+        "REQ-OMS-10"
+      ],
+      "module_ids": [
+        "M-BASE",
+        "M-WEB"
+      ],
+      "design_refs": [
+        "P-WEB"
+      ],
+      "target_files": [
+        "app/main.py"
+      ],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-WEB-01/O-WEB-01",
+          "type": "implementation"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-AUDIT-01/O-AUDIT-01",
+          "type": "implementation"
+        },
+        {
+          "source": "task_output",
+          "ref": "T-ORDER-01/O-ORDER-01",
+          "type": "implementation"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "I-INT-01",
+          "type": "integration_report",
+          "description": "路由装配与全量回归集成报告"
+        }
+      ],
+      "acceptance": [
+        "GET / 返回 static/index.html 内容",
+        "全部 /api/v1 路由可访问且鉴权生效",
+        "python -m pytest -q 全部通过",
+        "源码扫描无 NotImplementedError、无裸 except、无 f-string SQL"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-WEB-01",
+          "reason": "需要管理台页面产物进行静态挂载"
+        },
+        {
+          "task_id": "T-AUDIT-01",
+          "reason": "需要审计路由完成装配"
+        },
+        {
+          "task_id": "T-ORDER-01",
+          "reason": "需要订单路由完成装配"
+        }
+      ],
+      "priority": 7,
+      "estimated_effort": {
+        "value": 5,
+        "unit": "人时",
+        "basis": "路由装配与回归"
+      }
+    },
+    {
+      "id": "T-INT-02",
+      "title": "验收冒烟：五场景冒烟与 PEP8/弱断言门禁复核",
+      "description": "按 smoke_scenarios 执行五场景冒烟，复核 PY-PEP8-01、PY-IMPL-01、PY-SEC-SQL-01、PY-QA-WEAK-01、PROJ-STATE-01、PROJ-SEC-01、PROJ-QA-01 全部通过。",
+      "kind": "integration",
+      "stage": "integrate",
+      "role": "qa",
+      "requirement_ids": [
+        "REQ-OMS-10"
+      ],
+      "module_ids": [],
+      "design_refs": [],
+      "target_files": [],
+      "test_files": [],
+      "inputs": [
+        {
+          "source": "task_output",
+          "ref": "T-INT-01/I-INT-01",
+          "type": "integration_report"
+        }
+      ],
+      "outputs": [
+        {
+          "id": "I-SMOKE-01",
+          "type": "integration_report",
+          "description": "冒烟与门禁复核报告"
+        }
+      ],
+      "acceptance": [
+        "五场景冒烟全部通过且状态码符合预期",
+        "AST 扫描无 PEP8 违规（4 空格、无裸 except、无未用 import）",
+        "源码无 NotImplementedError 与空 pass 占位",
+        "测试无 pytest.skip 且无仅校验 200 的弱断言",
+        "全部 SQL 参数化无拼接"
+      ],
+      "depends_on": [
+        {
+          "task_id": "T-INT-01",
+          "reason": "冒烟依赖路由装配完成"
+        }
+      ],
+      "priority": 8,
+      "estimated_effort": {
+        "value": 4,
+        "unit": "人时",
+        "basis": "冒烟与门禁复核"
+      }
+    }
+  ],
+  "workstreams": [
+    {
+      "id": "WP1",
+      "title": "基座契约与应用装配",
+      "summary": "交付 requirements.txt、app/db.py、app/schemas.py、app/main.py 等公共基座文件，建立 DDL、事务辅助与 FastAPI 装配。",
+      "task_ids": [
+        "T-BASE-01"
+      ],
+      "layer": 0
+    },
+    {
+      "id": "WP2",
+      "title": "鉴权与角色隔离",
+      "summary": "交付 app/auth.py 注册/登录/角色鉴权依赖及 tests/test_auth.py 权限测试。",
+      "task_ids": [
+        "T-AUTH-01",
+        "T-AUTH-02"
+      ],
+      "layer": 1
+    },
+    {
+      "id": "WP3",
+      "title": "仓库与 SKU 主数据",
+      "summary": "交付 app/catalog.py 主数据接口及 tests/test_catalog.py 主数据测试。",
+      "task_ids": [
+        "T-CATALOG-01",
+        "T-CATALOG-02"
+      ],
+      "layer": 2
+    },
+    {
+      "id": "WP4",
+      "title": "多仓库存账本与预警",
+      "summary": "交付 app/inventory.py 库存调整/预警接口及 tests/test_inventory.py 库存测试。",
+      "task_ids": [
+        "T-INV-01",
+        "T-INV-02"
+      ],
+      "layer": 3
+    },
+    {
+      "id": "WP5",
+      "title": "订单履约状态机",
+      "summary": "交付 app/orders.py 幂等下单/预占/发货/取消接口及 tests/test_orders.py 状态机测试。",
+      "task_ids": [
+        "T-ORDER-01",
+        "T-ORDER-02"
+      ],
+      "layer": 4
+    },
+    {
+      "id": "WP6",
+      "title": "全链路审计日志",
+      "summary": "交付 app/audit.py 审计写入与查询接口及 tests/test_audit.py 审计测试。",
+      "task_ids": [
+        "T-AUDIT-01",
+        "T-AUDIT-02"
+      ],
+      "layer": 5
+    },
+    {
+      "id": "WP7",
+      "title": "原生 Web 管理台",
+      "summary": "交付 static/index.html 单页管理台。",
+      "task_ids": [
+        "T-WEB-01"
+      ],
+      "layer": 1
+    },
+    {
+      "id": "WP8",
+      "title": "端到端集成与冒烟验收",
+      "summary": "交付 tests/test_e2e_oms.py 端到端测试、路由装配集成与五场景冒烟门禁复核。",
+      "task_ids": [
+        "T-E2E-01",
+        "T-INT-01",
+        "T-INT-02"
+      ],
+      "layer": 6
+    }
+  ]
+}

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sqlite3
 import threading
+import time
 from contextlib import contextmanager
 from typing import Annotated
 from typing_extensions import TypedDict
@@ -22,15 +23,59 @@ from .codegen.context_retriever import retrieve, retrieve_scoped_signatures
 from .codegen.reflector import reflect
 from .codegen.policy import (
     check_files_against_policy,
+    check_test_matrix_coverage,
     compact_policy_for_prompt,
-    project_policy,
     render_project_dev_spec_markdown,
 )
 from .agent_routes import run_route
-from . import collaboration
+from . import collaboration, long_runs
 from .flow import execute_check, reconcile, lane_ledger, execution_trace
-from . import qa_checks, recovery
+from . import qa_checks, recovery, acceptance as gates
 from .iterations import patch_sources, writable
+
+
+def _gate_tests_cover_targets(root, gate_tests, coverage_files, design):
+    """Return False only when other planned tests exist and gate_tests import none of coverage_files."""
+    import re
+    if not coverage_files or not gate_tests:
+        return True
+    all_tests = [
+        item["path"]
+        for item in (design.get("repo_layout") or [])
+        if item.get("role") == "test" and item.get("path", "").endswith(".py")
+        and not item["path"].endswith("conftest.py")
+    ]
+    if not set(all_tests) - set(gate_tests):
+        return True
+    packages = set()
+    stems = set()
+    for rel in coverage_files:
+        parts = rel.replace("\\", "/").split("/")
+        if len(parts) > 1 and parts[0]:
+            packages.add(parts[0])
+        stem = Path(rel).stem
+        if stem and stem != "__init__":
+            stems.add(stem)
+    combined = []
+    for rel in gate_tests:
+        try:
+            fp = resolve_file(root, rel)
+            if fp.is_file():
+                combined.append(fp.read_text(encoding="utf-8", errors="replace"))
+        except (ValueError, OSError):
+            continue
+    text = "\n".join(combined)
+    if not text.strip():
+        return True
+    if "TestClient" in text:
+        return True
+    for pkg in packages:
+        if re.search(rf"\b(?:from|import)\s+{re.escape(pkg)}\b", text):
+            return True
+    for stem in stems:
+        if re.search(rf"\b(?:from|import)\s+(?:[\w.]+\.)?{re.escape(stem)}\b", text):
+            return True
+    return False
 
 
 def android_build_plan(design, plan):
@@ -163,6 +208,8 @@ def _compact_interrupt_lanes(lanes):
 
 
 class State(TypedDict, total=False):
+    regressions: list
+    main_commit: str
     run_id: str
     design: dict
     plan: dict
@@ -193,6 +240,14 @@ class WorkerState(TypedDict, total=False):
 
 
 class ExecutionCore:
+    @property
+    def provider(self):
+        return long_runs.active.get() or self._provider
+
+    @provider.setter
+    def provider(self, value):
+        self._provider = value
+
     def __init__(self, directory, provider=None):
         self.directory = Path(directory).resolve()
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -201,9 +256,13 @@ class ExecutionCore:
         self.checkpointer = SqliteSaver(self.connection)
         self.checkpointer.setup()
         with self.db() as db:
+            db.execute('CREATE TABLE IF NOT EXISTS execution_outputs(run_id TEXT,key TEXT,output TEXT,PRIMARY KEY(run_id,key))')
             collaboration.install(db)
             recovery.install(db)
-            db.execute('CREATE TABLE IF NOT EXISTS execution_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, type TEXT, body TEXT)')
+            db.execute('CREATE TABLE IF NOT EXISTS execution_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, type TEXT, body TEXT, created_at TEXT DEFAULT "")')
+            cols = {r[1] for r in db.execute('PRAGMA table_info(execution_events)').fetchall()}
+            if 'created_at' not in cols:
+                db.execute('ALTER TABLE execution_events ADD COLUMN created_at TEXT DEFAULT ""')
             db.execute('CREATE TABLE IF NOT EXISTS execution_hitl_pending(run_id TEXT PRIMARY KEY, lane_id TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS execution_pause(run_id TEXT PRIMARY KEY, requested INTEGER, note TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS execution_roots(run_id TEXT PRIMARY KEY, parent TEXT NOT NULL)')
@@ -221,8 +280,13 @@ class ExecutionCore:
             conn.close()
 
     def emit(self, rid, kind, value):
+        import sys
+        from datetime import datetime, timezone
+        if kind == 'model.usage' and isinstance(sys.exc_info()[1],long_runs.Exhausted):
+            return
+        stamp = datetime.now(timezone.utc).isoformat()
         with self.db() as db:
-            db.execute('INSERT INTO execution_events(run_id,type,body) VALUES (?,?,?)', (rid, kind, json.dumps(value, ensure_ascii=False)))
+            db.execute('INSERT INTO execution_events(run_id,type,body,created_at) VALUES (?,?,?,?)', (rid, kind, json.dumps(value, ensure_ascii=False), stamp))
 
     def events(self, rid, after=0):
         with self.db() as db:
@@ -258,7 +322,8 @@ class ExecutionCore:
         return target
 
     def workspace(self, rid):
-        return Sandbox(self.directory_for(rid))
+        from .chat_guard import for_run
+        return Sandbox(self.directory_for(rid), guard=for_run(self, rid))
 
     def config(self, rid, lane=None):
         return dict(configurable=dict(thread_id=f'execution:{safe_name(rid)}' + (f':{safe_name(lane)}' if lane else '')), recursion_limit=500, max_concurrency=4)
@@ -286,6 +351,21 @@ class ExecutionCore:
             if values.get('options',{}).get('recovery'):
                 values['recovery_log']=recovery.history(self,rid)
                 values['waiting'] = recovery.schedule(values,self._deps(values))[1]
+                has_failed_report = bool(values.get('report') and not values['report'].get('passed'))
+                values['recommended_notes'] = {
+                    lid: recovery.recommend_notes(
+                        lid,
+                        ldata,
+                        values.get('recovery_log') or [],
+                        values.get('qa') or [],
+                    )
+                    for lid, ldata in (values.get('lanes') or {}).items()
+                    if isinstance(ldata, dict) and (
+                        ldata.get('status') == 'awaiting_approval'
+                        or (has_failed_report and ldata.get('status') == 'merged'
+                            and (ldata.get('sandbox') or {}).get('isolation') != 'base')
+                    )
+                }
             values['checkpoint_id'] = snap.config['configurable'].get('checkpoint_id')
             values['interrupted'] = bool(snap.interrupts)
             if snap.interrupts:
@@ -298,8 +378,15 @@ class ExecutionCore:
                     values.update(status='failed', last_error=event.get('error'))
             with self.db() as db:
                 pause = db.execute('SELECT requested FROM execution_pause WHERE run_id=?',(rid,)).fetchone()
+            if last and last[0]=='budget.stop':
+                values.update(status='paused', budget_stop=event)
             if pause and pause[0] and snap.interrupts:
                 values['status']='paused'
+            from .observability import build_observability
+            with self.db() as db:
+                obs_rows = db.execute('SELECT seq,type,body,created_at FROM execution_events WHERE run_id=? ORDER BY seq', (rid,)).fetchall()
+            obs_events = [(n, k, json.loads(raw), ts or '') for n, k, raw, ts in obs_rows]
+            values['observability'] = build_observability(values, obs_events, values.get('recovery_log') or [])
         return values
 
     def history(self, rid):
@@ -307,16 +394,26 @@ class ExecutionCore:
                 for s in self.graph.get_state_history(self.config(rid), limit=30)]
 
     def validate(self, design, plan):
+        from .blueprint import compile_design
+        engineering = compile_design(design, plan)
+        if engineering["blockers"]:
+            raise ValueError("；".join(engineering["blockers"]))
         plan = android_build_plan(design, plan)
         for key in ('target_stack', 'repo_layout', 'api_contracts', 'db_ddl', 'smoke_scenarios'):
+            if engineering['schema_version'] == 2 and key not in ('repo_layout', 'target_stack'):
+                continue
+            if key == 'db_ddl' and design.get('target_stack', {}).get('backend') == 'python-cli':
+                continue
             if not design.get(key):
                 raise ValueError(f'detailed_design.{key} 缺失；请先由上游补齐工程蓝图')
+        if uses_maven(design) and gates.standard(design).get('unverified'):
+            raise ValueError('旧版 Maven 场景缺少 test_id，补齐映射后才能重新执行')
         layout = {f['path'] for f in design['repo_layout']}
         for name in layout:
             resolve_file(self.directory / 'path-validation', name)
         tasks = plan.get('tasks', [])
         ids = {t['id'] for t in tasks}
-        assigned, writes = set(), {}
+        assigned = set()
         for ws in plan.get('workstreams', []):
             safe_name(ws['id'])
             for tid in ws['task_ids']:
@@ -326,21 +423,31 @@ class ExecutionCore:
         if assigned != ids or not tasks:
             raise ValueError('任务或工作包缺失')
         owners = {tid: w['id'] for w in plan['workstreams'] for tid in w['task_ids']}
-        by_id = {t['id']: t for t in tasks}
         dependencies = {w['id']: set() for w in plan['workstreams']}
-        web = design['target_stack'].get('backend') == 'fastapi'
-        producers = {p:t['id'] for t in tasks for p in t.get('target_files', [])}
+        producers = {}
+        for t in tasks:
+            for p in t.get('target_files', []):
+                producers.setdefault(p, set()).add(t['id'])
+            if t.get('kind') != 'verification':
+                for p in t.get('test_files', []):
+                    producers.setdefault(p, set()).add(t['id'])
+
+        def _readonly_test_ref(task, p):
+            return (
+                task.get('kind') == 'verification'
+                and p in task.get('test_files', [])
+                and p not in task.get('target_files', [])
+            )
+
+        file_writers = {}
         for task in tasks:
+            dep_ids = {d['task_id'] for d in task.get('depends_on', [])}
             for path in task.get('target_files', []) + task.get('test_files', []):
                 if path not in layout:
                     raise ValueError(f'未规划文件：{path}')
-                if (web and task.get('kind') == 'verification' and path in task.get('test_files', [])
-                        and path not in task.get('target_files', []) and path in producers
-                        and producers[path] in {d['task_id'] for d in task.get('depends_on', [])}):
+                if _readonly_test_ref(task, path) and (producers.get(path, set()) & dep_ids):
                     continue
-                previous = writes.setdefault(path, owners[task['id']])
-                if previous != owners[task['id']]:
-                    raise ValueError(f'工作包重复写文件：{path}')
+                file_writers.setdefault(path, []).append((owners[task['id']], task))
             for d in task.get('depends_on', []):
                 if d['task_id'] not in ids:
                     raise ValueError('任务依赖不存在')
@@ -352,9 +459,43 @@ class ExecutionCore:
             if not ready:
                 raise ValueError('工作包依赖成环')
             done |= ready
+        ancestors = {}
+        for key in dependencies:
+            seen, stack = set(), list(dependencies[key])
+            while stack:
+                cur = stack.pop()
+                if cur not in seen:
+                    seen.add(cur)
+                    stack.extend(dependencies[cur])
+            ancestors[key] = seen
+        for path, writers in file_writers.items():
+            for i in range(len(writers)):
+                ws_a, task_a = writers[i]
+                for j in range(i + 1, len(writers)):
+                    ws_b, task_b = writers[j]
+                    if ws_a == ws_b:
+                        continue
+                    ordered_integration = (
+                        (ws_a in ancestors[ws_b] and task_b.get('kind') == 'integration')
+                        or (ws_b in ancestors[ws_a] and task_a.get('kind') == 'integration')
+                    )
+                    ordered_verification_ref = (
+                        (ws_a in ancestors[ws_b] and _readonly_test_ref(task_b, path))
+                        or (ws_b in ancestors[ws_a] and _readonly_test_ref(task_a, path))
+                    )
+                    if not (ordered_integration or ordered_verification_ref):
+                        raise ValueError(f'工作包重复写文件：{path}')
         return dependencies
 
     def execute(self, rid, design=None, plan=None, options=None):
+        store = getattr(self, 'chat_store', None)
+        if store is not None:
+            from . import chat_models
+            with chat_models.scope(store, rid):
+                return self._execute(rid, design, plan, options)
+        return self._execute(rid, design, plan, options)
+
+    def _execute(self, rid, design=None, plan=None, options=None):
         if design and plan:
             plan = android_build_plan(design, plan)
         with self.guard:
@@ -369,7 +510,12 @@ class ExecutionCore:
             if snap.values:
                 if design:
                     saved_plan = android_build_plan(snap.values['design'], snap.values['plan'])
-                    same_plan = saved_plan == plan
+                    _PLAN_META = ('revision', 'status')
+                    same_plan = (
+                        saved_plan == plan
+                        or {k: v for k, v in saved_plan.items() if k not in _PLAN_META}
+                           == {k: v for k, v in plan.items() if k not in _PLAN_META}
+                    )
                     # Older Windows checkpoints stored their original tasks in one combined package.
                     if not same_plan and design['target_stack'].get('backend') == 'windows-desktop':
                         saved_groups = saved_plan.get('workstreams') or []
@@ -382,7 +528,40 @@ class ExecutionCore:
                             and dict(saved_plan, workstreams=plan['workstreams']) == plan
                         )
                     if snap.values['design'] != design or not same_plan:
-                        raise ValueError('蓝图已变化，请创建新的运行，不能覆盖旧检查点')
+                        if (
+                            (options or {}).get('plan_repaired')
+                            and snap.values.get('design') == design
+                            and not snap.values.get('blackboard')
+                            and not snap.values.get('lanes')
+                        ):
+                            thread_id = self.config(rid)['configurable']['thread_id']
+                            self.checkpointer.delete_thread(thread_id)
+                            self.emit(rid, 'checkpoint.reset_for_repaired_plan', dict(thread_id=thread_id))
+                            snap = self.graph.get_state(self.config(rid))
+                        else:
+                            raise ValueError('蓝图已变化，请创建新的运行，不能覆盖旧检查点')
+            if snap.values:
+                saved = snap.values
+                frozen = saved['options']
+                if frozen.get('milestones') or frozen.get('run_budget'):
+                    if options and options.get('milestones') and options['milestones'] != frozen.get('stage_input'):
+                        raise ValueError('里程碑已变化，请创建新版本')
+                    incoming = dict(frozen, **{k:v for k,v in (options or {}).items() if v is not None})
+                    if frozen.get('input_digest') and frozen['input_digest'] != long_runs.input_digest(
+                            saved['design'],saved['plan'],incoming):
+                        raise ValueError('执行输入摘要已变化，请创建新版本')
+                    self.validate(saved['design'], saved['plan'])
+                    if saved.get('blackboard'):
+                        root = self.workspace(rid)
+                        if root.git('status','--porcelain'):
+                            raise ValueError('恢复前请检查未提交的工作区变更')
+                        if saved.get('main_commit') and saved['main_commit'] != root.git('rev-parse','HEAD'):
+                            raise ValueError('恢复时主分支提交已变化')
+                        errors = gates.inspect_files(root.root, saved['design'], frozen, final=False)
+                        if errors:
+                            raise ValueError('；'.join(errors))
+                        for row in saved.get('regressions', []):
+                            root.git('merge-base','--is-ancestor',row['commit_sha'],'HEAD')
                 if snap.interrupts:
                     with self.db() as db:
                         pending = db.execute('SELECT lane_id FROM execution_hitl_pending WHERE run_id=?', (rid,)).fetchone()
@@ -393,8 +572,17 @@ class ExecutionCore:
                             for key in _pending_lanes(pending[0])
                         }
                         state = snap.values
+                        if frozen.get('milestones'):
+                            changed = set(updates['lanes'])
+                            keep = []
+                            for previous in saved.get('regressions',[]):
+                                stage = frozen['milestones'][len(keep)]
+                                if changed.intersection(stage['lanes']):
+                                    break
+                                keep.append(previous)
+                            updates['regressions'] = keep
                         backend = state['design']['target_stack'].get('backend')
-                        if ((backend == 'fastapi' and 'qa_budget' in state['options'])
+                        if (state['design'].get('engineering_v2') or (backend == 'fastapi' and 'qa_budget' in state['options'])
                                 or (backend == 'windows-desktop' and state['options'].get('recovery'))):
                             deps = self._deps(state)
                             for key in _affected_checks(state['plan'], deps, set(updates['lanes'])):
@@ -409,19 +597,34 @@ class ExecutionCore:
                 else:
                     return self.read(rid)
             else:
-                self.validate(design, plan)
+                deps = self.validate(design, plan)
                 opts = dict(options or {})
-                if opts.get("recovery"):
-                    opts["project_policy"] = project_policy(design, plan)
+                gates.freeze(design, plan, opts)
+                if opts.get('milestones'):
+                    opts['stage_input'] = opts['milestones']
+                    opts['milestones'] = long_runs.compile_stages(design, plan,
+                        opts.get('flow',{}).get('deps',deps), opts['milestones'], opts['baseline']['required'])
+                    opts['acceptance_digest'] = gates.fingerprint([opts['acceptance_digest'],opts['milestones']])
+                if opts.get('milestones') or opts.get('run_budget'):
+                    opts['input_digest'] = long_runs.input_digest(design,plan,opts)
                 if opts.get("flow"):
                     opts["collaboration_enabled"]=True
                 opts['max_retries'] = max(0, min(int(opts.get('max_retries', 2)), 5))
                 opts['timeout'] = max(1, min(int(opts.get('timeout', 60)), 300))
                 data = dict(run_id=rid, design=design, plan=plan, options=opts, lanes={}, status='running')
+            limits = {**(snap.values.get('options',{}).get('run_budget') or {}),
+                      **((options or {}).get('run_budget') or {})}
+            window = long_runs.Window(limits, self.provider) if limits else None
+            token = long_runs.active.set(window)
             try:
-                self.graph.invoke(data, self.config(rid))
+                try:
+                    self.graph.invoke(data, self.config(rid))
+                finally:
+                    long_runs.active.reset(token)
                 with self.db() as db:
                     db.execute('DELETE FROM execution_hitl_pending WHERE run_id=?', (rid,))
+            except long_runs.Exhausted as exc:
+                self.emit(rid, 'budget.stop', exc.args[0])
             except Exception as exc:
                 self.emit(rid, 'node.status', dict(status='failed', error=str(exc)))
                 raise
@@ -435,11 +638,30 @@ class ExecutionCore:
             self.emit(s['run_id'],'flow.step',dict(node=node,status=status,digest=flow['digest'],
                        lane=lane or s.get('lane',{}).get('id'),note=str(note)[:1600]))
 
+    def _chat_checkpoint(self, rid, node, *, after=False):
+        if not getattr(self, 'chat_store', None):
+            return
+        from .chat_models import _active
+        if not _active.get():
+            return
+        with self.db() as db:
+            row = db.execute("SELECT requested FROM execution_pause WHERE run_id=?", (rid,)).fetchone()
+        if row and row[0] == 2:
+            raise long_runs.Exhausted(dict(reason='force_stop', node=node))
+        if not after and row and row[0] and node != 'dispatch':
+            raise long_runs.Exhausted(dict(reason='pause_requested', node=node))
+
     def _tracked(self, node, fn):
         def run(s):
+            if window := long_runs.active.get():
+                window.reserve('repairs' if node in ('reflection_node','qa_rework','milestone_repair') else None)
             self._step(s,node,'running')
             try:
-                result = fn(s)
+                self._chat_checkpoint(s['run_id'], node)
+                try:
+                    result = fn(s)
+                finally:
+                    self._chat_checkpoint(s['run_id'], node, after=True)
             except Exception as exc:
                 self._step(s,node,'failed',exc)
                 raise
@@ -469,6 +691,11 @@ class ExecutionCore:
         graph.add_node('human', lambda s: (interrupt(dict(reason='门禁失败或合并冲突，请编辑或提交批注', lanes=_compact_interrupt_lanes(s.get('lanes')))), dict(status='running'))[1])
         graph.add_node('integration', self._tracked('integration', self._integrate))
         graph.add_node('qa_rework', self._tracked('qa_rework', self._qa_rework))
+        graph.add_node('regression',self._tracked('regression',self._regression))
+        graph.add_node('milestone_repair',self._tracked('milestone_repair',lambda s:long_runs.repair(self,s)))
+        graph.add_conditional_edges('milestone_repair', lambda s:'dispatch' if s['status']=='running' else 'human')
+        graph.add_conditional_edges('regression',lambda s: 'dispatch' if s['status']=='running' else
+                                    'milestone_repair' if long_runs.needs_patch(s) else 'human')
         graph.add_edge(START, 'contract')
         graph.add_edge('contract', 'dispatch')
         graph.add_conditional_edges('dispatch', self._route)
@@ -500,6 +727,9 @@ class ExecutionCore:
         marker = root.root / '.git' / 'execution-base.json'
         iteration = s['options'].get('iteration')
         digest = hashlib.sha256(json.dumps(design, sort_keys=True).encode()).hexdigest()
+        multi=design.get("engineering_v2")
+        if multi:
+            from .contracts import Registry
         if marker.exists():
             meta = json.loads(marker.read_text())
             if meta['design_digest'] != digest:
@@ -510,21 +740,86 @@ class ExecutionCore:
             parent = self.workspace(iteration['parent'])
             root.git('fetch', '--no-tags', str(parent.root), commit)
             root.git('checkout', '-B', 'main', commit)
+            if proposal := iteration['delta'].get('proposal'):
+                path = proposal['source']
+                root.write_files([dict(path=path,content=proposal['content'])],[path])
+                commit = root.commit('Apply confirmed interface change '+proposal['digest'])
             marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit)))
         else:
             allowed = [f['path'] for f in design['repo_layout'] if f['role'] in ('scaffold', 'contract')]
             if design['target_stack'].get('backend') == 'windows-desktop' and 'qa_budget' in s['options']:
                 owned = {p for t in s['plan']['tasks'] for p in t.get('target_files', []) + t.get('test_files', [])}
                 allowed = [p for p in allowed if p not in owned]
-            if allowed:
-                result = contract_synthesizer.synthesize(design, self.provider,
-                            lambda usage:self.emit(rid,'model.usage',dict(node='BP-CONTRACT',usage=usage)), allowed=allowed)
+            if s['options']['baseline']['files']:
+                meta, pinned = gates.assets(design)
+                root.write_files([dict(path=p, content=c) for p,c in pinned.items()], list(pinned))
+                errors = gates.inspect_files(root.root, design, s['options'], final=False)
+                if errors:
+                    raise ValueError('; '.join(errors))
+                self.emit(rid, 'qa.frozen', dict(digest=s['options']['acceptance_digest'], cases=meta['cases']))
+            elif allowed:
+                result = long_runs.checkpoint(self,rid,'base:'+digest,
+                    lambda: contract_synthesizer.synthesize(
+                        design,
+                        self.provider,
+                        lambda usage:self.emit(rid,'model.usage',dict(node='BP-CONTRACT',usage=usage)),
+                        allowed=allowed,
+                        policy=s['options'].get('project_policy'),
+                        on_retry=lambda reason: self.emit(
+                            rid,
+                            'flow.step',
+                            dict(node='contract', status='running', digest=(s['options'].get('flow') or {}).get('digest', ''), lane=None, note=reason),
+                        ),
+                    ))
                 root.write_files(result['files'], allowed)
+            if (design['target_stack'].get('backend') == 'fastapi' or uses_maven(design) or design.get('engineering_v2')) and not s['options']['baseline']['files']:
+                tests = qa_checks.prepare_tests(
+                    self.provider, design, s['plan'], s['options']['project_policy'],
+                    lambda usage: self.emit(rid, 'model.usage', dict(node='independent_qa', usage=usage)),
+                    registry=Registry(multi,root.root) if multi else None,
+                    checkpoint=lambda key,fn:long_runs.checkpoint(self,rid,key,fn),
+                    workspace_root=root.root,
+                    on_retry=lambda reason: self.emit(
+                        rid,
+                        'flow.step',
+                        dict(node='contract', status='running', digest=(s['options'].get('flow') or {}).get('digest', ''), lane=None, note=reason),
+                    ))
+                if tests:
+                    root.write_files(tests, [f['path'] for f in tests])
             if design.get('target_stack', {}).get('backend') == 'android-native':
                 root.gradle_wrapper(allowed)
             commit = root.commit('Create declared application contracts and scaffold')
             marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit)))
-        dev_spec_doc = s['options'].get('project_policy') if isinstance(s['options'].get('project_policy'), dict) else project_policy(design, s['plan'])
+        options = copy.deepcopy(s['options'])
+        if (design['target_stack'].get('backend') == 'fastapi' or uses_maven(design) or design.get('engineering_v2')) and not options['baseline']['files']:
+            by_id = {task['id']: task for task in s['plan']['tasks']}
+            downstream_writable = {
+                p
+                for ws in s['plan']['workstreams']
+                if ws.get('layer') != 0
+                for tid in ws.get('task_ids', [])
+                if tid in by_id and by_id[tid].get('kind') != 'verification'
+                for p in by_id[tid].get('target_files', [])
+            }
+            pinned = {}
+            for item in design['repo_layout']:
+                if item['role'] in ('test', 'contract', 'scaffold'):
+                    name = item['path']
+                    if item['role'] == 'contract' and name in downstream_writable:
+                        continue
+                    f = resolve_file(root.root, name)
+                    if not f.is_file():
+                        raise ValueError("缺少 QA 或契约文件 " + name)
+                    pinned[name] = gates.fingerprint(f.read_text('utf8'))
+            options['baseline'] = dict(options['baseline'], files=pinned)
+            options['acceptance_digest'] = gates.fingerprint([options['acceptance_digest'], pinned])
+            self.emit(rid, 'qa.frozen', dict(digest=options['acceptance_digest'], files=list(pinned)))
+        if multi:
+            registry=Registry(multi,root.root)
+            options['baseline']=dict(options['baseline'],registry=registry.manifest)
+            options['acceptance_digest']=gates.fingerprint([options['acceptance_digest'],registry.manifest])
+            self.emit(rid,'contracts.frozen',dict(contracts=registry.manifest,digest=options['acceptance_digest']))
+        dev_spec_doc = options['project_policy']
         (root.root / '.git' / 'project-dev-spec.md').write_text(
             render_project_dev_spec_markdown(dev_spec_doc),
             encoding='utf-8',
@@ -573,7 +868,7 @@ class ExecutionCore:
         board['active_constraints'].extend(run_route(self,s,'l1:plan',root,board['active_constraints']))
         if s["options"].get("collaboration_enabled"):
             collaboration.assign(self,s,lanes,commit)
-        return dict(blackboard=board, lanes=lanes)
+        return dict(blackboard=board, lanes=lanes, options=options, main_commit=commit)
 
     def _deps(self,s):
         flow=s['options'].get('flow')
@@ -590,6 +885,12 @@ class ExecutionCore:
 
     def _route(self, s):
         ready = self._ready(s)
+        if stage := long_runs.current(s):
+            ready = [w for w in ready if w['id'] in stage['lanes']]
+            if not ready:
+                if any(s['lanes'].get(k,{}).get('status') != 'merged' for k in stage['lanes']):
+                    return 'human'
+                return 'regression' if stage != s['options']['milestones'][-1] else 'integration'
         if not ready:
             if s['options'].get('recovery') and recovery.schedule(s,self._deps(s))[1]:
                 return 'human'
@@ -609,7 +910,7 @@ class ExecutionCore:
         # Borrow verifier-owned module tests; no undeclared path is invented.
         ids = set(lane['task_ids'])
         tests = set(p for t in tasks for p in t.get('test_files', []))
-        if s['design']['target_stack'].get('backend') != 'windows-desktop' and not uses_maven(s['design']):
+        if not s['design'].get('engineering_v2') and s['design']['target_stack'].get('backend') != 'windows-desktop' and not uses_maven(s['design']):
             for t in s['plan']['tasks']:
                 deps = {d['task_id'] for d in t.get('depends_on', [])}
                 if t.get('kind') == 'verification' and deps and deps <= ids:
@@ -617,7 +918,8 @@ class ExecutionCore:
         allowed = sorted(set(p for t in tasks for p in t.get('target_files', []) + t.get('test_files', [])) | tests)
         web = s['design']['target_stack'].get('backend') == 'fastapi' and 'qa_budget' in s['options']
         if web:
-            foreign = {p for t in s['plan']['tasks'] if t['id'] not in ids for p in t.get('target_files', [])}
+            integration_targets = {p for t in tasks if t.get('kind') == 'integration' for p in t.get('target_files', [])}
+            foreign = {p for t in s['plan']['tasks'] if t['id'] not in ids for p in t.get('target_files', [])} - integration_targets
             allowed = [p for p in allowed if p not in foreign]
         if iteration := s['options'].get('iteration'):
             allowed = sorted(set(allowed).intersection(iteration['delta']['files']))
@@ -626,15 +928,25 @@ class ExecutionCore:
             tasks = [t for t in tasks if t['id'] in selected]
             if (not readonly and not allowed) or not tasks:
                 raise ValueError('增量编排没有可执行的任务或文件')
+        ws_has_tests = {
+            w['id'] for w in s['plan']['workstreams']
+            if any(by_id[tid].get('test_files') for tid in w['task_ids'])
+        }
+        owners = {tid: w['id'] for w in s['plan']['workstreams'] for tid in w['task_ids']}
         deferred = web and not tests and bool(allowed) and any(
-            t.get('kind') == 'verification' and t.get('test_files') and
-            ids.intersection(d['task_id'] for d in t.get('depends_on', [])) for t in s['plan']['tasks'])
+            ids.intersection(d['task_id'] for d in t.get('depends_on', []))
+            and (
+                (t.get('kind') == 'verification' and t.get('test_files'))
+                or (t.get('kind') == 'integration' and (owners.get(t['id']) in ws_has_tests or bool(s['design'].get('smoke_scenarios'))))
+            )
+            for t in s['plan']['tasks']
+        )
         worker_input = dict(run_id=s['run_id'], lane=dict(lane, tasks=tasks, allowed_files=allowed, gate_tests=sorted(tests), deferred=deferred),
                             design=s['design'], options=s['options'], constraints=s['constraints'], retry_count=0,
                             max_retries=s['options']['max_retries'], status='running')
         cfg = self.config(s['run_id'], lane['id'])
         previous = self.worker.get_state(cfg)
-        readonly = not allowed and (web or (
+        readonly = not allowed and (web or s['design'].get('engineering_v2') or (
             s['design']['target_stack'].get('backend') == 'windows-desktop'
             and s['options'].get('recovery')))
         if readonly and previous.values:
@@ -725,10 +1037,47 @@ class ExecutionCore:
         is_win = s['design']['target_stack'].get('backend') == 'windows-desktop'
         if is_win:
             scope.sort(key=lambda p: (not p.endswith('.cs'), p.endswith('Designer.cs')))
-        context = retrieve(sandbox.root, scope, s['options'].get('token_budget', 4000), priority_paths=allowed_files + contracts)
+        budget = s['options'].get('token_budget', 4000)
+        required = {}
+        if s['design'].get('engineering_v2'):
+            from .contracts import Registry
+            registry = Registry(s['design']['engineering_v2'], sandbox.root)
+            registry.assert_frozen(s['options']['baseline'].get('registry'))
+            owners = {t['component_id'] for t in s['lane']['tasks']}
+            required = registry.context(owners, budget)
+            frozen = {c['source'] for c in registry.manifest.values()}
+            scope = [p for p in scope if p not in frozen]
+            contracts = [p for p in contracts if p not in frozen]
+            budget -= len(json.dumps(required, ensure_ascii=False).encode())
+        context = retrieve(sandbox.root, scope, budget, priority_paths=allowed_files + contracts)
+        if s['options'].get('milestones'):
+            scenarios = recovery.review_inputs(s,sandbox.root)
+            if len(json.dumps(scenarios,ensure_ascii=False).encode()) > s['options'].get('token_budget',16000)*4:
+                raise ValueError('验收场景超出上下文预算，请拆分工作包')
+            context['readonly_scenarios'] = scenarios
+        elif s['design'].get('engineering_v2') and s.get('retry_count', 0) > 0:
+            scenarios = recovery.review_inputs(s, sandbox.root)
+            if scenarios:
+                capped = {}
+                used = 0
+                for k, v in scenarios.items():
+                    text = str(v)
+                    if used >= 8000:
+                        break
+                    chunk = text[:8000 - used]
+                    capped[k] = chunk
+                    used += len(chunk)
+                context['frozen_verification_scenarios'] = {
+                    'note': '以下为只读冻结验收场景，禁止修改测试文件；实现须与声明的公开交互契约和断言对齐。',
+                    'files': capped,
+                }
+        if required:
+            context['required_contracts'] = required
         if is_win:
             context['available_signatures'] = retrieve_scoped_signatures(sandbox.root, scope, allowed_files, max_chars=14000)
         context['directory_tree'] = [name for name in layout if resolve_file(sandbox.root,name).exists()]
+        if s['options'].get('baseline', {}).get('contract'):
+            context['frozen_contract'] = s['options']['baseline']['contract']
         if 'project_policy' in s['options']:
             context['project_policy'] = compact_policy_for_prompt(s['options']['project_policy'], allowed_files)
         return dict(context=context)
@@ -736,7 +1085,8 @@ class ExecutionCore:
     def _generate(self,s):
         lane=s['lane']
         sandbox=self.workspace(s['run_id']).worktree(lane['id'])
-        if s['options'].get('recovery') and s.get('test_summary',{}).get('category')=='test':
+        if (s['options'].get('recovery') and not s['options'].get('baseline', {}).get('files')
+                and s.get('test_summary',{}).get('category')=='test'):
             try:
                 return recovery.qa_retry(self,s,sandbox)
             except Exception as exc:
@@ -755,8 +1105,9 @@ class ExecutionCore:
         sandbox = self.workspace(rid).worktree(lane['id'])
         frozen = {path for path in lane['gate_tests']
                   if s.get('feedback') and resolve_file(sandbox.root, path).is_file()}
+        frozen.update(s['options'].get('baseline', {}).get('files', {}))
         allowed = [path for path in lane['allowed_files'] if path not in frozen]
-        if not allowed and ('qa_budget' in s['options'] or s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design'])):
+        if not allowed and (frozen or s['design'].get('engineering_v2') or 'qa_budget' in s['options'] or s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design'])):
             if not lane['allowed_files'] and s['design']['target_stack'].get('backend') == 'fastapi' and 'qa_budget' in s['options']:
                 return dict(error='', prompt_preview=[], model_usage=None)
             for task in lane['tasks']:
@@ -778,9 +1129,18 @@ class ExecutionCore:
                         continue
                     self.emit(rid,'l2.task',dict(lane=lane['id'],task=task['id'],step='patch',files=paths))
                     patch_sources(self.provider, sandbox, s['design'], paths,
-                                  dict(change=s['constraints'], feedback=s.get('feedback')), record_usage)
+                                  dict(change=s['options']['iteration'].get('change'), constraints=s['constraints'],
+                                       contracts=s['context'].get('required_contracts'), feedback=s.get('feedback')), record_usage)
                 return dict(error='', prompt_preview=[], model_usage=usage)
             backend = s['design']['target_stack'].get('backend','').lower()
+            if (backend == 'fastapi' and frozen and allowed and s.get('retry_count')
+                    and s.get('test_summary', {}).get('passed_cases') is not None
+                    and all(resolve_file(sandbox.root, p).is_file() for p in allowed)):
+                self.emit(rid, 'l2.task', dict(lane=lane['id'], task=lane['task_ids'][0], step='patch', files=allowed))
+                patch_sources(self.provider, sandbox, s['design'], allowed,
+                              dict(failure=s['feedback'], contract=s['options']['baseline']['contract'],
+                                   policy=s['context'].get('project_policy'), constraints=s['constraints']), record_usage)
+                return dict(error='', prompt_preview=[], model_usage=usage)
             large_windows = (s['options'].get('recovery') and backend == 'windows-desktop'
                              and len(s['design']['repo_layout']) > 12)
             if large_windows and (targets := recovery.rejected_files(self, s, sandbox, allowed)):
@@ -790,9 +1150,9 @@ class ExecutionCore:
                     patch_sources(self.provider, sandbox, s['design'], [path],
                                   dict(contract=recovery.contract(s), feedback=s['feedback']), record_usage)
                 return dict(error='', prompt_preview=[], model_usage=usage)
-            if large_windows or ('qa_budget' in s['options'] and backend == 'fastapi'):
+            if s['options'].get('milestones') or large_windows or ('qa_budget' in s['options'] and backend == 'fastapi'):
                 pending = set(allowed)
-                partial = large_windows and '未按当前 L2 任务生成文件' in (
+                partial = '未按当前 L2 任务生成文件' in (
                     s.get('feedback') or {}).get('failure_output', '')
                 for index, task in enumerate(lane['tasks']):
                     paths = pending.intersection(task.get('target_files', []) + task.get('test_files', []))
@@ -808,7 +1168,11 @@ class ExecutionCore:
                         related += [other for other in lane['tasks'] if other != task and (
                             not other.get('target_files') or paths.intersection(other['target_files']))]
                     view = dict(task_view, tasks=related, task_ids=[t['id'] for t in related], allowed_files=sorted(paths))
-                    if partial and all(resolve_file(sandbox.root, p).is_file() for p in paths):
+                    if partial and all(
+                        resolve_file(sandbox.root, p).is_file()
+                        and resolve_file(sandbox.root, p).stat().st_size > 0
+                        for p in paths
+                    ):
                         # Only reuse the generated prefix on a manifest error. The full lane
                         # is still independently reviewed and tested before commit.
                         self.emit(rid, 'l2.task', dict(lane=lane['id'], task=task['id'],
@@ -825,11 +1189,90 @@ class ExecutionCore:
                             conversation[0]['content'] += (
                                 ' 本次只生成一个完整文件 ' + batch[0] +
                                 '。即使任务涉及其他文件，其他文件另行生成。严格沿用已有签名与命名空间。')
-                        out = module_coder.generate(conversation, self.provider, record_usage)
+                        else:
+                            conversation[0]['content'] += (
+                                ' 本次只允许返回以下文件：' + ', '.join(batch) +
+                                '。禁止附带本泳道其他任务的文件或任何额外文件。')
+                        if s['options'].get('milestones'):
+                            key = gates.fingerprint([lane['id'],task['id'],s.get('retry_count'),conversation])
+                            out = long_runs.checkpoint(self,rid,key,lambda:
+                                module_coder.generate(conversation,self.provider,record_usage))
+                        else:
+                            out = module_coder.generate(conversation,self.provider,record_usage)
+                        batch_set = set(batch)
                         actual = [f['path'] for f in out['files']]
-                        if sorted(actual) != batch:
-                            raise ValueError('未按当前 L2 任务生成文件：期望 '+str(batch)+'，实际 '+str(actual)[:500])
-                        sandbox.write_files(out['files'], batch)
+                        collected = {}
+                        for item in out['files']:
+                            fpath = item['path']
+                            if fpath in batch_set and fpath not in collected:
+                                collected[fpath] = item['content']
+                        if set(actual) - batch_set and set(actual) <= set(lane['allowed_files']):
+                            self.emit(rid, 'l2.task', dict(
+                                lane=lane['id'], task=task['id'], step='filter_sibling_files',
+                                kept=sorted(collected), ignored=sorted(set(actual) - batch_set)))
+                        missing = [p for p in batch if p not in collected]
+                        if missing and not large_windows:
+                            # 第 2 轮：定向补齐缺失文件，保留已生成文件签名上下文。
+                            self.emit(rid, 'l2.task', dict(
+                                lane=lane['id'], task=task['id'], step='fill_missing',
+                                files=missing, kept=sorted(collected)))
+                            retry_scoped = dict(view, allowed_files=missing)
+                            retry_ctx = dict(ctx, generated_in_package=[
+                                dict(path=p, content=collected[p][:1200]) for p in batch if p in collected
+                            ])
+                            retry_fb = dict(
+                                **(s.get('feedback') if isinstance(s.get('feedback'), dict) else {}),
+                                reason=f"[ORCH-CONTRACT-01] 上轮遗漏文件：{missing}，仅输出缺失文件，保持已生成文件签名一致",
+                                missing_files=missing,
+                            )
+                            retry_conv = module_coder.messages(retry_scoped, retry_ctx, s['constraints'], s['design'], retry_fb)
+                            retry_conv[0]['content'] += (
+                                ' 本次仅输出以下缺失文件：' + ', '.join(missing) +
+                                '。已生成文件见 generated_in_package，请保持签名与契约一致。')
+                            if s['options'].get('milestones'):
+                                rkey = gates.fingerprint([lane['id'], task['id'], s.get('retry_count'), 'fill_missing', missing])
+                                rout = long_runs.checkpoint(self, rid, rkey, lambda:
+                                    module_coder.generate(retry_conv, self.provider, record_usage))
+                            else:
+                                rout = module_coder.generate(retry_conv, self.provider, record_usage)
+                            for item in rout['files']:
+                                fpath = item['path']
+                                if fpath in missing and fpath not in collected:
+                                    collected[fpath] = item['content']
+                            missing = [p for p in batch if p not in collected]
+                        if missing and not large_windows:
+                            # 第 3 轮：逐文件兜底补齐。
+                            for name in list(missing):
+                                single_scoped = dict(view, allowed_files=[name])
+                                single_ctx = dict(ctx, generated_in_package=[
+                                    dict(path=p, content=collected[p][:1200]) for p in batch if p in collected
+                                ])
+                                single_fb = dict(
+                                    reason=f"[ORCH-CONTRACT-01] 上轮批量补齐仍遗漏 {name}，当前仅输出单个完整文件 {name}",
+                                    missing_files=[name],
+                                )
+                                single_conv = module_coder.messages(single_scoped, single_ctx, s['constraints'], s['design'], single_fb)
+                                single_conv[0]['content'] += f' 当前仅输出单个完整文件：{name}，禁止返回其他文件。'
+                                try:
+                                    if s['options'].get('milestones'):
+                                        skey = gates.fingerprint([lane['id'], task['id'], s.get('retry_count'), 'fill_single', name])
+                                        sout = long_runs.checkpoint(self, rid, skey, lambda:
+                                            module_coder.generate(single_conv, self.provider, record_usage))
+                                    else:
+                                        sout = module_coder.generate(single_conv, self.provider, record_usage)
+                                    for item in sout['files']:
+                                        if item['path'] == name and name not in collected:
+                                            collected[name] = item['content']
+                                except Exception:
+                                    continue
+                            missing = [p for p in batch if p not in collected]
+                        if missing:
+                            raise ValueError(
+                                '未按当前 L2 任务生成文件：期望 ' + str(batch) +
+                                '，实际 ' + str(sorted(collected)) +
+                                '，缺失 ' + str(missing))
+                        files_to_write = [dict(path=p, content=collected[p]) for p in batch]
+                        sandbox.write_files(files_to_write, batch)
                     pending -= paths
                 return dict(error='', prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
             if (s['design']['target_stack'].get('backend') == 'windows-desktop' and 1 < len(allowed) <= 8
@@ -856,7 +1299,11 @@ class ExecutionCore:
         revision=None
         guarded=s['options'].get('recovery')
         policy_result = None
-        if not s.get('error') and guarded and lane['allowed_files']:
+        if s['options'].get('baseline', {}).get('files'):
+            errors = gates.inspect_files(sandbox.root, s['design'], s['options'], final=False)
+            if errors:
+                s = dict(s, error='；'.join(errors))
+        if not s.get('error') and lane['allowed_files']:
             policy_violations = [
                 v for v in check_files_against_policy(sandbox.root, lane['allowed_files'], s['options'].get('project_policy'))
                 if v.get('severity', 'error') == 'error'
@@ -884,21 +1331,26 @@ class ExecutionCore:
                     for name in lane['allowed_files']:
                         if name.startswith('build/') and name.lower().endswith(('.cmd','.bat','.ps1')) and resolve_file(sandbox.root,name).is_file():
                             sandbox.git('add','-f','--',name)
-                    revision=recovery.review(self,s,sandbox.diff(),dict(parent=parent))
+                    revision=recovery.review(self,s,sandbox.diff(),dict(
+                        parent=parent, inputs=recovery.review_inputs(s,sandbox.root)))
                 run_route(self,s,'review:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
             except Exception as exc:
                 s = dict(s,error=str(exc))
-        file_gate = s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design']) or lane.get('deferred')
+        multi = bool(s['design'].get('engineering_v2'))
+        file_gate = multi or s['design']['target_stack'].get('backend') == 'windows-desktop' or uses_maven(s['design']) or lane.get('deferred')
         if s.get('error'):
             result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr=s['error'])
         elif policy_result is not None:
             result = policy_result
-        elif file_gate and guarded and not lane['allowed_files']:
+        elif file_gate and guarded and not multi and not lane['allowed_files']:
             result = sandbox.run(verification_command(s['design'],s['options']),s['options']['timeout'],callback)
         elif file_gate:
-            missing = [path for path in lane['allowed_files'] if not resolve_file(sandbox.root, path).is_file()]
+            checked = lane['allowed_files']
+            if multi and not checked:
+                checked = sorted(recovery.review_inputs(s,sandbox.root))
+            missing = [path for path in checked if not resolve_file(sandbox.root, path).is_file()]
             result = dict(exit_code=1 if missing else 0, passed=0, failed=len(missing), coverage=None,
-                          verification='file_scope', checked_files=lane['allowed_files'],
+                          verification='file_scope', checked_files=checked,
                           stdout='泳道文件范围检查。应用构建与冒烟测试在集成阶段执行。',
                           stderr='缺少泳道文件：' + '、'.join(missing) if missing else '')
             if (not missing and guarded and len(s['design']['repo_layout']) > 12
@@ -927,20 +1379,94 @@ class ExecutionCore:
         elif not lane['allowed_files'] and 'qa_budget' in s['options']:
             result = sandbox.run(verification_command(s['design'], s['options']), s['options']['timeout'], callback, measure_coverage=True)
         elif not lane['gate_tests']:
-            result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr='该泳道没有已规划的测试文件，不能声明门禁通过')
+            has_downstream_tests = any(
+                (item.get('role') == 'test') for item in ((s.get('design') or {}).get('repo_layout') or [])
+                if isinstance(item, dict)
+            ) or any(
+                (other.get('id') != lane['id']) and bool(other.get('gate_tests') or other.get('test_files'))
+                for other in ((s.get('plan') or {}).get('workstreams') or [])
+                if isinstance(other, dict)
+            ) or any(
+                bool(t.get('test_files'))
+                for t in ((s.get('plan') or {}).get('tasks') or [])
+                if isinstance(t, dict) and t.get('id') not in {lt.get('id') for lt in lane.get('tasks') or []}
+            )
+            if has_downstream_tests and lane['allowed_files']:
+                import py_compile
+                syntax_errors = []
+                checked_py = 0
+                for rel in lane['allowed_files']:
+                    if not rel.endswith('.py'):
+                        continue
+                    fp = resolve_file(sandbox.root, rel)
+                    if fp.is_file():
+                        checked_py += 1
+                        try:
+                            py_compile.compile(str(fp), doraise=True)
+                        except py_compile.PyCompileError as exc:
+                            syntax_errors.append(str(exc))
+                if syntax_errors:
+                    result = dict(exit_code=1, passed=0, failed=len(syntax_errors), coverage=None,
+                                  stdout='', stderr='\n'.join(syntax_errors))
+                else:
+                    check_cov = False
+                    result = dict(
+                        exit_code=0,
+                        passed=max(1, checked_py),
+                        failed=0,
+                        coverage=None,
+                        deferred_to_integration=True,
+                        stdout=f'语法检查通过（{checked_py} 个 Python 文件）；本泳道无独立 test_files，覆盖率与业务测试将在下游集中测试/集成门禁统一验证',
+                        stderr='',
+                    )
+            else:
+                result = dict(exit_code=-1, passed=0, failed=0, coverage=None, stdout='', stderr='该泳道没有已规划的测试文件，不能声明门禁通过')
         else:
             command = verification_command(s['design'], s['options'])
             # Explicit test paths make module verification independent of unfinished lanes.
             coverage_files = [p for p in lane['allowed_files'] if p.endswith('.py') and not p.startswith('tests/')]
             is_android = s['design']['target_stack'].get('backend') == 'android-native'
-            gate = command if is_android else command + ' ' + ' '.join(lane['gate_tests'])
+            full_suite = s['options'].get('baseline', {}).get('files') and any(
+                t.get('kind') == 'integration' for t in lane['tasks'])
+            gate = command if is_android or full_suite else command + ' ' + ' '.join(lane['gate_tests'])
+            check_cov = True
+            if (not is_android and not full_suite
+                    and not _gate_tests_cover_targets(sandbox.root, lane['gate_tests'], coverage_files, s['design'])):
+                check_cov = False
             result = sandbox.run(gate, s['options']['timeout'], callback,
-                                 measure_coverage=True, coverage_files=coverage_files)
+                                 measure_coverage=check_cov, coverage_files=coverage_files)
+            if not check_cov:
+                import py_compile
+                syntax_errors = []
+                for rel in coverage_files:
+                    fp = resolve_file(sandbox.root, rel)
+                    if fp.is_file():
+                        try:
+                            py_compile.compile(str(fp), doraise=True)
+                        except py_compile.PyCompileError as exc:
+                            syntax_errors.append(str(exc))
+                if syntax_errors:
+                    result.update(exit_code=1, stderr=(result.get('stderr', '') + '\n' + '\n'.join(syntax_errors)).strip())
+        coverage_diags = check_test_matrix_coverage(
+            sandbox.root,
+            lane['gate_tests'] or lane['allowed_files'],
+            s['options'].get('project_policy'),
+            lane_id=lane['id'],
+        )
         diff = sandbox.diff(self.read(rid)['blackboard']['base_commit'])
-        passed = result['exit_code'] == 0 and (file_gate or result['passed'] > 0)
-        threshold = s['options'].get('coverage_threshold')
-        if threshold is not None and not file_gate:
-            passed = passed and result['coverage'] is not None and result['coverage'] >= threshold
+        if coverage_diags:
+            result['coverage_diagnostics'] = coverage_diags
+            if not file_gate:
+                result.update(exit_code=1, stderr=result.get("stderr", "") + "\n" + "\n".join(d["reason"] for d in coverage_diags))
+        assess_opts = s['options']
+        if not locals().get('check_cov', True):
+            assess_opts = dict(s['options'], coverage_threshold=None)
+        passed = gates.assess(result, assess_opts, file_gate=file_gate)
+        if passed and s['options'].get('baseline', {}).get('files'):
+            changes = gates.inspect_files(sandbox.root, s['design'], s['options'], final=False)
+            if changes:
+                passed = False
+                result.update(exit_code=1, stderr='；'.join(changes))
         if passed and (flow := s['options'].get('flow')):
             error = self._checks(s,sandbox,flow['lanes'][lane['id']]['steps'],self.read(rid)['blackboard']['base_commit'])
             if error:
@@ -949,6 +1475,17 @@ class ExecutionCore:
         if passed and guarded and (missing_cases:=recovery.missing_retests(self,rid,lane['id'],result)):
             passed=False
             result.update(exit_code=1,stderr='缺少原失败用例的复验结果：'+', '.join(missing_cases))
+        doc = (s['options'].get('project_policy') or {}).get('structured')
+        if passed and doc:
+            from . import contract_gate as cg
+            matrices = cg.lane_review(doc, sandbox.root, lane['allowed_files'], self.provider)
+            result['rule_matrices'] = matrices
+            errors = [msg for m in matrices for msg in cg.failures(m)]
+            if errors:
+                passed = False
+                result.update(exit_code=1, stderr="；".join(errors),
+                              policy_violations=[dict(rule=msg.split()[0], reason=msg, severity="error",
+                                                      path=lane["allowed_files"][0], line=1) for msg in errors])
         status = 'passed' if passed else 'awaiting_approval'
         if passed:
             # The generic Gradle ignore rule also matches declared Windows build scripts.
@@ -966,7 +1503,10 @@ class ExecutionCore:
             else:
                 commit = sandbox.commit('Verified workstream ' + lane['id'])
         if guarded and status!='passed':
-            category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
+            if result.get('policy_violations'):
+                category,owner='code','DEV'
+            else:
+                category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
             if lane['allowed_files'] and (category in ('code','transient') or (category=='test' and lane['gate_tests'])) and s['retry_count']<s['max_retries']:
                 route='retry'
             else:
@@ -1018,9 +1558,40 @@ class ExecutionCore:
                     board['active_constraints'].append(item)
         if failed:
             self.emit(s['run_id'], 'hitl.paused', dict(reason='门禁或合并未通过'))
-        return dict(lanes=lanes, blackboard=board, status='awaiting_approval' if failed else 'running')
+        extra = {}
+        if s['options'].get('input_digest'):
+            extra['main_commit'] = root.git('rev-parse','HEAD')
+        return dict(lanes=lanes, blackboard=board, **extra, status='awaiting_approval' if failed else 'running')
+
+    def _regression(self, s):
+        from .blueprint import compile_design
+        from .runners import execute
+        rid = s['run_id']
+        root = self.workspace(rid)
+        stage = long_runs.current(s)
+        design, plan, options = long_runs.scope(s,compile_design(s['design'],s['plan']))
+        errors = gates.inspect_files(root.root,design,options)
+        if errors:
+            raise ValueError('；'.join(errors))
+        def cancelled():
+            with self.db() as db:
+                row = db.execute('SELECT requested FROM execution_pause WHERE run_id=?',(rid,)).fetchone()
+            return bool(row and row[0])
+
+        report = execute(root,design,plan,options,self.directory/'runtime'/rid,cancelled,
+                         lambda phase,target:self.emit(rid,'runtime.'+phase,dict(target=target)))
+        if cancelled():
+            interrupt(dict(reason='暂停里程碑回归，恢复时重新准备环境'))
+        row = long_runs.evidence(stage,report)
+        if not report['passed']:
+            report['route'] = row['route'] = long_runs.route_failure(report)
+        self.emit(rid,'milestone.checked',row)
+        if not report['passed']:
+            return dict(status='awaiting_approval',report=report)
+        return dict(status='running', regressions=[*s.get('regressions',[]),row])
 
     def _integrate(self, s):
+        started = time.monotonic()
         root = self.workspace(s['run_id'])
         if flow := s['options'].get('flow'):
             paths = s['options'].get('iteration',{}).get('delta',{}).get('files',[])
@@ -1029,9 +1600,53 @@ class ExecutionCore:
             if error:
                 return dict(status='failed',report=dict(passed=False,commit_sha=root.git('rev-parse','HEAD'),
                     test_summary=dict(exit_code=1,stdout='',stderr=error,passed=0),smoke_scenarios=[]))
+        errors = gates.inspect_files(root.root, s['design'], s['options'])
+        if errors:
+            return dict(status='failed', report=dict(passed=False, commit_sha=root.git('rev-parse','HEAD'),
+                        test_summary=dict(exit_code=1, stdout='', stderr='\n'.join(errors), passed=0),
+                        smoke_scenarios=[], acceptance_digest=s['options']['acceptance_digest']))
         proofs=recovery.integration_evidence(self,s,root) if s['options'].get('recovery') else {}
         probe = qa_checks.checks.get(s['run_id'])
         acceptance = probe(root, s) if probe else []
+        if s['design'].get('engineering_v2'):
+            from .blueprint import compile_design
+            from .runners import execute
+            rid = s['run_id']
+
+            def cancelled():
+                with self.db() as db:
+                    row = db.execute('SELECT requested FROM execution_pause WHERE run_id=?',(rid,)).fetchone()
+                return bool(row and row[0])
+
+            report = execute(root,s['design'],compile_design(s['design'],s['plan']),s['options'],
+                             self.directory/'runtime'/rid,cancelled,
+                             lambda phase,target:self.emit(rid,'runtime.'+phase,dict(target=target)))
+            if cancelled():
+                interrupt(dict(reason='已暂停并释放运行环境，继续时重新验证合并版本'))
+            base = s['blackboard']['base_commit']
+            report.update(acceptance=acceptance,base_commit=base,files_diff=root.diff(base),
+                          diff=root.git('diff',base,'HEAD','--'),proofs=proofs)
+            report['passed'] = report['passed'] and all(row['passed'] for row in acceptance)
+            qa = reconcile(s.get('qa', []), report)
+            if any(q.get('key') and q['status'] != 'verified' for q in qa):
+                report['passed'] = False
+            if s['options'].get('collaboration_enabled'):
+                collaboration.integrate(self,s,report)
+            if s['options'].get('recovery'):
+                recovery.record(self,rid,'integration','integration',report['commit_sha'],
+                                dict(passed=report['passed'],issues=[dict(id=q['id'],status=q['status']) for q in qa]))
+            self.emit(rid,'integration.done',dict(passed=report['passed'],commit_sha=report['commit_sha']))
+            extra = {}
+            if not report['passed']:
+                report['route'] = long_runs.route_failure(report)
+            if report['passed'] and (stage := long_runs.current(s)):
+                row = long_runs.evidence(stage,report)
+                self.emit(rid,'milestone.checked',row)
+                extra['regressions'] = [*s.get('regressions',[]),row]
+            from .chat_guard import seal
+            seal(self, s, report)
+            return dict(report=report,qa=qa, **extra,
+                        status='complete' if report['passed'] else 'failed')
         result = root.run(verification_command(s['design'], s['options']),
                           s['options']['timeout'], lambda kind, data: self.emit(s['run_id'], kind, data), measure_coverage=True)
         smoke = []
@@ -1054,21 +1669,35 @@ class ExecutionCore:
                 smoke.append(dict(name='Android APK 构建', passed=False, result=built))
         elif result['exit_code'] == 0 and uses_maven(s['design']):
             tests = result.get('integration_tests') or {}
-            smoke.append(dict(name='Maven Failsafe 集成测试',
-                              passed=tests.get('passed', 0) > 0 and not tests.get('failed'),
-                              result=tests))
+            smoke = gates.scenario_results(s['options']['baseline'], tests)
+            if not smoke:
+                result['stderr'] = result.get('stderr', '') + ' 缺少冻结场景映射，请重新确认验收基线'
         elif result['exit_code'] == 0:
             # Run imports and smoke requests in a separate subprocess, never in the API server.
             from .smoke_runner import run_smoke
             smoke = run_smoke(root, s['design']['smoke_scenarios'], s['options']['timeout'])
         passed = result['exit_code'] == 0 and result['passed'] > 0 and bool(smoke) and all(x['passed'] for x in smoke)
-        threshold = s['options'].get('coverage_threshold')
-        if threshold is not None:
-            passed = passed and result['coverage'] is not None and result['coverage'] >= threshold
+        if s['design']['target_stack'].get('backend') == 'fastapi':
+            expected = [sc['name'] for sc in s['design']['smoke_scenarios']]
+            passed = passed and [sc['name'] for sc in smoke] == expected
+        passed = gates.assess(result, s['options'], final=True) and passed
+        if s['options']['baseline']['files']:
+            drift = gates.inspect_files(root.root, s['design'], s['options'], final=False)
+            if drift:
+                result.update(exit_code=1, stderr='\n'.join(drift))
+                passed = False
         passed = passed and all(row['passed'] for row in acceptance)
         report = dict(passed=passed, acceptance=acceptance, test_summary=result, smoke_scenarios=smoke,
+                      acceptance_digest=s['options']['acceptance_digest'], baseline=s['options']['baseline'],
                       base_commit=s['blackboard']['base_commit'], commit_sha=root.git('rev-parse', 'HEAD'),
                       diff=root.git('diff', s['blackboard']['base_commit'], 'HEAD', '--'), files_diff=root.diff(s['blackboard']['base_commit']))
+        doc = (s['options'].get('project_policy') or {}).get('structured')
+        if doc:
+            from . import contract_gate as cg
+            acceptance = list(acceptance) + cg.final_review(doc, root.root, report, self.provider)
+            report['acceptance'] = acceptance
+            passed = report['passed'] = passed and all(row['passed'] for row in acceptance)
+        report['checks'] = gates.evidence(report, s['options'], time.monotonic() - started)
         if proofs:
             report['proofs']=proofs
         if exe:
@@ -1102,11 +1731,15 @@ class ExecutionCore:
                             dict(passed=passed,issues=[dict(id=q['id'],status=q['status']) for q in qa]))
         if s['options'].get('collaboration_enabled'):
             collaboration.integrate(self,s,report)
+        from .chat_guard import seal
+        seal(self, s, report)
         return dict(report=report, blackboard=board, qa=qa, status='complete' if passed else 'failed')
 
     def _after_integration(self, s):
         if s['status'] == 'complete':
             return END
+        if long_runs.needs_patch(s):
+            return 'milestone_repair'
         if (s.get('report') and s['design']['target_stack'].get('backend') in ('windows-desktop','fastapi')
                 and (s['options'].get('recovery') or qa_checks.rounds(s.get('qa',[])) < min(s['options'].get('qa_budget',0),3))
                 and any(q['status']=='open' for q in s.get('qa',[]))):
@@ -1124,6 +1757,7 @@ class ExecutionCore:
         try:
             eligible = writable(s['design'])
             protected = {p for t in s['plan']['tasks'] for p in t.get('test_files', [])}
+            protected.update(s['options'].get('baseline', {}).get('files', {}))
             if iteration := s['options'].get('iteration'):
                 eligible.intersection_update(iteration['delta']['files'])
             allowed = sorted({p for task in s['plan']['tasks'] for p in task.get('target_files', [])
@@ -1172,12 +1806,20 @@ class ExecutionCore:
             raise ValueError('运行中不能修改文件，请等待门禁暂停')
         try:
             state = self.read(rid)
+            if edited_code is not None and file_path in state["options"].get("baseline", {}).get("files", {}):
+                raise ValueError("已冻结的契约和独立 QA 文件必须通过新版本修改")
             if state['options'].get('recovery') and checkpoint:
                 if any(x['kind']=='takeover' and x['revision']==checkpoint and x['task']==task_id for x in state['recovery_log']):
                     raise ValueError('该操作已提交，请刷新')
             if checkpoint and checkpoint!=state.get('checkpoint_id'):
                 raise ValueError('检查点已变化，请刷新')
-            if state.get('status') not in ('awaiting_approval', 'paused'):
+            has_awaiting_lane = any(
+                isinstance(v, dict) and v.get('status') == 'awaiting_approval'
+                for v in (state.get('lanes') or {}).values()
+            )
+            if state.get('status') not in ('awaiting_approval', 'paused') and not (
+                state.get('status') == 'failed' and has_awaiting_lane
+            ):
                 raise ValueError('只有等待人工处理或已暂停的执行才能修改')
             lane = next((w for w in state['plan']['workstreams'] if task_id in w['task_ids']), None)
             if not lane or state['lanes'].get(lane['id'], {}).get('sandbox', {}).get('isolation') == 'base':

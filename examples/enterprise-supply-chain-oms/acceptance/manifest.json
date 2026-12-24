@@ -1,0 +1,26 @@
+{
+  "cases": {
+    "REQ-OMS-01": "tests.test_auth::test_req_oms_01",
+    "REQ-OMS-02": "tests.test_e2e_oms::test_req_oms_02",
+    "REQ-OMS-03": "tests.test_catalog::test_req_oms_03",
+    "REQ-OMS-04": "tests.test_inventory::test_req_oms_04",
+    "REQ-OMS-05": "tests.test_orders::test_req_oms_05",
+    "REQ-OMS-06": "tests.test_orders::test_req_oms_06",
+    "REQ-OMS-07": "tests.test_orders::test_req_oms_07",
+    "REQ-OMS-08": "tests.test_orders::test_req_oms_08",
+    "REQ-OMS-09": "tests.test_audit::test_req_oms_09",
+    "REQ-OMS-10": "tests.test_e2e_oms::test_req_oms_10",
+    "令牌校验": "tests.test_auth::test_bearer_dependency",
+    "并发扣减": "tests.test_inventory::test_concurrent_debit",
+    "重启持久化": "tests.test_e2e_oms::test_restart"
+  },
+  "contract": [
+    "app.main 已挂载所有模块的 router，统一前缀 /api/v1。因此各模块 router=APIRouter() 不带前缀，路径如 /auth/register、/products、/orders。严禁重复前缀。",
+    "app.schemas 提供 Register、Login、Warehouse、Product、Adjust、Order、Item，全部直接用，不要自造字段。注册/创建仓库和产品/下单(含重放) 201，其余成功 200。返回扁平字段，列表统一为 {'items': [...]}。",
+    "app.auth 必须提供 current_user(authorization: str = Header(default=''))，返回包含 id, username, role 的 dict。其他路由 user: dict = Depends(current_user)，缺 token 或无效 401，无权 403。登录返回 access_token, token_type, username, role。采用标准库 PBKDF2 + 随机盐及 HMAC 签名带过期时间令牌，从环境变量读取 APP_SECRET_KEY，禁止外部依赖。",
+    "所有数据库访问使用 from app.db import transaction, now, audit；with transaction() as db 已 BEGIN IMMEDIATE，会自动提交/异常回滚，db.row_factory=sqlite3.Row，用 dict(row)，now() 为 UTC ISO 字符串。日期非空。所有 SQL 固定字面量，值使用 ? 占位。",
+    "每次成功写业务数据必须同一事务调用 audit(db, user['username'], action, entity_type, entity_id, before, after)，before/after 传字典，创建时 before 为 {}。action 严格用 warehouse, product, adjust, order, ship, cancel。审计列表返回所有原始字段，包括 before_json/after_json。审计写函数已在 app.db 实现。",
+    "下单只允许同买家重放同键。多商品逐项原子更新，超卖 409 INSUFFICIENT_STOCK；仅本人或 admin 取消，发货仅 admin 或 warehouse_ops。GET orders 对 buyer 只返回本人的。所有路由缺鉴权先 401。",
+    "管理台必须包含 auth/login、warehouses、products、inventory/alerts、orders、audit-logs 这些路径字面量和 Bearer，提供真实表单、操作及加载错误反馈，使用 textContent 渲染外部数据。"
+  ]
+}

@@ -1,0 +1,46 @@
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class Payload(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+
+class Login(Payload):
+    username: str = Field(min_length=1, max_length=80)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class Register(Login):
+    role: Literal["admin", "warehouse_ops", "buyer"]
+
+
+class Warehouse(Payload):
+    code: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    city: str
+
+
+class Product(Payload):
+    sku: str = Field(min_length=1)
+    name: str = Field(min_length=1)
+    unit_price_cents: int = Field(ge=0)
+    safety_stock: int = Field(ge=0)
+
+
+class Adjust(Payload):
+    warehouse_id: int
+    product_id: int
+    delta: int
+    reason: str
+
+
+class Item(Payload):
+    product_id: int
+    qty: int = Field(gt=0)
+
+
+class Order(Payload):
+    warehouse_id: int
+    idempotency_key: str = Field(min_length=1)
+    items: list[Item] = Field(min_length=1)

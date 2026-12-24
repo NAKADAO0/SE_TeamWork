@@ -73,6 +73,13 @@ def live_llm_env_ready() -> bool:
 
         opencode_base = os.environ.get("OPENCODE_BASE_URL", "").strip()
         return bool(opencode_base or resolve_opencode_bin())
+    if provider in ("claude", "claude-code"):
+        from .app.planner.providers import resolve_claude_bin
+        return bool(resolve_claude_bin())
+    if provider == "agy":
+        from .app.planner.providers import resolve_agy_bin
+
+        return bool(resolve_agy_bin())
     if provider not in ("", "deepseek", "openai", "http"):
         return False
     return all(bool(os.environ.get(k, "").strip()) for k in ("PM_BASE_URL", "PM_API_KEY", "PM_MODEL"))
@@ -268,6 +275,7 @@ def workflow_router(store, planner=None):
         }
 
     def run_job(jid: str, snapshot: dict[str, Any]):
+        from .studio.chat_ledger import Blocked
         try:
             with transaction(store) as db:
                 db.execute("UPDATE jobs SET state='running' WHERE id=?", (jid,))
@@ -282,16 +290,17 @@ def workflow_router(store, planner=None):
 
             if mode == "live_llm":
                 recovery = {}
-                if (os.getenv("STUDIO_CHAT_SANDBOX") == "1" and snapshot.get("proposal_handoff")
-                        and planner is None):
-                    with closing(store.connect()) as db:
-                        rows = db.execute(
-                            "SELECT id,snapshot,result FROM jobs WHERE state='invalid_output' "
-                            "AND json_extract(snapshot,'$.spec_ref.spec_id')=? ORDER BY rowid DESC LIMIT 4",
-                            (snapshot['spec_ref']['spec_id'],)).fetchall()
-                    recovery["rejected_plans"] = [
-                        (job, json.loads(result)) for job, saved, result in rows
-                        if json.loads(saved)==snapshot and result and json.loads(result).get("rejected_output")]
+                if snapshot.get("proposal_handoff") and planner is None:
+                    from .chat_mode import chat_enabled
+                    if chat_enabled():
+                        with closing(store.connect()) as db:
+                            rows = db.execute(
+                                "SELECT id,snapshot,result FROM jobs WHERE state='invalid_output' "
+                                "AND json_extract(snapshot,'$.spec_ref.spec_id')=? ORDER BY rowid DESC LIMIT 4",
+                                (snapshot['spec_ref']['spec_id'],)).fetchall()
+                        recovery["rejected_plans"] = [
+                            (job, json.loads(result)) for job, saved, result in rows
+                            if json.loads(saved)==snapshot and result and json.loads(result).get("rejected_output")]
                 outcome = plan_with_provider(
                     {**normalized_spec, "spec_id": snapshot["spec_ref"]["spec_id"], "version": snapshot["spec_ref"]["version"]}
                     if planner is None else raw_spec,
@@ -385,6 +394,11 @@ def workflow_router(store, planner=None):
                         jid,
                     ),
                 )
+        except Blocked as error:
+            with transaction(store) as db:
+                db.execute("UPDATE jobs SET state='failed',result=? WHERE id=?",
+                           (json.dumps(dict(error=error.args[0])), jid))
+            raise
         except Exception as error:
             msg = str(error) if isinstance(error, (ValueError, ProviderError)) else "规划服务不可用"
             with transaction(store) as db:
@@ -398,7 +412,8 @@ def workflow_router(store, planner=None):
         template = resolve_template(request.template_id or request.template_ref)
         if template is None or request.mode not in ("offline_rule", "live_llm", "fixture_replay"):
             raise HTTPException(422, "未知模板或生成模式")
-        if request.mode == "live_llm" and planner is None and not live_llm_env_ready():
+        from .app.planner.providers import chat_factory
+        if request.mode == "live_llm" and planner is None and not chat_factory.get() and not live_llm_env_ready():
             raise HTTPException(503, "实时 PM 尚未配置（请设置环境变量 PM_BASE_URL、PM_API_KEY、PM_MODEL）")
 
         with transaction(store) as db:

@@ -7,7 +7,7 @@ _LOCATION = re.compile(
     r'(?:\((?P<cs>\d+),\d+\)|:(?P<py>\d+)(?::\d+)?)'
     r'(?P<detail>[^\r\n]*)'
 )
-_CASE_TAG = re.compile(r'\[(?P<case>[A-Za-z0-9_-]{3,40})\]\s*(?P<msg>[^\r\n]+)')
+_CASE_TAG = re.compile(r'\[(?P<case>[A-Z]{2,10}(?:-[A-Z0-9]{1,16})+)\]\s*(?P<msg>[^\r\n]+)')
 
 _ADVICE = {
     'CS0103': '核对当前作用域、标识符拼写及上游定义，禁止新增同名占位实现。',
@@ -141,6 +141,10 @@ def reflect(result, comments, *, project_policy=None):
             diag['wrong_example'] = rules_by_id['PROJ-QA-01'].get('wrong_example', '')
         diagnostics.append(diag)
 
+    hint = ""
+    if '422' in text and re.search(r'"loc"\s*:\s*\[\s*"body"\s*\]', text):
+        hint = ("若契约没有请求体，检查路由及其依赖函数中的 dict 参数。身份必须由 "
+                "Depends(current_user) 注入，不能当作请求体，也不得跳过权限检查。")
     return dict(
         exit_code=result.get('exit_code'),
         timed_out=result.get('timed_out'),
@@ -149,5 +153,5 @@ def reflect(result, comments, *, project_policy=None):
         failure_output=text,
         human_comments=comments,
         instruction='修复实现以满足原验收，保留测试断言，不得以删测试/skip/xfail绕过失败。'
-                    '对照原诊断（含错误详细原因与正反例）逐条修改并复跑原失败用例及相关回归。',
+                    '对照原诊断（含错误详细原因与正反例）逐条修改并复跑原失败用例及相关回归。' + hint,
     )

@@ -1,0 +1,11 @@
+def test_req_oms_03(oms):
+    oms.seed()
+    oms.call("POST", "warehouses", 409, dict(code="A", name="Other", city="BJ"))
+    product = dict(sku="A1", name="Desk", unit_price_cents=4, safety_stock=0)
+    oms.call("POST", "products", 409, product)
+    oms.call("POST", "products", 403, dict(product, sku="A3"), "buyer")
+    oms.call("POST", "warehouses", 403, dict(code="B", name="Other", city="BJ"), "buyer")
+    for field in ("unit_price_cents", "safety_stock"):
+        oms.call("POST", "products", 422, dict(product, sku="A3", **{field: -1}))
+    assert [w["code"] for w in oms.call("GET", "warehouses")["items"]] == ["A"]
+    assert sorted(p["sku"] for p in oms.call("GET", "products")["items"]) == ["A1", "A2"]

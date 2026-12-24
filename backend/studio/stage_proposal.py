@@ -1,6 +1,7 @@
 """Render a specific saved roundtable artifact with its human review record."""
 from html import escape
 
+from .documents import parse_ui_acceptance_items
 from .prompts import LABELS
 
 
@@ -110,11 +111,6 @@ def detailed_design_html(state):
             sections.append(f"<li><strong>术语定义</strong>：<ul>{term_items}</ul></li>")
         sections.append("</ul>")
 
-        if doc.get("ui_acceptance"):
-            sections.append("<h2>设计 QA · 界面验收标准</h2>")
-            for item in doc["ui_acceptance"]:
-                sections.append(f"<h3>{escape(item['title'])}</h3><p>{escape(item['content'])}</p>")
-
         sections.append("<h2>2. 模块概述</h2><ul>")
         sections.append(f"<li><strong>职责范围</strong>：{escape(overview['scope'])}</li>")
         deps = overview.get("dependencies") or []
@@ -166,6 +162,26 @@ def detailed_design_html(state):
             if branches:
                 b_items = "".join(f"<li>{escape(b)}</li>" for b in branches)
                 sections.append(f"<p><strong>异常分支</strong>：</p><ul>{b_items}</ul>")
+
+        qa_rows = parse_ui_acceptance_items(doc.get("ui_acceptance") or [])
+        if qa_rows:
+            sections.append("<h2>设计 QA · 界面验收标准</h2>")
+            body_rows = "".join(
+                "<tr>"
+                f"<td><code>{escape(row['index'])}</code></td>"
+                f"<td>{escape(row['dimension'])}</td>"
+                f"<td>{escape(row['requirement'])}</td>"
+                f"<td>{escape(row['operation'])}</td>"
+                f"<td>{escape(row['expected'])}</td>"
+                f"<td>{'、'.join(f'<code>{escape(r)}</code>' for r in row['reqs']) if row['reqs'] else '-'}</td>"
+                "</tr>"
+                for row in qa_rows
+            )
+            sections.append(
+                "<table><thead><tr><th>编号</th><th>检查维度</th><th>验收要求</th>"
+                "<th>操作方法</th><th>预期结果</th><th>关联需求</th></tr></thead>"
+                f"<tbody>{body_rows}</tbody></table>"
+            )
 
         return (
             '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'

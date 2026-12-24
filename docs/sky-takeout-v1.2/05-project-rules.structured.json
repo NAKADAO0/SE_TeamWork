@@ -1,0 +1,1380 @@
+{
+  "schema_version": "sky-takeout-rules/2.0",
+  "project_name": "苍穹外卖 Web 系统",
+  "executor": "agy-cli",
+  "source_run_id": "RUN-9a5933f75a31",
+  "stack": {
+    "backend": "Python 3.11+ / FastAPI / stdlib sqlite3",
+    "frontend": "Vanilla HTML / CSS / JS SPA (no build step, same-origin /api/v1/**)",
+    "database": "SQLite (APP_DB_PATH env override, WAL, foreign_keys=ON, busy_timeout)",
+    "middleware": "none (no Redis / MySQL / MQ)"
+  },
+  "non_goals": [
+    "首版支付为受控模拟支付（支持参数模拟 success/failed/timeout），不对接真实第三方支付网关",
+    "首版不引入真实库存扣减",
+    "首版不承诺跨机分布式部署与多实例共享会话"
+  ],
+  "seed_data": [
+    {
+      "role": "admin",
+      "username": "admin",
+      "password": "admin123",
+      "note": "管理员账号，负责商家审核、启停、分类维护与审计查看"
+    },
+    {
+      "role": "merchant",
+      "username": "merchant1",
+      "password": "merchant123",
+      "note": "已过审（approved）且启用、营业中（open），含示例菜品"
+    },
+    {
+      "role": "merchant",
+      "username": "merchant2",
+      "password": "merchant123",
+      "note": "已过审（approved）且启用、营业中（open），用于跨店隔离验证"
+    },
+    {
+      "role": "merchant",
+      "username": "merchant3",
+      "password": "merchant123",
+      "note": "待审核（pending），供管理员审核流程演示"
+    },
+    {
+      "role": "customer",
+      "username": "customer1",
+      "password": "customer123",
+      "note": "顾客账号 1，用于点餐闭环验证"
+    },
+    {
+      "role": "customer",
+      "username": "customer2",
+      "password": "customer123",
+      "note": "顾客账号 2，用于跨用户 403 隔离验证"
+    }
+  ],
+  "workstreams": [
+    {
+      "id": "WP1",
+      "layer": "L0",
+      "title": "基座契约与静态门禁",
+      "depends_on": [],
+      "owned_files": [
+        "app/main.py",
+        "requirements.txt",
+        "pytest.ini",
+        "scripts/static_check.py"
+      ],
+      "gate_note": "冻结契约，下游泳道严禁修改"
+    },
+    {
+      "id": "WP2",
+      "layer": "L1",
+      "title": "鉴权审计与商家/管理端",
+      "depends_on": [
+        "WP1",
+        "WP3",
+        "WP4"
+      ],
+      "owned_files": [
+        "app/auth.py",
+        "app/audit.py",
+        "app/routers/auth.py",
+        "app/routers/merchant.py",
+        "app/routers/admin.py"
+      ],
+      "gate_note": "401/403 隔离、429 限流、停用实时生效、审计落库"
+    },
+    {
+      "id": "WP3",
+      "layer": "L1",
+      "title": "数据层与店铺/菜单/购物车",
+      "depends_on": [
+        "WP1"
+      ],
+      "owned_files": [
+        "app/db.py",
+        "app/routers/stores.py",
+        "app/routers/cart.py"
+      ],
+      "gate_note": "语法/静态检查通过；覆盖率推迟至 WP7/集成门禁统一校验"
+    },
+    {
+      "id": "WP4",
+      "layer": "L1",
+      "title": "订单与支付账本",
+      "depends_on": [
+        "WP3"
+      ],
+      "owned_files": [
+        "app/order_service.py",
+        "app/payment_service.py",
+        "app/routers/orders.py"
+      ],
+      "gate_note": "高风险审查：状态机、乐观锁、410 超时、403 先于写库、同事务退款"
+    },
+    {
+      "id": "WP6",
+      "layer": "L1",
+      "title": "三端单页前端",
+      "depends_on": [
+        "WP1"
+      ],
+      "owned_files": [
+        "static/index.html",
+        "static/styles.css",
+        "static/app.js"
+      ],
+      "gate_note": "UI 交互契约与无障碍走查通过"
+    },
+    {
+      "id": "WP7",
+      "layer": "L1",
+      "title": "测试基座与分层用例",
+      "depends_on": [
+        "WP1",
+        "WP2",
+        "WP3",
+        "WP4"
+      ],
+      "owned_files": [
+        "tests/conftest.py",
+        "tests/test_auth.py",
+        "tests/test_orders.py",
+        "tests/test_smoke.py",
+        "tests/test_static_check.py"
+      ],
+      "gate_note": "全量 pytest 通过，覆盖 SCEN-01~10"
+    },
+    {
+      "id": "WP8",
+      "layer": "L2",
+      "title": "集成门禁与端到端验收",
+      "depends_on": [
+        "WP6",
+        "WP7"
+      ],
+      "owned_files": [
+        "docs/acceptance-report.md"
+      ],
+      "gate_note": "final=True：分支覆盖率 >= 80%、静态安全 0 问题、冷启验证通过"
+    }
+  ],
+  "rules": [
+    {
+      "id": "ARCH-01",
+      "category": "architecture",
+      "severity": "blocker",
+      "workstream": "WP1",
+      "mapped_policy_ids": [
+        "SCOPE",
+        "PY-IMPL-01"
+      ],
+      "title": "零外部中间件技术栈与同源架构",
+      "requirement": "后端仅允许使用 Python 3.11+、FastAPI 与标准库 sqlite3；前端使用原生 HTML/CSS/JS 单页应用，无 Node 构建链，同源调用 /api/v1/**。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ARCH-01.1",
+          "given": "仓库依赖清单 requirements.txt 与源码目录 app/、static/",
+          "when": "检查依赖项并执行静态检查",
+          "then": "不引入 Redis、MySQL、PostgreSQL、Celery、RabbitMQ 等外部中间件；static/ 下为可直接被浏览器加载的原生 HTML/CSS/JS",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "requirements.txt 仅包含 FastAPI/Uvicorn/Pydantic/pytest/coverage 等必要包；前端无需 npm build 即可访问",
+          "verify_method": "static_inspection"
+        }
+      ]
+    },
+    {
+      "id": "ARCH-02",
+      "category": "architecture",
+      "severity": "blocker",
+      "workstream": "WP1",
+      "mapped_policy_ids": [
+        "SCOPE",
+        "TEST_GATE"
+      ],
+      "title": "app/main.py 严格路由挂载顺序与健康检查保护",
+      "requirement": "app/main.py 必须依次挂载：(1) /api/v1 业务 APIRouter（延迟导入，单模块缺失不影响基座启动）；(2) GET /health 探活路由（返回 200 {\"status\":\"ok\"}）；(3) /static 静态资源（自动建目录或 check_dir=False）；(4) GET /{full_path:path} SPA 回退（response_model=None，排除 api/、static/、docs、openapi、health，无 index.html 时返回 404 JSON）。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ARCH-02.1",
+          "given": "static/ 目录不存在的干净工作区",
+          "when": "导入 app.main 并请求 GET /health",
+          "then": "应用不抛 Directory does not exist 异常且不被 SPA 通配路由劫持",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "响应 JSON 严格等于 {\"status\": \"ok\"}",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "ARCH-02.2",
+          "given": "static/index.html 暂未创建",
+          "when": "请求任意前端路由如 GET /orders/1",
+          "then": "优雅返回 404 JSON 而非 500 或抛异常",
+          "expected_http_status": 404,
+          "state_or_ui_assertion": "响应体为合法 JSON 且含 detail 字段",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "ARCH-02.3",
+          "given": "static/index.html 已存在",
+          "when": "请求 GET /api/v1/nonexistent 与 GET /orders/1",
+          "then": "API 未命中返回 404 JSON，SPA 前端路由返回 200 index.html",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "GET /api/v1/nonexistent 返回 404 JSON；GET /orders/1 返回 text/html",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "ARCH-03",
+      "category": "architecture",
+      "severity": "blocker",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "PY-SEC-SQL-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "唯一数据库出口与原子事务上下文",
+      "requirement": "全项目仅允许 app/db.py 调用 sqlite3.connect()；支持 APP_DB_PATH 环境变量覆盖；启用 PRAGMA foreign_keys=ON、WAL、busy_timeout；提供 transaction() 上下文（BEGIN IMMEDIATE → COMMIT / 异常 ROLLBACK）。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ARCH-03.1",
+          "given": "全量 app/ 源码",
+          "when": "运行 python scripts/static_check.py security",
+          "then": "除 app/db.py 外 0 处 sqlite3.connect( 调用，0 处 SQL 字符串拼接",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "static_check 退出码为 0",
+          "verify_method": "static_check"
+        },
+        {
+          "ac_id": "ARCH-03.2",
+          "given": "在 transaction() 内执行写入后抛出运行时异常",
+          "when": "重新查询目标表",
+          "then": "事务自动 ROLLBACK，表内无脏写入",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "写入前与异常后记录数及字段值完全一致",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "ARCH-04",
+      "category": "architecture",
+      "severity": "error",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "金额整型「分」与 ISO-8601 时间规范",
+      "requirement": "菜品单价、购物车小计、订单总额与快照单价一律以整型「分」存储与计算，严禁浮点数金额误差；所有时间戳统一使用 ISO-8601 字符串。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ARCH-04.1",
+          "given": "数据库 schema 与下单/菜单 API 返回体",
+          "when": "读取 price、total_amount、unit_price_snapshot、amount 与 created_at、pay_expire_at",
+          "then": "金额字段类型为 INTEGER 且前端正确格式化为元（保留 2 位小数）；时间字段可被 datetime.fromisoformat 解析",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "多件菜品求和无 0.1+0.2 浮点偏差",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "AUTH-01",
+      "category": "auth_security",
+      "severity": "blocker",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01"
+      ],
+      "title": "账号注册与 PBKDF2 加盐密码哈希",
+      "requirement": "POST /api/v1/auth/register 默认创建 customer 角色账号，校验用户名非空且唯一、密码长度合规；使用 PBKDF2-HMAC-SHA256 + 随机盐哈希存储。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "AUTH-01.1",
+          "given": "未注册的合法用户名与密码",
+          "when": "调用 POST /api/v1/auth/register",
+          "then": "注册成功并写入 users 表，role 为 customer，password_hash 非明文",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "数据库中 password_hash 不等于明文且包含盐值结构；响应体不含 password_hash",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "AUTH-01.2",
+          "given": "已存在的用户名",
+          "when": "再次调用 POST /api/v1/auth/register",
+          "then": "拒绝重复注册",
+          "expected_http_status": 409,
+          "state_or_ui_assertion": "users 表该用户名记录数仍为 1",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "AUTH-02",
+      "category": "auth_security",
+      "severity": "blocker",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01"
+      ],
+      "title": "HMAC-SHA256 登录鉴权与连续失败限流",
+      "requirement": "POST /api/v1/auth/login 使用环境变量 AUTH_TOKEN_SECRET 签发 HMAC-SHA256 Token；连续登录失败触发限流返回 429；禁用账号或停用商家登录返回 403。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "AUTH-02.1",
+          "given": "有效账号凭证",
+          "when": "调用 POST /api/v1/auth/login 及随后携带 Token 调用 GET /api/v1/auth/me",
+          "then": "返回可用 Token 与当前用户信息（含 role、merchant_id，不含密码字段）",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "响应体无 password/password_hash 字段",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "AUTH-02.2",
+          "given": "同一账号连续提交错误密码超过阈值",
+          "when": "继续调用 POST /api/v1/auth/login",
+          "then": "触发限流拒绝请求",
+          "expected_http_status": 429,
+          "state_or_ui_assertion": "返回明确限流错误提示",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "AUTH-02.3",
+          "given": "enabled=0 的禁用账号或所属商家已停用",
+          "when": "使用正确密码调用 POST /api/v1/auth/login",
+          "then": "拒绝签发 Token",
+          "expected_http_status": 403,
+          "state_or_ui_assertion": "不返回有效 access_token",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "AUTH-03",
+      "category": "auth_security",
+      "severity": "blocker",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "TEST_GATE"
+      ],
+      "title": "未认证 401 与公开白名单边界",
+      "requirement": "除 /health、/api/v1/auth/login、/api/v1/auth/register、/api/v1/stores*、/api/v1/categories 与静态资源外，所有受保护接口未携带或携带伪造/过期 Token 必须返回 401。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "AUTH-03.1",
+          "given": "未携带 Authorization Header 或携带被篡改的 Token",
+          "when": "请求 GET /api/v1/orders、POST /api/v1/cart/items、GET /api/v1/merchant/orders、GET /api/v1/admin/merchants",
+          "then": "全部拒绝访问并返回 401",
+          "expected_http_status": 401,
+          "state_or_ui_assertion": "错误体含可机读错误码或 detail，无业务数据泄露",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "AUTH-04",
+      "category": "auth_security",
+      "severity": "blocker",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01"
+      ],
+      "title": "三角色越权与跨用户/跨店数据隔离（403 + 审计）",
+      "requirement": "顾客不得访问商家/管理端接口，商家不得访问管理端或操作其他商家订单/菜品，顾客不得读取或操作他人订单/购物车。越权一律返回 403 并写入 audit_logs。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "AUTH-04.1",
+          "given": "customer1 Token",
+          "when": "调用 POST /api/v1/admin/merchants/1/review 或 GET /api/v1/orders/{customer2_order_id}",
+          "then": "返回 403 且 audit_logs 新增一条拒绝记录",
+          "expected_http_status": 403,
+          "state_or_ui_assertion": "audit_logs 记录 actor_user_id、actor_role、action、result='denied/forbidden'",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "AUTH-04.2",
+          "given": "merchant1 Token",
+          "when": "操作 merchant2 归属的订单或菜品",
+          "then": "返回 403 且目标数据未被修改",
+          "expected_http_status": 403,
+          "state_or_ui_assertion": "目标订单状态与菜品字段保持写前值",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "AUTH-05",
+      "category": "auth_security",
+      "severity": "blocker",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "停用商家后旧 Token 实时失效",
+      "requirement": "管理员停用商家后，商家鉴权依赖必须实时查库校验 merchants.enabled=1，不得仅依赖 Token 载荷。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "AUTH-05.1",
+          "given": "merchant1 已持有有效 Token",
+          "when": "管理员调用 toggle 将 merchant1 停用后，merchant1 再调用 /api/v1/merchant/orders",
+          "then": "请求立即被拦截返回 403",
+          "expected_http_status": 403,
+          "state_or_ui_assertion": "无需重新登录或等待 Token 过期即刻生效",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-01",
+      "category": "customer",
+      "severity": "error",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "公开店铺列表搜索与审核/启用过滤",
+      "requirement": "GET /api/v1/stores 支持关键词搜索，仅返回 review_status='approved' 且 enabled=1 的店铺；GET /api/v1/stores/{id} 返回店铺详情及营业状态 open/closed。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-01.1",
+          "given": "存在 approved/enabled=1 的 merchant1、pending 的 merchant3 及已停用的商家",
+          "when": "调用 GET /api/v1/stores",
+          "then": "仅返回 merchant1/merchant2 等已过审且启用的店铺，不包含 pending 或停用店铺",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "返回列表每一项均满足 review_status=='approved' 且 enabled==1",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-01.2",
+          "given": "店铺名称包含「川菜」",
+          "when": "调用 GET /api/v1/stores?q=川菜（或关键词参数）",
+          "then": "精确过滤返回匹配店铺",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "返回结果仅含命中关键词的店铺",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-02",
+      "category": "customer",
+      "severity": "error",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "菜单与全局分类查询（下架过滤）",
+      "requirement": "GET /api/v1/stores/{store_id}/menu 按分类返回该店在售菜品（on_sale=1）；GET /api/v1/categories 返回启用中的全局分类。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-02.1",
+          "given": "商家下架了某道菜品（on_sale=0）",
+          "when": "顾客调用 GET /api/v1/stores/{store_id}/menu",
+          "then": "该下架菜品不再作为可点单商品出现",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "菜单可点列表中不包含 on_sale=0 的 dish_id",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-03",
+      "category": "customer",
+      "severity": "error",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "购物车增删改查、店铺隔离与数量边界（1~99）",
+      "requirement": "cart_items 以 (user_id, store_id, dish_id, spec) 复合唯一；数量严格限制 1~99；跨店加购返回 409；下架菜品或打烊/停用店铺加购返回 400。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-03.1",
+          "given": "顾客购物车已有店铺 1 的菜品",
+          "when": "调用 POST /api/v1/cart/items 添加店铺 2 的菜品",
+          "then": "拒绝混店加购并返回 409",
+          "expected_http_status": 409,
+          "state_or_ui_assertion": "购物车仍仅包含店铺 1 的原有条目",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-03.2",
+          "given": "任意在售菜品",
+          "when": "提交 quantity=0、quantity=-1 或 quantity=100",
+          "then": "拒绝并返回 400",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "cart_items 表记录未变或数量不超过 99",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-03.3",
+          "given": "菜品 on_sale=0 或店铺 business_status='closed'",
+          "when": "调用 POST /api/v1/cart/items",
+          "then": "拒绝加购并返回 400",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "cart_items 无新增记录",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-04",
+      "category": "customer",
+      "severity": "blocker",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01",
+        "TEST_GATE"
+      ],
+      "title": "下单原子校验（失败零落库）与幂等键",
+      "requirement": "POST /api/v1/orders 必须校验地址与联系方式非空、购物车非空、全部菜品在售且店铺营业并启用；任一失败返回 400 且 orders/order_items 零写入；重复 idempotency_key 返回 409。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-04.1",
+          "given": "地址为空、购物车为空或含下架菜品",
+          "when": "调用 POST /api/v1/orders",
+          "then": "返回 400 且不产生订单或订单明细",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "orders 表与 order_items 表 COUNT 均与请求前完全相同",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-04.2",
+          "given": "同一 idempotency_key 已成功创建订单",
+          "when": "使用相同 idempotency_key 再次提交 POST /api/v1/orders",
+          "then": "返回 409 且不重复创建订单",
+          "expected_http_status": 409,
+          "state_or_ui_assertion": "orders 表对应幂等键记录数严格为 1",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-05",
+      "category": "customer",
+      "severity": "blocker",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "订单菜品与价格快照不可变 + 初始状态与清车",
+      "requirement": "下单成功时将菜品名、单价（分）、规格、数量冻结写入 order_items；初始 status='pending_pay'，pay_expire_at=created_at+15min，并在同一事务清空该店购物车。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-05.1",
+          "given": "顾客按 2800 分单价下单菜品 A",
+          "when": "下单后商家将菜品 A 改价为 3800 分并下架，顾客再查该订单详情",
+          "then": "订单明细仍显示原名称与 unit_price_snapshot=2800，total_amount 不变",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "下单后该店 cart_items 为空；order.status=='pending_pay'；pay_expire_at 比 created_at 晚 15 分钟",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-06",
+      "category": "customer",
+      "severity": "blocker",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "模拟支付先鉴权后写库 + 超时 410 + 幂等 409 + 失败重试",
+      "requirement": "POST /api/v1/orders/{order_id}/pay 必须先校验 404 与 403 归属权，严禁在 403 前执行惰性超时写库；超时（含此前已因超时取消）返回 410；重复回调返回 409；模拟失败保持 pending_pay 允许重试。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-06.1",
+          "given": "customer1 的已过期 pending_pay 订单",
+          "when": "customer2 发起 POST /api/v1/orders/{id}/pay",
+          "then": "返回 403 且订单状态未被该越权请求改为 cancelled",
+          "expected_http_status": 403,
+          "state_or_ui_assertion": "数据库中 order.status 仍为 pending_pay",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-06.2",
+          "given": "pay_expire_at 已过期的订单，且此前已通过订单详情触发惰性取消为 cancelled",
+          "when": "订单本人调用 POST /api/v1/orders/{id}/pay",
+          "then": "统一返回 410（非 400）",
+          "expected_http_status": 410,
+          "state_or_ui_assertion": "cancel_reason='支付超时自动取消'，payments 无新增 success 记录",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-06.3",
+          "given": "pending_pay 订单",
+          "when": "首次 result='success' 支付后，再次调用支付接口",
+          "then": "首次 200（转 pending_accept）；二次回调 409",
+          "expected_http_status": 409,
+          "state_or_ui_assertion": "payments 表仅 1 条 success 记录，orders.status 保持 pending_accept",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-06.4",
+          "given": "pending_pay 订单",
+          "when": "传入 result='failed' 模拟支付失败",
+          "then": "订单仍保持 pending_pay，随后可用 result='success' 重新支付成功",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "失败后 status=='pending_pay'，二次成功支付后 status=='pending_accept'",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-07",
+      "category": "customer",
+      "severity": "error",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "本人订单列表/详情查询与惰性超时检查",
+      "requirement": "GET /api/v1/orders 与 GET /api/v1/orders/{id} 仅返回本人订单（他人 403），读取时触发本人 pending_pay 订单的惰性超时取消，并返回 4 节点进度信息。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-07.1",
+          "given": "本人存在 pay_expire_at 已过期的 pending_pay 订单",
+          "when": "调用 GET /api/v1/orders/{id}",
+          "then": "响应中 status 更新为 cancelled 且包含 cancel_reason='支付超时自动取消'",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "持久化状态同步变更为 cancelled",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-08",
+      "category": "customer",
+      "severity": "blocker",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "顾客取消订单与已支付同事务退款",
+      "requirement": "POST /api/v1/orders/{id}/cancel：pending_pay 取消直接置 cancelled；pending_accept 取消须同事务将 payments.status 置为 refunded；accepted 及之后拒绝取消返回 400 STATE_INVALID。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-08.1",
+          "given": "已支付待接单（pending_accept）订单",
+          "when": "顾客调用 POST /api/v1/orders/{id}/cancel",
+          "then": "返回 200，订单转 cancelled 且同事务将 payments.status 置为 refunded",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "orders.status=='cancelled' 且 payments.status=='refunded'",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "CUST-08.2",
+          "given": "已接单（accepted）或配送中（delivering）订单",
+          "when": "顾客调用取消接口",
+          "then": "返回 400 且 code='STATE_INVALID'",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "订单与支付记录状态均保持不变",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "CUST-09",
+      "category": "customer",
+      "severity": "error",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "顾客确认收货完成订单",
+      "requirement": "配送中（delivering）订单允许订单本人确认收货，状态流转至 completed。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "CUST-09.1",
+          "given": "delivering 状态的本人订单",
+          "when": "调用确认收货接口",
+          "then": "订单状态变为 completed 且终态不可再变更",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "orders.status=='completed'",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "MERCH-01",
+      "category": "merchant",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01"
+      ],
+      "title": "商家店铺信息与营业/打烊切换（本店隔离）",
+      "requirement": "GET/PATCH /api/v1/merchant/store 仅允许操作本人关联店铺，支持 open/closed 营业状态切换。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "MERCH-01.1",
+          "given": "merchant1 将店铺切换为 closed",
+          "when": "顾客查询该店详情或下单",
+          "then": "详情显示 closed，加购/下单被拒绝返回 400",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "merchants.business_status=='closed'",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "MERCH-02",
+      "category": "merchant",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "商家菜品 CRUD 与上下架实时联动",
+      "requirement": "GET/POST/PATCH/DELETE /api/v1/merchant/dishes 管理本店菜品，支持 on_sale 0/1 切换；下架后顾客菜单立即过滤且不可加购下单。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "MERCH-02.1",
+          "given": "merchant1 将本店某菜品 PATCH on_sale=0",
+          "when": "顾客查询菜单并尝试用该菜品下单",
+          "then": "菜单不含该菜品，下单返回 400 且 orders 表无新增",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "dishes.on_sale==0",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "MERCH-03",
+      "category": "merchant",
+      "severity": "blocker",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01",
+        "PY-IMPL-01"
+      ],
+      "title": "订单状态机白名单与非法流转触库前拦截",
+      "requirement": "POST /api/v1/merchant/orders/{id}/transition 仅允许：pending_accept→accepted、pending_accept→cancelled（拒单）、accepted→delivering、delivering→completed；跳级、回退与终态再流转必须在触库前返回 400 且 code='STATE_INVALID'。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "MERCH-03.1",
+          "given": "pending_accept 订单",
+          "when": "依次执行 accept → deliver → complete",
+          "then": "均返回 200 且状态依次推进为 accepted → delivering → completed",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "数据库状态严格按顺序变化",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "MERCH-03.2",
+          "given": "任意订单处于 pending_accept / delivering / completed / cancelled",
+          "when": "尝试 pending_accept→delivering、delivering→accepted 或对 completed/cancelled 再流转",
+          "then": "返回 400 且响应包含 code='STATE_INVALID'",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "orders.status 保持写前值",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "MERCH-04",
+      "category": "merchant",
+      "severity": "blocker",
+      "workstream": "WP4",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "拒单必填原因、同事务退款与并发乐观锁",
+      "requirement": "拒单 action 必须提供非空 reason 并写入 cancel_reason，已支付订单同事务将 payments.status 置为 refunded；状态更新必须使用 WHERE id=? AND status=? 乐观锁，rowcount==0 返回 409。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "MERCH-04.1",
+          "given": "pending_accept 订单",
+          "when": "拒单时 reason 为空字符串或仅空白",
+          "then": "返回 400 且订单状态不变",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "orders.status 仍为 pending_accept",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "MERCH-04.2",
+          "given": "pending_accept 订单",
+          "when": "填写非空 reason 提交拒单",
+          "then": "返回 200，orders.status='cancelled'，cancel_reason 落库且 payments.status='refunded'",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "orders.cancel_reason 与传入一致，payments.status=='refunded'",
+          "verify_method": "pytest"
+        },
+        {
+          "ac_id": "MERCH-04.3",
+          "given": "并发场景下订单 status 已被另一请求变更",
+          "when": "携带过期预期状态的更新请求执行 UPDATE WHERE id=? AND status=?",
+          "then": "返回 409 且不覆盖新状态",
+          "expected_http_status": 409,
+          "state_or_ui_assertion": "orders.status 保持先提交事务的状态",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "MERCH-05",
+      "category": "merchant",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "商家看板与已完成订单统计口径",
+      "requirement": "GET /api/v1/merchant/orders 仅返回本店订单并按状态分列；GET /api/v1/merchant/stats 仅统计本店 completed 订单数与销售额，取消/拒单不计入。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "MERCH-05.1",
+          "given": "本店有 1 笔 completed（2800 分）和 1 笔 cancelled（5000 分）订单",
+          "when": "调用 GET /api/v1/merchant/stats",
+          "then": "已完成订单数计数仅含 completed，销售额仅含 2800 分",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "cancelled/pending_pay 订单不计入销售额",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-01",
+      "category": "admin",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "商家入驻审核（通过/驳回 + 理由 + 审计）",
+      "requirement": "GET /api/v1/admin/merchants 列出全部商家；POST /api/v1/admin/merchants/{id}/review 支持 approve/reject（驳回须填 reject_reason）并写入 audit_logs。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ADMIN-01.1",
+          "given": "merchant3 当前 review_status='pending'",
+          "when": "admin 调用 review 审核通过",
+          "then": "返回 200，review_status 变为 approved 且顾客端 /api/v1/stores 立即可见 merchant3",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "audit_logs 新增对应审核日志",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-02",
+      "category": "admin",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01",
+        "PROJ-STATE-01"
+      ],
+      "title": "商家启停联动与审计落库",
+      "requirement": "POST /api/v1/admin/merchants/{id}/toggle 切换 enabled=0/1；停用后顾客端立即可见下线，商家端已有 Token 实时返回 403，操作写入 audit_logs。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ADMIN-02.1",
+          "given": "merchant1 当前启用",
+          "when": "admin 调用 toggle 停用 merchant1",
+          "then": "返回 200，GET /api/v1/stores 不再返回 merchant1，merchant1 调用后台接口返回 403",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "merchants.enabled==0 且 audit_logs 含启停记录",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-03",
+      "category": "admin",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "全局分类维护 CRUD",
+      "requirement": "GET/POST/PATCH /api/v1/admin/categories 支持新增、编辑、启停全局分类。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ADMIN-03.1",
+          "given": "admin Token",
+          "when": "新增分类后再停用该分类",
+          "then": "管理端列表可见停用状态，顾客公开 /api/v1/categories 不再返回停用分类",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "categories.enabled 状态持久化正确",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "ADMIN-04",
+      "category": "admin",
+      "severity": "error",
+      "workstream": "WP2",
+      "mapped_policy_ids": [
+        "PROJ-SEC-01"
+      ],
+      "title": "平台统计与审计日志查询",
+      "requirement": "GET /api/v1/admin/stats 与 GET /api/v1/admin/audit-logs 仅允许 admin 访问，展示平台核心概览与敏感/越权操作日志。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "ADMIN-04.1",
+          "given": "已发生审核、启停或越权 403 操作",
+          "when": "admin 调用 GET /api/v1/admin/audit-logs",
+          "then": "返回包含 actor_user_id、actor_role、action、target_type、target_id、result、created_at 的完整记录",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "非 admin 调用返回 403",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "DB-01",
+      "category": "data_model",
+      "severity": "blocker",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "9 张核心业务表幂等建表",
+      "requirement": "app/db.py 必须使用 CREATE TABLE IF NOT EXISTS 幂等初始化 users、merchants、categories、dishes、cart_items、orders、order_items、payments、audit_logs 共 9 张表。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "DB-01.1",
+          "given": "全新的临时 SQLite 数据库文件",
+          "when": "连续执行两次数据库初始化",
+          "then": "9 张表全部存在且无重复建表异常",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "sqlite_master 中包含全部 9 张表名",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "DB-02",
+      "category": "data_model",
+      "severity": "blocker",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "唯一索引与幂等约束完备",
+      "requirement": "必须建立 users.username UNIQUE、orders.order_no UNIQUE、orders.idempotency_key UNIQUE、payments.idempotency_key UNIQUE 及 cart_items(user_id,store_id,dish_id,spec) 复合唯一索引。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "DB-02.1",
+          "given": "已初始化的 SQLite 数据库",
+          "when": "查询索引并尝试直接插入重复唯一键",
+          "then": "SQLite 抛出 IntegrityError 拦截脏写入",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "全部 5 类 UNIQUE 约束均生效",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "DB-03",
+      "category": "data_model",
+      "severity": "error",
+      "workstream": "WP3",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "幂等种子数据初始化",
+      "requirement": "应用启动时幂等写入 admin、merchant1/2/3、customer1/2、全局分类与示例菜品；多次重启不重复插入。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "DB-03.1",
+          "given": "已初始化并含种子数据的数据库",
+          "when": "再次调用初始化并重启应用",
+          "then": "users、merchants、dishes 记录数保持不变，演示账号可正常登录",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "各表行数无翻倍现象",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "UI-01",
+      "category": "ui_ux",
+      "severity": "error",
+      "workstream": "WP6",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "首屏信息密度与无横向溢出（1280px）",
+      "requirement": "1280px 宽下，店铺列表页首屏须同时可见顶部导航、H1「选择店铺」及至少 2 行店铺卡片且不截断；菜单页首屏须可见分类栏与至少 3 行菜品及加购控件。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "UI-01.1",
+          "given": "桌面 1280×800 视口加载首页与菜单页",
+          "when": "数据加载完成后观察首屏",
+          "then": "无横向滚动条、无文字截断或骨架屏尺寸跳动",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "document.documentElement.scrollWidth <= window.innerWidth",
+          "verify_method": "manual_or_browser_check"
+        }
+      ]
+    },
+    {
+      "id": "UI-02",
+      "category": "ui_ux",
+      "severity": "error",
+      "workstream": "WP6",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "文字对比度与状态冗余提示",
+      "requirement": "正文、价格 #DC2626 与错误文案 13px/#DC2626 对比度 >= 4.5:1；禁用/下架态须同时有「已下架/禁用」文字或图标提示；已取消订单详情顶部渲染红色横幅「已取消：{原因}」；终态无操作按钮。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "UI-02.1",
+          "given": "查看 cancelled 状态的订单详情页",
+          "when": "renderOrderDetailPage 渲染完成后",
+          "then": "顶部显示红色横幅「已取消：{原因}」，且不显示取消/支付/收货等操作按钮",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "存在取消原因横幅文本且操作按钮数量为 0",
+          "verify_method": "manual_or_browser_check"
+        }
+      ]
+    },
+    {
+      "id": "UI-03",
+      "category": "ui_ux",
+      "severity": "error",
+      "workstream": "WP6",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "键盘焦点可达性、数量上限与弹窗交互",
+      "requirement": "Tab 顺序与视觉一致并有 2px #2563EB 焦点环；数量=99 时「+」禁用并提示「单菜品最多 99 份」；拒单/取消确认框支持 Esc 关闭且空值提交聚焦红字校验；待接单取消确认框须提示「已支付将标记退款模拟」；配送中订单显示「确认收货」按钮。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "UI-03.1",
+          "given": "待接单（pending_accept）订单详情页",
+          "when": "点击「取消订单」",
+          "then": "弹出确认框并明确提示已支付将标记退款模拟；按 Esc 可关闭弹窗不发请求",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "确认后才调用 POST /api/v1/orders/{id}/cancel",
+          "verify_method": "manual_or_browser_check"
+        },
+        {
+          "ac_id": "UI-03.2",
+          "given": "商家订单看板打开拒单确认框",
+          "when": "reason 留空直接点击提交",
+          "then": "自动聚焦文本框并显示 13px 红色校验文案，不发起非法请求",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "订单状态未变，焦点停留在 reason 输入框",
+          "verify_method": "manual_or_browser_check"
+        }
+      ]
+    },
+    {
+      "id": "UI-04",
+      "category": "ui_ux",
+      "severity": "warning",
+      "workstream": "WP6",
+      "mapped_policy_ids": [
+        "SCOPE"
+      ],
+      "title": "窗口缩小与 200% 缩放响应式适配",
+      "requirement": "1024px 宽或 200% 缩放时，店铺列表降为单列、分类栏折叠为横向标签、看板降为单列堆叠；主按钮尺寸 >= 36×36px 且不溢出重叠。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "UI-04.1",
+          "given": "1024px 宽视口（或浏览器 200% 缩放）",
+          "when": "依次浏览店铺列表、菜单页、商家订单看板",
+          "then": "单列布局清晰，所有主按钮可点击且无遮挡",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "主按钮宽和高均 >= 36px",
+          "verify_method": "manual_or_browser_check"
+        }
+      ]
+    },
+    {
+      "id": "UI-05",
+      "category": "ui_ux",
+      "severity": "error",
+      "workstream": "WP6",
+      "mapped_policy_ids": [
+        "PROJ-STATE-01"
+      ],
+      "title": "前端表单与并发错误恢复体验",
+      "requirement": "下单地址为空失败时保留已填内容并聚焦报错字段；重复支付不改变订单计数；并发状态冲突时卡片原位不动并弹出错误 Toast + 刷新按钮。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "UI-05.1",
+          "given": "下单表单已填写联系方式但地址为空",
+          "when": "点击提交订单",
+          "then": "显示字段下方红字错误、焦点移至地址框、联系方式内容保留且后端无新订单",
+          "expected_http_status": 400,
+          "state_or_ui_assertion": "输入框保留原值，orders 表计数不变",
+          "verify_method": "manual_or_browser_check"
+        }
+      ]
+    },
+    {
+      "id": "GATE-01",
+      "category": "code_quality_gate",
+      "severity": "warning",
+      "workstream": "WP8",
+      "mapped_policy_ids": [
+        "PY-PEP8-01"
+      ],
+      "title": "Python PEP 8 基础规范",
+      "requirement": "统一 4 空格缩进、单行 <= 120 字符、禁止裸 except:、清理未使用 import、函数名使用 snake_case。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "GATE-01.1",
+          "given": "全项目 *.py 文件",
+          "when": "运行静态规范检查",
+          "then": "0 处裸 except: 与 Tab 混用，代码可读性符合 PEP 8",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "无 TabError 与裸 except:",
+          "verify_method": "static_check"
+        }
+      ]
+    },
+    {
+      "id": "GATE-02",
+      "category": "code_quality_gate",
+      "severity": "blocker",
+      "workstream": "WP8",
+      "mapped_policy_ids": [
+        "PY-IMPL-01",
+        "PY-SEC-SQL-01"
+      ],
+      "title": "L1 安全与零占位静态扫描",
+      "requirement": "严禁 NotImplementedError / NOT_IMPLEMENTED / 空 pass 占位，严禁 SQL 字符串拼接。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "GATE-02.1",
+          "given": "代码库全部实现文件",
+          "when": "运行 python scripts/static_check.py security",
+          "then": "退出码为 0，0 处违规",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "security 扫描结果 issues 为空",
+          "verify_method": "static_check"
+        }
+      ]
+    },
+    {
+      "id": "GATE-03",
+      "category": "code_quality_gate",
+      "severity": "blocker",
+      "workstream": "WP7",
+      "mapped_policy_ids": [
+        "PY-QA-WEAK-01"
+      ],
+      "title": "L1 测试质量静态扫描",
+      "requirement": "严禁空测试、pytest.skip 绕过、assert True 等弱断言。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "GATE-03.1",
+          "given": "tests/ 下全部测试文件",
+          "when": "运行 python scripts/static_check.py tests",
+          "then": "退出码为 0，0 处弱断言或跳过",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "tests 扫描结果 0 问题",
+          "verify_method": "static_check"
+        }
+      ]
+    },
+    {
+      "id": "GATE-04",
+      "category": "code_quality_gate",
+      "severity": "blocker",
+      "workstream": "WP8",
+      "mapped_policy_ids": [
+        "TEST_GATE"
+      ],
+      "title": "L2 全量 pytest 与 80% 分支覆盖率门禁",
+      "requirement": "使用 tmp_path 隔离临时库运行全量测试，0 failed / 0 errors / 0 skipped；最终集成门禁下分支综合覆盖率 >= 80%。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "GATE-04.1",
+          "given": "全部泳道已合并至主工作树",
+          "when": "运行 python -m pytest --cov=app --cov-branch --cov-fail-under=80 -v",
+          "then": "退出码为 0，所有用例通过且无 skip",
+          "expected_http_status": null,
+          "state_or_ui_assertion": "TOTAL 分支覆盖率 >= 80%，failed=0，skipped=0",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "GATE-05",
+      "category": "code_quality_gate",
+      "severity": "blocker",
+      "workstream": "WP7",
+      "mapped_policy_ids": [
+        "TEST_GATE",
+        "SCOPE"
+      ],
+      "title": "L3 10 个强制业务冒烟场景全通过",
+      "requirement": "必须完整覆盖并跑通 SCEN-01 ~ SCEN-10 全部 10 个端到端冒烟场景。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "GATE-05.1",
+          "given": "干净临时数据库与完整应用代码",
+          "when": "执行 tests/test_smoke.py（SCEN-01~10）",
+          "then": "10/10 场景全部断言通过",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "SCEN-01~SCEN-10 均无失败或跳过",
+          "verify_method": "pytest"
+        }
+      ]
+    },
+    {
+      "id": "GATE-06",
+      "category": "code_quality_gate",
+      "severity": "error",
+      "workstream": "WP8",
+      "mapped_policy_ids": [
+        "TEST_GATE"
+      ],
+      "title": "L4 真实进程冷启动与 L5 诚实边界声明",
+      "requirement": "必须实际拉起 uvicorn app.main:app 验证真实 HTTP /health、/、/api/v1/stores 返回 200；验收报告如实标注尚未自动覆盖的检查边界（如真实进程重启是否仅用重开连接模拟）。",
+      "acceptance_criteria": [
+        {
+          "ac_id": "GATE-06.1",
+          "given": "最终合并产物目录",
+          "when": "启动 uvicorn app.main:app --host 127.0.0.1 --port 8000 并请求 /health、/、/api/v1/stores",
+          "then": "三个请求均返回 HTTP 200，验收报告诚实记录未自动验证项",
+          "expected_http_status": 200,
+          "state_or_ui_assertion": "/health 返回 {\"status\":\"ok\"}，/ 返回 HTML，报告含边界说明",
+          "verify_method": "live_http_smoke"
+        }
+      ]
+    }
+  ],
+  "quality_gates": [
+    {
+      "level": "L1",
+      "name": "静态与安全扫描",
+      "command": "python scripts/static_check.py security && python scripts/static_check.py tests",
+      "pass_criteria": "退出码 0，0 错误项"
+    },
+    {
+      "level": "L2",
+      "name": "单元与覆盖率门禁",
+      "command": "python -m pytest --cov=app --cov-branch --cov-fail-under=80 -v",
+      "pass_criteria": "0 failed / 0 errors / 0 skipped，分支覆盖率 >= 80%"
+    },
+    {
+      "level": "L3",
+      "name": "10 个强制业务冒烟场景",
+      "command": "python -m pytest tests/test_smoke.py -v",
+      "pass_criteria": "SCEN-01 ~ SCEN-10 全部 10/10 通过"
+    },
+    {
+      "level": "L4",
+      "name": "真实进程冷启动验证",
+      "command": "uvicorn app.main:app --host 127.0.0.1 --port 8000",
+      "pass_criteria": "GET /health、GET /、GET /api/v1/stores 均返回 200"
+    },
+    {
+      "level": "L5",
+      "name": "诚实边界声明",
+      "command": "manual_review",
+      "pass_criteria": "验收报告显式区分已实测项与模拟/未验证项"
+    }
+  ],
+  "smoke_scenarios": [
+    {
+      "id": "SCEN-01",
+      "name": "健康检查与服务可用",
+      "mapped_rules": [
+        "ARCH-02",
+        "GATE-06"
+      ],
+      "key_assertions": "GET /health -> 200 {\"status\":\"ok\"}; GET / -> 200 HTML"
+    },
+    {
+      "id": "SCEN-02",
+      "name": "顾客完整闭环",
+      "mapped_rules": [
+        "CUST-01",
+        "CUST-02",
+        "CUST-03",
+        "CUST-04",
+        "CUST-06",
+        "MERCH-03",
+        "CUST-09"
+      ],
+      "key_assertions": "登录->查店->查菜单->加购->下单->支付->接单->配送->确认收货/完成 全链路 200"
+    },
+    {
+      "id": "SCEN-03",
+      "name": "下单校验失败不落库",
+      "mapped_rules": [
+        "CUST-04"
+      ],
+      "key_assertions": "空地址/下架菜品下单 -> 400，orders 与 order_items 计数不变"
+    },
+    {
+      "id": "SCEN-04",
+      "name": "商家接单到完成闭环与隔离",
+      "mapped_rules": [
+        "MERCH-03",
+        "AUTH-04"
+      ],
+      "key_assertions": "本店顺序流转 200；跨店操作其他商家订单 403"
+    },
+    {
+      "id": "SCEN-05",
+      "name": "支付幂等重复回调",
+      "mapped_rules": [
+        "CUST-06"
+      ],
+      "key_assertions": "首次支付 200；二次回调 409；payments 仅 1 条 success"
+    },
+    {
+      "id": "SCEN-06",
+      "name": "状态机跳级与回退拒绝",
+      "mapped_rules": [
+        "MERCH-03"
+      ],
+      "key_assertions": "非法流转返回 400 且 code=STATE_INVALID"
+    },
+    {
+      "id": "SCEN-07",
+      "name": "越权访问拦截",
+      "mapped_rules": [
+        "AUTH-03",
+        "AUTH-04"
+      ],
+      "key_assertions": "未登录 401；顾客调管理端 403；跨用户查单 403"
+    },
+    {
+      "id": "SCEN-08",
+      "name": "下架菜品下单拒绝",
+      "mapped_rules": [
+        "MERCH-02",
+        "CUST-03",
+        "CUST-04"
+      ],
+      "key_assertions": "商家下架菜品后加购/下单返回 400"
+    },
+    {
+      "id": "SCEN-09",
+      "name": "管理员审核与启停",
+      "mapped_rules": [
+        "ADMIN-01",
+        "ADMIN-02",
+        "AUTH-05"
+      ],
+      "key_assertions": "审核 200；停用后顾客端隐藏、商家端实时 403、写 audit_logs"
+    },
+    {
+      "id": "SCEN-10",
+      "name": "重启后状态一致",
+      "mapped_rules": [
+        "DB-01",
+        "DB-03",
+        "CUST-05"
+      ],
+      "key_assertions": "关闭重开 SQLite 连接/进程后订单、快照、购物车与审计日志完整一致"
+    }
+  ]
+}

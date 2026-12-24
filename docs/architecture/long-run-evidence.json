@@ -1,0 +1,714 @@
+{
+  "status": "complete",
+  "model_usage": {
+    "calls": 32,
+    "reported_calls": 32,
+    "unknown_calls": 0,
+    "reported_total_tokens": 288606,
+    "total_tokens": 288606
+  },
+  "regressions": [
+    {
+      "id": "ms-service",
+      "required": [
+        "http-reservation-flow",
+        "service.build"
+      ],
+      "passed": true,
+      "commit_sha": "8fc16587da6f11f432e85aaf52c09a4d3e0e967c",
+      "acceptance_digest": "85cbae158fd49a4f8b13ac087f8b1ad7077be94535965ee91971c2cac2d6519c",
+      "checks": [
+        {
+          "commit": "8fc16587da6f11f432e85aaf52c09a4d3e0e967c",
+          "baseline_digest": "85cbae158fd49a4f8b13ac087f8b1ad7077be94535965ee91971c2cac2d6519c",
+          "profile": "local",
+          "check_id": "http-reservation-flow",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "http",
+          "mode": "local",
+          "evidence": {
+            "steps": [
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "status"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "ok",
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "ok",
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "ok",
+                  "message",
+                  "reservation.device_name",
+                  "reservation.booker",
+                  "reservation.start_time",
+                  "reservation.end_time"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "ok",
+                  "reservations.0.device_name",
+                  "reservations.0.booker",
+                  "reservations.0.start_time",
+                  "reservations.0.end_time"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 409,
+                "verified_fields": [
+                  "ok",
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "ok",
+                  "reservations.0.device_name",
+                  "reservations.0.booker",
+                  "reservations.0.start_time",
+                  "reservations.0.end_time"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 422,
+                "verified_fields": [
+                  "ok",
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 422,
+                "verified_fields": [
+                  "ok",
+                  "message"
+                ]
+              }
+            ],
+            "contracts": [
+              "api"
+            ],
+            "mode": "local"
+          },
+          "duration": 0.89
+        },
+        {
+          "commit": "8fc16587da6f11f432e85aaf52c09a4d3e0e967c",
+          "baseline_digest": "85cbae158fd49a4f8b13ac087f8b1ad7077be94535965ee91971c2cac2d6519c",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "mode": "local",
+          "evidence": "compileall",
+          "duration": 0.109
+        }
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 2,
+        "failed": 0
+      }
+    },
+    {
+      "id": "ms-web",
+      "required": [
+        "browser-reservation-flow",
+        "http-reservation-flow",
+        "service.build",
+        "web.build"
+      ],
+      "passed": true,
+      "commit_sha": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+      "acceptance_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+      "checks": [
+        {
+          "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+          "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+          "profile": "local",
+          "check_id": "browser-reservation-flow",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "browser",
+          "mode": "local",
+          "evidence": {
+            "assertions": [
+              "设备预约系统",
+              "设备登记成功",
+              "预约成功",
+              "设备C 李四 2025-03-01 09:00 2025-03-01 10:00",
+              "预约冲突：该设备在此时段已被预约",
+              "设备C 李四 2025-03-01 09:00 2025-03-01 10:00",
+              "输入不能为空"
+            ],
+            "roles": [
+              "default"
+            ]
+          },
+          "duration": 1.656
+        },
+        {
+          "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+          "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+          "profile": "local",
+          "check_id": "http-reservation-flow",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "http",
+          "mode": "local",
+          "evidence": {
+            "steps": [
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "status"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "ok",
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "ok",
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "ok",
+                  "message",
+                  "reservation.device_name",
+                  "reservation.booker",
+                  "reservation.start_time",
+                  "reservation.end_time"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "ok",
+                  "reservations.0.device_name",
+                  "reservations.0.booker",
+                  "reservations.0.start_time",
+                  "reservations.0.end_time"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 409,
+                "verified_fields": [
+                  "ok",
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "ok",
+                  "reservations.0.device_name",
+                  "reservations.0.booker",
+                  "reservations.0.start_time",
+                  "reservations.0.end_time"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 422,
+                "verified_fields": [
+                  "ok",
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 422,
+                "verified_fields": [
+                  "ok",
+                  "message"
+                ]
+              }
+            ],
+            "contracts": [
+              "api"
+            ],
+            "mode": "local"
+          },
+          "duration": 0.969
+        },
+        {
+          "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+          "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "mode": "local",
+          "evidence": "compileall",
+          "duration": 0.109
+        },
+        {
+          "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+          "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+          "profile": "local",
+          "check_id": "web.build",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "mode": "local",
+          "evidence": "node build.mjs",
+          "duration": 0.157
+        }
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 4,
+        "failed": 0
+      }
+    }
+  ],
+  "lane_failures": [
+    {
+      "id": "G-27-1",
+      "lane": "ws-service-impl",
+      "key": "高风险审查退回 DEV · 依据 contract.policy 的 SCOPE 与验收条款：task-service-main 要求 service/main.py 定义 FastAPI 实例 main:app（acceptance 第1",
+      "evidence": "高风险审查退回 DEV · 依据 contract.policy 的 SCOPE 与验收条款：task-service-main 要求 service/main.py 定义 FastAPI 实例 main:app（acceptance 第1条），但 change.code 第22行实际为 `app = FastAPI(...)`，缺少 `main:app` 别名，导致 ASGI 入口 `main:app` 无法导入，全部验收路径不可达。另依据 PROJ-STATE-01（写操作幂等/冲突检查）：create_reservation 的冲突检查（SELECT 后 INSERT，change.code 约第150-170行）未在事务/唯一约束保护下执行，存在并发双写导致重复预约的风险，且 reservations 表未建唯一索引，重启后无法保证首条记录保留的强一致。 · 1) 在 service/main.py 中将 `app = FastAPI(...)` 改为 `main = FastAPI(...)` 并追加 `app = main`（或直接 `main: FastAPI = FastAPI(...)` + `app = main`），确保 `main:app` 可被 uvicorn 导入。2) 为 reservations 表增加唯一约束 `UNIQUE(device_name, start_time, end_time)`，冲突检查改为依赖 INSERT 的 IntegrityError 捕获并回滚返回 409，或在 `BEGIN IMMEDIATE` 事务内完成 SELECT+INSERT，保证并发下首条记录保留。 · 1) `uvicorn service.main:app --app-dir .` 或 `python -c \"from service.main import main, app; assert main is app\"` 验证入口可导入。2) 依次执行 GET /health(200)、POST /api/devices(201 固定文案)、POST /api/reservations(201 固定字段 id=1)、重复预约(409 且 GET /api/reservations 仍只有首条)、空输入(422 固定文案)、GET /api/reservations(200)。3) 并发压测同一时段两条预约，确认仅一条 201、另一条 409，且 equipment.db 中仅一条记录。",
+      "automatic": false,
+      "resolved": true,
+      "failures": [
+        27
+      ],
+      "verified_seq": 54
+    },
+    {
+      "id": "G-112-1",
+      "lane": "ws-web-impl",
+      "key": "高风险审查退回 DEV · 契约 task-web-index 验收要求按钮文案为「登记设备、提交预约、查询预约」三个固定按钮，且提示文案包含「预约冲突：该设备在此时段已被预约」。实际 web/index.html 中 submit-btn",
+      "evidence": "高风险审查退回 DEV · 契约 task-web-index 验收要求按钮文案为「登记设备、提交预约、查询预约」三个固定按钮，且提示文案包含「预约冲突：该设备在此时段已被预约」。实际 web/index.html 中 submit-btn 通过 mode 变量在「登记设备」与「提交预约」间动态切换（见 updateMode 函数与初始注释），页面初始仅渲染「登记设备」和「查询预约」两个按钮，「提交预约」按钮不存在于 DOM 中；同时 handleRegister/handleReservation 的失败分支 fallback 文案为「输入不能为空」，未出现固定冲突提示文案「预约冲突：该设备在此时段已被预约」，依赖服务端返回 message 才可能展示，缺少本地兜底。违反 SCOPE 规则（不得降低验收标准）与 task-web-index acceptance 条款。 · 在 DOM 中同时静态渲染三个按钮（#submit-btn 保留为「登记设备」，新增独立「提交预约」按钮或按契约固定 id 分配），移除 mode 动态切换逻辑；在预约失败分支根据服务端状态码/错误码显式输出固定文案「预约冲突：该设备在此时段已被预约」作为兜底。 · 1) 打开 web/index.html，断言 DOM 中同时存在文案为「登记设备」「提交预约」「查询预约」的按钮；2) 构造冲突预约请求（同设备同时段重复提交），断言 #message 文本等于「预约冲突：该设备在此时段已被预约」；3) 空输入提交断言 #message 为「输入不能为空」；4) 正常登记/预约断言分别为「设备登记成功」「预约成功」。",
+      "automatic": false,
+      "resolved": true,
+      "failures": [
+        112
+      ],
+      "verified_seq": 143
+    },
+    {
+      "id": "G-201-1",
+      "lane": "ws-web-impl",
+      "key": "高风险审查退回 DEV · 契约 task-web-index 验收要求固定 CSS id #submit-btn 对应「提交预约」按钮、#reserve-btn 不在契约固定 id 列表中，且按钮文案固定为 登记设备/提交预约/查询预约。",
+      "evidence": "高风险审查退回 DEV · 契约 task-web-index 验收要求固定 CSS id #submit-btn 对应「提交预约」按钮、#reserve-btn 不在契约固定 id 列表中，且按钮文案固定为 登记设备/提交预约/查询预约。实际 web/index.html 的 updatePrimaryAction()（约第 380-395 行）在预约人或时段任一非空时把 reserveBtn.id 改为 \"submit-btn\"、submitBtn.id 改为 \"reserve-btn\"，导致 #submit-btn 元素的文案在 登记设备 与 提交预约 之间动态切换，违反 SCOPE 规则（禁止降低/改变冻结验收标准）与固定 id+文案绑定要求；同时该逻辑使 #submit-btn 的点击行为随输入变化，破坏 QA 规则下成功/拒绝路径的可预期断言。 · 移除 updatePrimaryAction 及其 input 监听，保持静态 id 绑定：#submit-btn 恒为 登记设备 按钮、#reserve-btn 恒为 提交预约 按钮（若契约仅允许固定 id，则将预约按钮 id 改为契约允许的命名或在契约中确认 #reserve-btn 合法），并删除对按钮 id 的运行时改写。 · 1) 静态检查 index.html 中 #submit-btn 仅出现一次且文案恒为 登记设备，#reserve-btn 文案恒为 提交预约；2) 浏览器打开页面，在 #booker 输入任意值后再次读取 document.getElementById('submit-btn').textContent，应仍为 登记设备；3) 分别点击 登记设备（空输入应提示 输入不能为空，正常输入应提示 设备登记成功）与 提交预约（正常应 预约成功，冲突应 预约冲突：该设备在此时段已被预约），断言提示文案与按钮 id 未发生漂移。",
+      "automatic": false,
+      "resolved": true,
+      "failures": [
+        201
+      ],
+      "verified_seq": 253
+    },
+    {
+      "id": "G-217-1",
+      "lane": "ws-web-impl",
+      "key": "高风险审查退回 DEV · 依据 task-web-index 验收条款（固定 CSS id #submit-btn、#reserve-btn 未在契约中声明但按钮文案固定为 登记设备/提交预约/查询预约）与 web/index.html ",
+      "evidence": "高风险审查退回 DEV · 依据 task-web-index 验收条款（固定 CSS id #submit-btn、#reserve-btn 未在契约中声明但按钮文案固定为 登记设备/提交预约/查询预约）与 web/index.html 的 updatePrimaryAction()（约第 300-315 行）：该函数在 booker/start-time/end-time 任一非空时把 #submit-btn 从登记按钮交换到预约按钮，导致同一 id 在运行时指向不同按钮。冻结验收 web/browser.json 场景中，第 4 步 fill #device-name 后 click #submit-btn 期望触发登记，但随后 fill #booker 等字段后再次 click #submit-btn 期望触发预约——此动态换 id 逻辑使按钮语义依赖输入状态，违反 SCOPE 规则中固定按钮文案与 id 的契约稳定性要求，且 #reserve-btn 不在契约固定 id 列表中却参与 id 交换，属未经批准的契约扩展。同时 handleRegister/handleReservation 的 catch 分支把网络错误统一显示为 MSG_EMPTY（输入不能为空），掩盖真实错误，违反 QA 规则中拒绝路径需返回契约约定结果的要求。 · 1) 移除 updatePrimaryAction 的 id 交换逻辑，为 登记设备 与 提交预约 分配契约固定的独立 id（如 #submit-btn 固定绑定登记按钮，预约按钮使用契约外但不冲突的 id 或按契约补充），确保 id 与按钮文案一一对应、不随输入状态切换；2) catch 分支区分网络错误与空输入，网络错误显示通用失败文案而非 MSG_EMPTY，仅在本地校验为空时显示 输入不能为空；3) 若契约确实要求 #submit-btn 动态复用，需先走变更流程冻结该行为并同步更新 browser.json 场景。 · 1) 执行 web/build.mjs 后启动 web/server.mjs，用浏览器按 web/browser.json 逐步执行：空 device-name 点击 #submit-btn 应显示 输入不能为空；fill device-name 后点击 #submit-btn 应显示 设备登记成功；fill booker/start/end 后点击 #submit-btn（或契约指定的预约按钮）应显示 预约成功；重复预约应显示 预约冲突：该设备在此时段已被预约；查询应渲染 设备C 李四 2025-03-01 09:00 2025-03-01 10:00。2) 断网或指向无效 WF_SERVICE_URL 时点击各按钮，确认错误文案不为 输入不能为空。3) 静态检查 index.html 中 #submit-btn 仅绑定一个按钮元素且不被 JS 重赋 id。",
+      "automatic": false,
+      "resolved": true,
+      "failures": [
+        217
+      ],
+      "verified_seq": 253
+    },
+    {
+      "id": "G-234-1",
+      "lane": "ws-web-impl",
+      "key": "高风险审查退回 DEV · 契约 task-web-index 验收要求按钮文案为「登记设备、提交预约、查询预约」，且固定 CSS id #submit-btn 应对应「提交预约」按钮；实际 web/index.html 中 #submit",
+      "evidence": "高风险审查退回 DEV · 契约 task-web-index 验收要求按钮文案为「登记设备、提交预约、查询预约」，且固定 CSS id #submit-btn 应对应「提交预约」按钮；实际 web/index.html 中 #submit-btn 文案为「快速提交」（位于设备登记面板），真正的「提交预约」按钮使用了契约未定义的 #reserve-btn。同时冻结验收场景 web/browser.json（readonly_files）在第 4 步 fill #device-name 后 click #submit-btn 期望 #message 显示「设备登记成功」，第 10 步 fill 完预约字段后 click #submit-btn 期望「预约成功」——当前实现虽通过 hasReserve 分支勉强兼容这两步，但按钮文案与固定 id 映射已偏离冻结契约，且 #reserve-btn 属于契约外新增 id，违反 SCOPE 规则「遵守已冻结的接口和文件边界」。 · 将设备登记面板中 id=\"submit-btn\" 的按钮文案改为「提交预约」并移除契约外的 #reserve-btn，或按契约把 #submit-btn 移到预约面板作为「提交预约」按钮、登记按钮仅保留 #register-btn（文案「登记设备」）；同时调整 JS 事件绑定，确保 #submit-btn 点击时按字段完整性走登记/预约分支，#query-btn 保持「查询预约」文案不变。修改后同步核对 CSS 中 #submit-btn/#reserve-btn 样式选择器。 · 1) 静态检查 web/index.html 中存在 id 为 device-name/booker/start-time/end-time/submit-btn/query-btn/result/message 的元素，且 submit-btn 文案为「提交预约」、register-btn 文案为「登记设备」、query-btn 文案为「查询预约」；2) 执行 node web/build.mjs 后确认 web/dist/index.html 同步；3) 启动 web/server.mjs 并按 web/browser.json 逐步执行 browser-reservation-flow 场景，逐步断言 #message 依次出现「设备登记成功」「预约成功」「预约冲突：该设备在此时段已被预约」「输入不能为空」，#result 出现「设备C 李四 2025-03-01 09:00 2025-03-01 10:00」；4) 确认页面无契约外新增按钮 id。",
+      "automatic": false,
+      "resolved": true,
+      "failures": [
+        234
+      ],
+      "verified_seq": 253
+    }
+  ],
+  "budget_stop": null,
+  "model": "mimo-v2.6-flash",
+  "planning_usage": [
+    {
+      "completion_tokens": 4851,
+      "prompt_tokens": 803,
+      "total_tokens": 5654
+    },
+    {
+      "completion_tokens": 2912,
+      "prompt_tokens": 806,
+      "total_tokens": 3718
+    },
+    {
+      "completion_tokens": 4350,
+      "prompt_tokens": 874,
+      "total_tokens": 5224
+    }
+  ],
+  "interventions": [
+    {
+      "lane": "ws-service-impl",
+      "task": "task-service-main",
+      "edited": false,
+      "comment": "请按独立审查意见修复并发冲突，用数据库唯一约束及事务可靠保证并发时仅首条写入，失败返回契约规定的冲突响应。main:app 是模块名与实例名，保留可导入的 app 实例，也可定义 main 别名。保持全部原有验收要求。",
+      "recheck": false
+    },
+    {
+      "lane": "ws-web-impl",
+      "task": "task-web-index",
+      "edited": false,
+      "comment": "请修复审查问题，保留三个始终可见且文字固定的独立按钮，登记设备、提交预约、查询预约分别调用独立逻辑。冻结交互要求仅设备名有值时 #submit-btn 指向登记按钮，预约人或时段有值时 #submit-btn 指向预约按钮，按输入切换唯一 id 或等效的主操作定位，勿切换按钮文字。409 必须兜底显示完整冲突文案。查询列表每条记录用一个可见元素显示设备名 预约人 开始时间 结束时间，字段间各一个空格，使用文本输入框支持空格分隔时间。服务端 API 原样转发。保持原始断言。",
+      "recheck": false
+    },
+    {
+      "lane": "ws-web-impl",
+      "task": "task-web-index",
+      "edited": true,
+      "comment": "修复主操作 ID 冲突和重复提交。保持登记和预约独立按钮固定文案。输入人名或时间任一非空时，#submit-btn 仅分配给预约按钮，否则仅分配给登记按钮。每次 input 直接分别给两按钮赋不同 ID，无需判断当前 id。删除整个 document click 捕获监听，只保留各自按钮监听，确保一次点击只发一次请求。保持所有冻结验收，不改变接口。",
+      "recheck": false
+    },
+    {
+      "lane": "ws-web-impl",
+      "task": "task-web-index",
+      "edited": false,
+      "comment": "请对照实际冻结的浏览器场景重新审查交互和重复提交处理。",
+      "recheck": true
+    },
+    {
+      "lane": "ws-web-impl",
+      "task": "task-web-index",
+      "edited": true,
+      "comment": "请按独立审查修复，保持 id 和文案绝不变化。固定三个按钮登记设备、提交预约、查询预约分别绑定各自函数，登记 id=register-btn，预约 id=reserve-btn。增加固定主操作按钮 id=submit-btn 文案 快速提交 和简短说明（仅填设备名可登记，填入预约信息则预约），由该按钮唯一监听器在仅填设备名或全空时调用 handleRegister，其他情况调用 handleReservation。完全删除 updatePrimaryAction 函数及其监听注册，不再改写任何 id。确保三个独立按钮的变量绑定正确。网络异常 catch 使用 网络请求失败，不得显示空输入。保持原冻结交互、查询文本和业务逻辑。",
+      "recheck": false
+    },
+    {
+      "lane": "ws-web-impl",
+      "task": "task-web-index",
+      "edited": true,
+      "comment": "按独立审查修改：删除快速提交按钮和快速提交字样，删除全部 reserve-btn 样式及变量和 reserveBtn 监听；将预约面板原 reserve-btn 替换成唯一固定的 submit-btn 文案 提交预约。保留原 submitBtn 监听分流处理（仅设备名时登记，填写任一预约字段后预约，符合冻结场景），显示说明：仅填写设备名称时提交将登记设备。登记按钮用 class 和 querySelector 绑定，无须额外 id。页面仅三个固定按钮登记设备、提交预约、查询预约，其余文案和接口逻辑不变，严格保留原有断言。",
+      "recheck": false
+    }
+  ],
+  "demand": "请开发设备预约系统。管理员在网页登记设备名称，用户填写设备名称、预约人、时段，提交后可以查询预约。不同用户重复预约相同设备的相同时段应明确提示冲突，保留首条记录。输入不能为空。页面中文，提供清楚可见的操作结果。作为本地演示无需登录，数据用 SQLite 持久化。API 和页面分别验证，验收要覆盖登记、预约成功、查询和重复拒绝，两套场景使用不同设备名称。\n",
+  "report": {
+    "commit_sha": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+    "acceptance_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+    "checks": [
+      {
+        "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+        "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+        "profile": "local",
+        "check_id": "browser-reservation-flow",
+        "status": "passed",
+        "targets": [
+          "web",
+          "service"
+        ],
+        "driver": "browser",
+        "mode": "local",
+        "evidence": {
+          "assertions": [
+            "设备预约系统",
+            "设备登记成功",
+            "预约成功",
+            "设备C 李四 2025-03-01 09:00 2025-03-01 10:00",
+            "预约冲突：该设备在此时段已被预约",
+            "设备C 李四 2025-03-01 09:00 2025-03-01 10:00",
+            "输入不能为空"
+          ],
+          "roles": [
+            "default"
+          ]
+        },
+        "duration": 1.656
+      },
+      {
+        "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+        "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+        "profile": "local",
+        "check_id": "http-reservation-flow",
+        "status": "passed",
+        "targets": [
+          "service"
+        ],
+        "driver": "http",
+        "mode": "local",
+        "evidence": {
+          "steps": [
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "status"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "ok",
+                "message",
+                "device.name"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "ok",
+                "message",
+                "device.name"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "ok",
+                "message",
+                "reservation.device_name",
+                "reservation.booker",
+                "reservation.start_time",
+                "reservation.end_time"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "ok",
+                "reservations.0.device_name",
+                "reservations.0.booker",
+                "reservations.0.start_time",
+                "reservations.0.end_time"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 409,
+              "verified_fields": [
+                "ok",
+                "message"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "ok",
+                "reservations.0.device_name",
+                "reservations.0.booker",
+                "reservations.0.start_time",
+                "reservations.0.end_time"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 422,
+              "verified_fields": [
+                "ok",
+                "message"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 422,
+              "verified_fields": [
+                "ok",
+                "message"
+              ]
+            }
+          ],
+          "contracts": [
+            "api"
+          ],
+          "mode": "local"
+        },
+        "duration": 0.969
+      },
+      {
+        "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+        "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+        "profile": "local",
+        "check_id": "service.build",
+        "status": "passed",
+        "targets": [
+          "service"
+        ],
+        "driver": "python.pytest",
+        "mode": "local",
+        "evidence": "compileall",
+        "duration": 0.109
+      },
+      {
+        "commit": "337ad7c9c937e2822dd329ef0fe93332bf91fea6",
+        "baseline_digest": "e2d21f84eee2ff6f3a45511ffa57ec371c944c5164bc7632818a5a856f80ae79",
+        "profile": "local",
+        "check_id": "web.build",
+        "status": "passed",
+        "targets": [
+          "web"
+        ],
+        "driver": "web.node",
+        "mode": "local",
+        "evidence": "node build.mjs",
+        "duration": 0.157
+      }
+    ],
+    "cleanup": true,
+    "test_summary": {
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "",
+      "passed": 4,
+      "failed": 0
+    }
+  },
+  "sha256": "3aba49eac78e32472485b06670194011ee3dca8556064a2170ea2cf89f04bf04",
+  "archive_recheck": {
+    "sha256": "3aba49eac78e32472485b06670194011ee3dca8556064a2170ea2cf89f04bf04",
+    "rebuild": true,
+    "via": "web proxy",
+    "single_click_posts": [
+      "/api/devices",
+      "/api/reservations"
+    ],
+    "simultaneous": [
+      409,
+      201
+    ],
+    "rows": [
+      {
+        "id": 1,
+        "device_name": "race",
+        "booker": "Bob",
+        "start_time": "2027-01-01 09:00",
+        "end_time": "2027-01-01 10:00"
+      }
+    ],
+    "cleanup": true
+  },
+  "scope": "Real provider, constrained engineering design and plan, ExecutionCore, operator-guided model rework, local source delivery. Excludes initial failed trial and external publication.",
+  "planning_attempts": 3,
+  "execution_note": "Three edited takeovers applied model-produced scoped patches via HITL. Other takeovers were guidance and re-review. Frozen assertions were retained.",
+  "prior_integration_failure": "Browser did not observe 预约成功. Patch review blocked automatic change. Scoped revisions followed."
+}

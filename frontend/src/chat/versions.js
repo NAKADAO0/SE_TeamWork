@@ -3,7 +3,7 @@ import { icon } from "./icons.js";
 import { stageOf, phases, phaseOf, dependencies } from "./workflow.js";
 import { graph } from "./artifacts.js";
 
-export function routeBar({ run, execution, plan }, runs = []) {
+export function routeBar({ run, execution, plan }, runs = [], templates = []) {
   if (!run) return "";
   const current = stageOf(run, execution);
   const history = runs
@@ -44,11 +44,37 @@ export function routeBar({ run, execution, plan }, runs = []) {
       <i>${i < index ? icon("check") : i + 1}</i><span>${names[i]}<small>${status}</small></span></button>`;
     })
     .join("");
+  const tpl = run.project_template;
+  const tplLocked = !!execution || tpl?.status === "frozen";
+  const tplHtml = tpl?.template_id
+    ? (() => {
+        const pct = typeof tpl.confidence === "number" ? `${Math.round(tpl.confidence * 100)}%` : "";
+        const srcLabel =
+          tpl.selection_source === "human_override"
+            ? "手动"
+            : tpl.selection_source === "router_llm"
+              ? `语义路由 ${pct}`
+              : `自动路由 ${pct}`;
+        const badgeCls = tpl.low_confidence && !tplLocked ? "tpl-badge tpl-low" : "tpl-badge";
+        const tip = `${tpl.reason || ""}${tplLocked ? "（执行已启动，模板已冻结）" : "（可点击下拉框随时切换模板）"}`;
+        const opts = (templates.length
+          ? templates
+          : [{ id: tpl.template_id, name: tpl.template_name || tpl.template_id, runtime_backend: tpl.runtime_backend }]
+        )
+          .map(
+            (t) =>
+              `<option value="${h(t.id)}" ${t.id === tpl.template_id ? "selected" : ""}>${h(t.name)}</option>`,
+          )
+          .join("");
+        return `<span class="${badgeCls}" title="${h(tip)}"><select id="switch-template" aria-label="切换项目编排模板" ${tplLocked ? "disabled" : ""}>${opts}</select><small>${tplLocked ? "已冻结" : h(srcLabel.trim())}</small></span>`;
+      })()
+    : "";
   return `<div class="tools-line"><select id="switch-version" aria-label="切换项目版本">${(history.length && history.some((r) => r.id === run.id) ? history : [run]).map((r) => `<option value="${h(r.id)}" ${r.id === run.id ? "selected" : ""}>V1.${r.version || 0}</option>`).join("")}</select>
+    ${tplHtml}
     ${run.iteration ? `<button data-file="delta">${icon("graph")}增量 DAG</button>` : ""}
     <button class="dir" data-do="directory" title="${h(path || "选择工作目录")}">${icon("folder")}<span>${h(path || "选择工作目录")}</span></button>
-    ${show ? `<div class="levels"><button data-level="l1">L1 蓝图</button><button data-level="l2">L2 泳道</button></div>` : ""}
-    ${current === "delivery" && (execution.report.exe || run.detailed_design?.target_stack?.backend === "fastapi") ? `<button class="iterate" data-do="iterate">${icon("plus")}新迭代</button>` : ""}</div>
+    ${show ? `<div class="levels"><button data-level="l1">L1 蓝图</button><button data-level="l2">L2 泳道</button></div><button data-do="openPolicy" title="查看与编辑项目规则与验收标准">${icon("qa")}项目规则</button>` : ""}
+    ${current === "delivery" && (execution.report.exe || run.detailed_design?.target_stack?.backend === "fastapi" || run.detailed_design?.engineering_v2) ? `<button class="iterate" data-do="iterate">${icon("plus")}新迭代</button>` : ""}</div>
     ${show ? `<nav class="milestones">${steps}</nav>` : ""}`;
 }
 
@@ -119,6 +145,6 @@ export function configuration({ run, plan, execution }, level) {
     </fieldset>
     ${!locked && (global || lanes) ? '<button class="primary">保存编排配置</button>' : ""}<p role="status" id="config-status"></p></form>
     <div class="actions">${plan ? '<button class="secondary" data-file="dag">查看完整 DAG</button>' : ""}
-    ${plan && (global || Object.keys(execution?.lanes || {}).length) ? `<a class="secondary" href="./studio.html?run=${encodeURIComponent(run.id)}&amp;stage=execution&amp;level=${level}" target="_blank" rel="noopener">打开 ${global ? "L1 蓝图" : "L2 泳道"}画布 ${icon("external")}</a>` : ""}</div>
+    </div>
   </div>`;
 }

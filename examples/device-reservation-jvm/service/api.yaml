@@ -1,0 +1,50 @@
+openapi: 3.0.3
+info: {title: Equipment, version: "2"}
+paths:
+  /devices:
+    get:
+      responses:
+        "200":
+          description: Published equipment
+          content:
+            application/json:
+              schema: {type: array, items: {type: string}}
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Equipment"}
+      responses:
+        "201":
+          description: New device
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Equipment"}
+  /bookings:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: "#/components/schemas/Booking"}
+      responses:
+        "201":
+          description: Confirmed
+          content:
+            application/json:
+              schema: {$ref: "#/components/schemas/Booking"}
+        "409": {description: Already booked}
+components:
+  schemas:
+    Equipment:
+      type: object
+      required: [name]
+      properties:
+        name: {type: string, minLength: 1}
+    Booking:
+      type: object
+      required: [name, slot]
+      properties:
+        name: {type: string}
+        slot: {type: string}

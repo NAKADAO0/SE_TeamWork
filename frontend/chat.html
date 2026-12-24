@@ -7,9 +7,11 @@
     <link rel="icon" href="./src/chat/logo.svg" />
     <link rel="stylesheet" href="./src/chat/chat.css" />
     <link rel="stylesheet" href="./src/chat/versions.css" />
+    <link rel="stylesheet" href="./src/chat/governance.css" />
   </head>
   <body>
     <div id="app">
+      <div id="toast-host" aria-live="polite" aria-atomic="true"></div>
       <aside id="sidebar" aria-label="对话历史">
         <div class="brand">
           <img src="./src/chat/logo.svg" width="32" height="32" alt="" />SE Studio
@@ -20,15 +22,18 @@
           <span>最近对话</span
           ><button class="icon" data-do="search" title="搜索对话" data-icon="search"></button>
         </div>
-        <input id="search" type="search" aria-label="搜索项目" placeholder="搜索项目…" hidden />
+        <input id="search" type="search" aria-label="搜索项目" placeholder="搜索项目… (Ctrl+K)" hidden />
+        <div id="run-filters" class="run-filters" role="tablist" aria-label="按状态筛选对话">
+          <button type="button" data-filter="all" role="tab" aria-selected="true" class="active">全部</button>
+          <button type="button" data-filter="active" role="tab" aria-selected="false">进行中</button>
+          <button type="button" data-filter="blocked" role="tab" aria-selected="false">阻断</button>
+          <button type="button" data-filter="done" role="tab" aria-selected="false">已交付</button>
+        </div>
         <nav id="projects"></nav>
         <footer>
-          <a id="classic" href="./studio.html" target="_blank" rel="noopener"
-            ><span data-icon="grid"></span>经典工作台<span data-icon="external"></span
-          ></a>
           <div class="env">
             <span data-icon="box"></span>
-            <div><b>本地沙盒</b><small id="connection">正在连接</small></div>
+            <div><b id="env-label">正式工作区</b><small id="connection">正在连接</small></div>
           </div>
         </footer>
       </aside>
@@ -50,10 +55,16 @@
           <div id="thread"></div>
         </div>
         <div id="dock">
+          <div id="run-tools">
+            <button id="run-settings" type="button">运行设置</button>
+            <span id="run-meter" aria-live="polite"></span>
+            <div id="run-control"></div>
+          </div>
           <div id="error" role="alert" hidden></div>
           <div id="gate" aria-live="polite"></div>
           <form id="composer">
             <div id="uploads"></div>
+            <div id="template-preview" hidden></div>
             <textarea
               id="prompt"
               rows="2"
@@ -73,6 +84,9 @@
               <button type="button" id="start-dir" data-do="directory">
                 <span data-icon="folder"></span>工作目录
               </button>
+              <select id="template-picker" aria-label="项目编排模板" title="选择项目编排模板或由 Router 自动识别">
+                <option value="">自动路由 (Router)</option>
+              </select>
               <span class="mode"><span data-icon="users"></span>多 Agent 圆桌</span>
               <span class="shortcut">Enter 发送</span>
               <button id="send" title="发送" aria-label="发送" data-icon="up" disabled></button>
@@ -88,6 +102,25 @@
         <div id="content"></div>
       </aside>
     </div>
+    <dialog id="run-dialog" aria-labelledby="run-title">
+      <div class="run-heading"><h2 id="run-title">运行设置</h2><button id="run-close" aria-label="关闭">×</button></div>
+      <nav aria-label="运行设置">
+        <button data-pane="models">预算与模型</button>
+        <button data-pane="repo">仓库与版本</button>
+        <button data-pane="proof">证据与权限</button>
+        <button data-pane="matrix">需求追踪</button>
+        <button data-pane="bench">评测</button>
+      </nav>
+      <p id="run-error" role="alert" hidden></p>
+      <form id="run-options">
+        <section id="run-models"></section>
+        <section id="run-repo" hidden></section>
+        <section id="run-proof" hidden></section>
+        <section id="run-matrix" hidden></section>
+        <section id="run-bench" hidden></section>
+        <div class="run-foot"><button id="run-save" type="submit">保存设置</button></div>
+      </form>
+    </dialog>
     <script type="module" src="./src/chat/main.js"></script>
   </body>
 </html>

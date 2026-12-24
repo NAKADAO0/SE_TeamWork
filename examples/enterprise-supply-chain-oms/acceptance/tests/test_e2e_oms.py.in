@@ -1,0 +1,37 @@
+from fastapi.testclient import TestClient
+from app.main import app
+
+
+def test_req_oms_02(oms):
+    oms.seed()
+    oms.adjust(5)
+    oms.order("key-guard")
+    for path in ("warehouses", "products", "inventory", "inventory/alerts", "orders", "audit-logs"):
+        oms.call("GET", path, 401, who=None)
+    oms.call("POST", "warehouses", 403, dict(code="B", name="New", city="SZ"), "buyer")
+    oms.call("POST", "products", 403, dict(sku="X", name="X", unit_price_cents=9, safety_stock=0), "buyer")
+    oms.adjust(-1, 403, "buyer")
+    oms.call("POST", "orders/1/ship", 403, who="buyer")
+    oms.call("GET", "audit-logs", 403, who="buyer")
+    assert oms.stock() == [(2, 3)] and oms.rows("SELECT status FROM orders") == [("RESERVED",)]
+    assert len(oms.rows("SELECT id FROM warehouses")) == 1 and len(oms.rows("SELECT id FROM products")) == 2
+
+
+def test_req_oms_10(oms):
+    assert oms.client.get("/health").json()["ok"] is True
+    page = oms.client.get("/")
+    assert page.status_code == 200
+    for name in ("auth/login", "warehouses", "products", "inventory/alerts", "orders", "audit-logs", "Bearer"):
+        assert name in page.text
+
+
+def test_restart(oms):
+    oms.seed()
+    oms.adjust(9)
+    oms.order("key-persist")
+    with TestClient(app) as restarted:
+        credentials = dict(username="buyer", password="TestPass987!")
+        token = restarted.post("/api/v1/auth/login", json=credentials).json()["access_token"]
+        orders = restarted.get("/api/v1/orders", headers={"Authorization": "Bearer " + token}).json()["items"]
+        assert len(orders) == 1 and orders[0]["status"] == "RESERVED"
+        assert oms.stock() == [(6, 3)]
