@@ -237,16 +237,6 @@ def generate(
         trace.latency_ms = int((time.time() - started) * 1000)
         return GenerationResult("needs_clarification", gaps=gaps, trace=trace)
 
-    messages = build_messages(spec, template, config, proposal_handoff)
-
-    # 2. 首次调用
-    try:
-        raw = previous_output if previous_output is not None else provider.complete(messages)
-    except ProviderError as e:
-        trace.attempts = 1
-        trace.latency_ms = int((time.time() - started) * 1000)
-        return GenerationResult("failed", issues=[PlanIssue("E900", "error", str(e))], trace=trace)
-
     live = provider.name == "live_llm"
 
     # Studio 单独传递本轮蓝图，独立规划调用仍可从规格读取。
@@ -315,6 +305,36 @@ def generate(
             except ValueError as exc:
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))
         return plan, issues
+
+    if provider.name in ("live_llm", "opencode") and require_workstreams and previous_output is None:
+        from .decomposition import decompose, enabled
+        if enabled(spec, proposal_handoff):
+            trace.prompt_version = PROMPT_VERSION + "-packages"
+            trace.attempts = 0
+            try:
+                plan, issues = decompose(
+                    provider, spec, template, config, proposal_handoff, trace,
+                    lambda payload: inspect_output(json.dumps(payload, ensure_ascii=False)),
+                )
+                if errors(issues):
+                    return GenerationResult("invalid_output", issues=issues, trace=trace)
+                return GenerationResult("ok", plan=plan, issues=issues, trace=trace)
+            except ProviderError as exc:
+                return GenerationResult("failed", issues=[PlanIssue("E900", "error", str(exc))], trace=trace)
+            except ValueError as exc:
+                return GenerationResult("invalid_output", issues=[PlanIssue("E_WORKSTREAMS", "error", str(exc))], trace=trace)
+            finally:
+                trace.latency_ms = int((time.time() - started) * 1000)
+
+    messages = build_messages(spec, template, config, proposal_handoff)
+
+    # 2. 首次调用
+    try:
+        raw = previous_output if previous_output is not None else provider.complete(messages)
+    except ProviderError as e:
+        trace.attempts = 1
+        trace.latency_ms = int((time.time() - started) * 1000)
+        return GenerationResult("failed", issues=[PlanIssue("E900", "error", str(e))], trace=trace)
 
     trace.attempts = int(previous_output is None)
     plan, issues = inspect_output(raw)
