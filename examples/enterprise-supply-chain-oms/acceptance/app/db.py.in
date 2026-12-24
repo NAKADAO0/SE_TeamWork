@@ -1,0 +1,41 @@
+import json
+import os
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone
+
+DDL = __DDL__
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+@contextmanager
+def transaction():
+    db = sqlite3.connect(os.environ.get("DATABASE_PATH", "oms.sqlite3"), timeout=10)
+    db.row_factory = sqlite3.Row
+    try:
+        db.execute("PRAGMA foreign_keys=ON")
+        db.execute("BEGIN IMMEDIATE")
+        yield db
+        db.commit()
+    except BaseException:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+def init_db():
+    with transaction() as db:
+        for statement in DDL:
+            db.execute(statement)
+
+
+def audit(db, username, action, entity_type, entity_id, before, after):
+    db.execute(
+        "INSERT INTO audit_logs(actor_username,action,entity_type,entity_id,before_json,after_json,created_at) "
+        "VALUES(?,?,?,?,?,?,?)",
+        (username, action, entity_type, str(entity_id), json.dumps(before), json.dumps(after), now()),
+    )

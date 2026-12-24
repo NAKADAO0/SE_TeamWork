@@ -6,7 +6,7 @@
 """
 import json
 import os
-import threading
+from contextvars import ContextVar
 import re
 import shutil
 import subprocess
@@ -19,6 +19,9 @@ from typing import Protocol
 
 from . import fields as F
 from .models import ProviderError
+
+
+chat_factory = ContextVar('chat_provider_factory', default=None)
 
 
 class Provider(Protocol):
@@ -101,8 +104,12 @@ class HttpProvider:
         provider_name = os.environ.get("LLM_PROVIDER", "").strip().lower()
         if provider_name == "opencode":
             return OpenCodeProvider.from_env()
+        if provider_name in ("claude", "claude-code"):
+            return ClaudeCodeProvider.from_env()
+        if provider_name == "agy":
+            return AgyProvider.from_env()
         if provider_name not in ("", "deepseek", "openai", "http"):
-            raise ProviderError(f"不支持的 LLM_PROVIDER：{provider_name}（可选 deepseek 或 opencode）")
+            raise ProviderError(f"不支持的 LLM_PROVIDER：{provider_name}（可选 deepseek、opencode、agy 或 claude）")
         base = os.environ.get("PM_BASE_URL", "")
         key = os.environ.get("PM_API_KEY", "")
         model = os.environ.get("PM_MODEL", "")
@@ -144,6 +151,12 @@ class HttpProvider:
             self._usage_local.value = {k: v for k, v in usage.items()
                                        if k in ('prompt_tokens','completion_tokens','total_tokens')
                                        and isinstance(v,int) and not isinstance(v,bool) and v >= 0}
+            details = usage.get('prompt_tokens_details')
+            cached = usage.get('prompt_cache_hit_tokens')
+            if cached is None and isinstance(details, dict):
+                cached = details.get('cached_tokens')
+            if type(cached) is int and cached >= 0:
+                self._usage_local.value['prompt_cache_hit_tokens'] = cached
         try:
             choice = data["choices"][0]
         except (KeyError, IndexError, TypeError) as e:
@@ -375,6 +388,168 @@ class OpenCodeProvider:
         text = _extract_text_from_opencode_json(proc.stdout or "")
         if not text:
             raise ProviderError("OpenCode CLI 未返回文本内容")
+        return text
+
+
+def resolve_claude_bin(bin_name=None):
+    target = (bin_name or os.getenv("CLAUDE_BIN") or "claude").strip()
+    return shutil.which(target)
+
+
+class ClaudeCodeProvider:
+    """Claude Code print mode with no project access or persisted session."""
+    name = "claude"
+
+    def __init__(self, model="", bin_path="claude", timeout=360, effort=""):
+        self.model = model.strip()
+        self.bin_path = bin_path
+        self.timeout = max(30, int(timeout))
+        self.effort = effort.strip()
+        self.last_usage = None
+
+    @classmethod
+    def from_env(cls):
+        binary = resolve_claude_bin()
+        if not binary:
+            raise ProviderError("未找到 Claude Code，请配置 CLAUDE_BIN")
+        return cls(os.getenv("CLAUDE_MODEL", ""), binary, _env_int("CLAUDE_TIMEOUT", 360),
+                   os.getenv("CLAUDE_EFFORT", ""))
+
+    def complete(self, messages, **kwargs):
+        self.last_usage = None
+        cmd = [self.bin_path, "-p", "--tools", "", "--no-session-persistence",
+               "--strict-mcp-config", "--disable-slash-commands", "--output-format", "json"]
+        if self.model:
+            cmd += ["--model", self.model]
+        if self.effort:
+            cmd += ["--effort", self.effort]
+        try:
+            with tempfile.TemporaryDirectory(prefix="studio-claude-") as cwd:
+                result = subprocess.run(cmd, input=_format_messages_for_opencode(messages),
+                                        cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+                                        errors="replace", timeout=self.timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise ProviderError(f"Claude Code 调用超时（{self.timeout}s）") from exc
+        except OSError as exc:
+            raise ProviderError(f"Claude Code 启动失败：{exc}") from exc
+        try:
+            envelope = json.loads(result.stdout)
+        except ValueError as exc:
+            raise ProviderError(f"Claude Code 未返回有效 JSON，退出码 {result.returncode}") from exc
+        if not isinstance(envelope, dict):
+            raise ProviderError("Claude Code 响应格式错误")
+        text = envelope.get("result")
+        if result.returncode or envelope.get("is_error") or not isinstance(text, str) or not text.strip():
+            raise ProviderError(f"Claude Code 调用失败（{result.returncode}）：{str(text or '')[:200]}")
+        usage = envelope.get("usage") or {}
+        if usage:
+            self.last_usage = dict(prompt_tokens=usage.get("input_tokens", 0),
+                                   completion_tokens=usage.get("output_tokens", 0))
+        return text.strip()
+
+
+def resolve_agy_bin(bin_name: str | None = None) -> str | None:
+    """Resolve the local Antigravity (`agy`) executable path if installed."""
+    target = (bin_name or os.environ.get("AGY_BIN", "") or "agy").strip()
+    if not target:
+        return None
+    if os.path.isabs(target) and os.path.isfile(target):
+        return target
+    found = shutil.which(target)
+    if found:
+        return found
+    if os.name == "nt":
+        for suffix in (".exe", ".cmd"):
+            found = shutil.which(target + suffix)
+            if found:
+                return found
+        candidates = [
+            r"E:\GoogleAntiGravity\agy\bin\agy.exe",
+            os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs", "agy", "bin", "agy.exe"),
+        ]
+        for candidate in candidates:
+            if candidate and os.path.isfile(candidate):
+                return candidate
+    return None
+
+
+_AGY_CLI_LOCK = threading.Lock()
+
+
+class AgyProvider:
+    """受控的本地 Antigravity CLI (`agy`) 适配：临时空目录隔离、stdin 传参、禁止工具越权。"""
+
+    name = "agy"
+
+    def __init__(
+        self,
+        model: str = "",
+        bin_path: str = "agy",
+        timeout: int = 240,
+        effort: str = "",
+    ):
+        self.model = model.strip()
+        self.bin_path = bin_path.strip() or "agy"
+        self.timeout = max(30, int(timeout))
+        self.effort = effort.strip()
+        self.last_usage = None
+
+    @classmethod
+    def from_env(cls) -> "AgyProvider":
+        model = os.environ.get("AGY_MODEL", "").strip()
+        bin_path = os.environ.get("AGY_BIN", "").strip() or "agy"
+        effort = os.environ.get("AGY_EFFORT", "").strip()
+        timeout = _env_int("AGY_TIMEOUT", 240)
+        if not resolve_agy_bin(bin_path):
+            raise ProviderError("未找到本地 agy 命令，请先安装 Antigravity CLI 或设置 AGY_BIN")
+        return cls(model=model, bin_path=bin_path, timeout=timeout, effort=effort)
+
+    def complete(self, messages: list[dict]) -> str:
+        self.last_usage = None
+        prompt = _format_messages_for_opencode(messages)
+        if not prompt:
+            raise ProviderError("AGY 调用消息为空")
+        executable = resolve_agy_bin(self.bin_path)
+        if not executable:
+            raise ProviderError("未找到本地 agy 命令，请先安装 Antigravity CLI 或设置 AGY_BIN")
+        cmd = [
+            executable,
+            "--mode",
+            "plan",
+            "--disable-slash-commands",
+            "--output-format",
+            "text",
+            "--print-timeout",
+            f"{self.timeout}s",
+        ]
+        if self.model:
+            cmd.extend(["--model", self.model])
+        if self.effort:
+            cmd.extend(["--effort", self.effort])
+        try:
+            with _AGY_CLI_LOCK:
+                with tempfile.TemporaryDirectory(prefix="agy-run-") as workdir:
+                    proc = subprocess.run(
+                        cmd,
+                        input=prompt,
+                        text=True,
+                        encoding="utf-8",
+                        errors="replace",
+                        capture_output=True,
+                        timeout=self.timeout + 15,
+                        cwd=workdir,
+                        check=False,
+                    )
+        except subprocess.TimeoutExpired as e:
+            raise ProviderError(f"AGY CLI 调用超时（{self.timeout}s）") from e
+        except OSError as e:
+            raise ProviderError(f"AGY CLI 启动失败：{e}") from e
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()
+            raise ProviderError(f"AGY CLI 返回错误（exit {proc.returncode}）：{err[:240]}")
+        text = (proc.stdout or "").strip()
+        if not text:
+            raise ProviderError("AGY CLI 未返回文本内容")
         return text
 
 

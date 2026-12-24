@@ -202,6 +202,8 @@ def compact_design_for_task(design, task=None, allowed_files=None, *, threshold_
         compacted['repo_layout'] = layout
 
     for section in ('api_contracts', 'db_ddl', 'smoke_scenarios', 'modules', 'entities', 'interfaces'):
+        if section == "smoke_scenarios" and any(r.get("test_id") for r in compacted.get(section, [])):
+            continue
         items = compacted.get(section)
         if not isinstance(items, list) or len(items) <= 6:
             continue

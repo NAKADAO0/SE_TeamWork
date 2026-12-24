@@ -1,0 +1,15 @@
+def test_req_oms_09(oms):
+    oms.seed()
+    oms.adjust(10)
+    oms.order("key-first")
+    oms.order("key-second")
+    oms.call("POST", "orders/1/ship")
+    oms.call("POST", "orders/2/cancel")
+    oms.call("GET", "audit-logs", 403, who="warehouse_ops")
+    items = oms.call("GET", "audit-logs")["items"]
+    actions = {x["action"] for x in items}
+    assert {"warehouse", "product", "adjust", "order", "ship", "cancel"} <= actions
+    for item in items:
+        assert item["actor_username"] and "before_json" in item and item["after_json"]
+        if item["action"] in ("ship", "cancel"):
+            assert item["before_json"] and item["before_json"] != item["after_json"]

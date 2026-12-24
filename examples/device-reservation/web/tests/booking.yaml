@@ -1,0 +1,105 @@
+{
+  "S-RESERVE": [
+    {
+      "op": "open",
+      "target": "web",
+      "role": "publisher"
+    },
+    {
+      "op": "fill",
+      "selector": "#name",
+      "value": "光谱仪",
+      "role": "publisher"
+    },
+    {
+      "op": "click",
+      "selector": "#publish",
+      "role": "publisher"
+    },
+    {
+      "op": "expect",
+      "selector": "main",
+      "text": "光谱仪已发布",
+      "role": "publisher"
+    },
+    {
+      "op": "open",
+      "target": "web",
+      "role": "member"
+    },
+    {
+      "op": "select",
+      "selector": "#device",
+      "value": "光谱仪",
+      "role": "member"
+    },
+    {
+      "op": "click",
+      "selector": "#book",
+      "role": "member"
+    },
+    {
+      "op": "expect",
+      "selector": "main",
+      "text": "光谱仪预约成功",
+      "role": "member"
+    }
+  ],
+  "S-CONFLICT": [
+    {
+      "op": "open",
+      "target": "web",
+      "role": "publisher"
+    },
+    {
+      "op": "fill",
+      "selector": "#name",
+      "value": "显微镜",
+      "role": "publisher"
+    },
+    {
+      "op": "click",
+      "selector": "#publish",
+      "role": "publisher"
+    },
+    {
+      "op": "expect",
+      "selector": "main",
+      "text": "显微镜已发布",
+      "role": "publisher"
+    },
+    {
+      "op": "open",
+      "target": "web",
+      "role": "member"
+    },
+    {
+      "op": "select",
+      "selector": "#device",
+      "value": "显微镜",
+      "role": "member"
+    },
+    {
+      "op": "click",
+      "selector": "#book",
+      "role": "member"
+    },
+    {
+      "op": "expect",
+      "selector": "main",
+      "text": "显微镜预约成功",
+      "role": "member"
+    },
+    {
+      "op": "click",
+      "selector": "#book",
+      "role": "member"
+    },
+    {
+      "op": "expect",
+      "selector": "main",
+      "text": "该时段已被预约",
+      "role": "member"
+    }
+  ]
+}

@@ -32,7 +32,7 @@ export function ExecutableFlow({ compiled: f, state: s = {}, level, plan, focusL
   const defaultFolded = (flowObj) => {
     const ord = flowObj?.order || [];
     const tot = ord.reduce((acc, k) => acc + (flowObj?.lanes?.[k]?.tasks?.length || 0), 0);
-    return ord.length >= 5 && tot >= 24 ? Object.fromEntries(ord.map((id) => [id, true])) : {};
+    return ord.length >= 4 || tot >= 12 ? Object.fromEntries(ord.map((id) => [id, true])) : {};
   };
   const [layouts, setLayouts] = useState({});
   const [folded, setFolded] = useState(() => defaultFolded(f));

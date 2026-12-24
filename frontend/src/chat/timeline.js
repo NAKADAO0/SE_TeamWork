@@ -36,16 +36,48 @@ const button = (action, label, primary = false, disabled = false) =>
   `<button data-do="${action}" class="${primary ? "primary" : "secondary"}" ${disabled ? "disabled" : ""}>${label}</button>`;
 const link = (url, label) => `<a class="secondary" href="${h(url)}" download>${icon("download")}${label}</a>`;
 
+export function rewindTargetForPhase(phaseIndex, data) {
+  const run = data?.run;
+  const execution = data?.execution;
+  if (!run || execution?.status === "running" || run.status === "running") return null;
+  if (
+    phaseIndex === 0 &&
+    run.detailed_design &&
+    (run.stages?.architecture?.draft ||
+      run.plan_ref ||
+      execution ||
+      run.stage !== "architecture" ||
+      run.status !== "ready")
+  ) {
+    return {
+      target: "design_end",
+      title: "回退到「需求与设计」结束节点",
+      desc: "保留当前版本的全部历史记录，克隆出新版本回到详细设计完成节点（可直接修改详细设计、调整项目规则与模板，再重新进入架构圆桌与编排）。",
+      toast: "已回退到需求与设计结束节点",
+    };
+  }
+  if (phaseIndex === 1 && execution && run.detailed_design && run.plan_ref) {
+    return {
+      target: "execution_start",
+      title: "回退到「架构与编排」待执行节点",
+      desc: "保留当前版本记录，复用需求、详细设计、架构方案与任务计划，克隆新版本从干净基座重新开始执行。",
+      toast: "已回退到架构与编排待执行节点",
+    };
+  }
+  return null;
+}
+
 export function steps(data) {
   const n = phaseOf(stageOf(data.run, data.execution));
   return phases
-    .map(
-      (
-        p,
-        i,
-      ) => `<button data-phase="${i}" class="${i === n ? "current" : i < n ? "done" : ""}" ${i > n ? "disabled" : ""}>
-    <span>${i < n ? icon("check") : i + 1}</span>${p.name}</button>`,
-    )
+    .map((p, i) => {
+      const rw = rewindTargetForPhase(i, data);
+      const attrs = rw
+        ? ` data-rewind="${rw.target}" title="点击查看或克隆新版本回退到此阶段结束节点"`
+        : "";
+      return `<button data-phase="${i}" class="${i === n ? "current" : i < n ? "done" : ""}" ${i > n ? "disabled" : ""}${attrs}>
+    <span>${i < n ? icon("check") : i + 1}</span>${p.name}</button>`;
+    })
     .join("<i></i>");
 }
 
@@ -131,8 +163,8 @@ function issues(info) {
   ];
   if (info.draft?.clarification) requests.push(info.draft.clarification);
   const blocks = requests.map(
-    (q) => `<div><b>${h(q.question)}</b><p>${h([q.recommendation, q.impact].filter(Boolean).join("\n"))}</p>
-      ${(q.options || []).map((o) => `<button data-answer="${h(q.question + " " + o.label)}" title="${h(o.description)}">${h(o.label)}</button>`).join("")}</div>`,
+    (q, qi) => `<div data-q-card="${qi}"><b>${h(q.question)}</b><p>${h([q.recommendation, q.impact].filter(Boolean).join("\n"))}</p>
+      ${(q.options || []).map((o) => `<button type="button" data-q-index="${qi}" data-q-title="${h(q.question)}" data-opt-label="${h(o.label)}" data-answer="${h(q.question + " " + o.label)}" title="${h(o.description)}">${h(o.label)}</button>`).join("")}</div>`,
   );
   for (const q of list) if (!requests.some((r) => r.question === q)) blocks.push(`<div>${h(q)}</div>`);
   const notes = (info.review?.issues || []).filter((i) => i.severity === "warning" && !i.requires_user);
@@ -140,7 +172,11 @@ function issues(info) {
     blocks.push(
       `<details data-key="warnings"><summary>${notes.length} 条审查提示</summary>${notes.map((i) => `<p>${h(i.message)}</p>`).join("")}</details>`,
     );
-  return blocks.length ? `<div class="issues">${blocks.join("")}</div>` : "";
+  const hasRec = requests.some((q) => q.recommendation || (q.options || []).length);
+  const head = hasRec && requests.length > 1
+    ? `<div class="issues-head"><small>${requests.length} 项待确认决策</small><button type="button" class="secondary" data-do="acceptRecommendations">采纳推荐方案</button></div>`
+    : "";
+  return blocks.length ? `<div class="issues">${head}${blocks.join("")}</div>` : "";
 }
 function progress(run) {
   const info = run.stages[run.stage] || {};
@@ -163,6 +199,76 @@ function progress(run) {
         : (current?.role?.name || "") + " " + (doing[current?.node_id] || "正在处理");
   return `<div class="live"><i></i>${h(text)}</div>`;
 }
+function parseDesignQaItems(checks) {
+  const rows = [];
+  let counter = 0;
+  for (const item of checks || []) {
+    if (!item || typeof item !== "object") continue;
+    const defaultTitle = String(item.title || "").trim();
+    const defaultReqs = Array.isArray(item.requirement_ids) ? item.requirement_ids : [];
+    const lines = String(item.content || "")
+      .split(/\r?\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    let matched = false;
+    for (const line of lines) {
+      const m = line.match(/^\d+[.、]\s*【([^】]+)】\s*(.*)$/);
+      if (!m) continue;
+      matched = true;
+      counter += 1;
+      let rest = m[2].trim();
+      let reqs = defaultReqs;
+      const reqMatch = rest.match(/[（(]\s*(REQ-[A-Z0-9_-]+(?:\s*[、,，]\s*REQ-[A-Z0-9_-]+)*)\s*[）)]\s*$/);
+      if (reqMatch) {
+        reqs = reqMatch[1].split(/[、,，]/).map((s) => s.trim()).filter(Boolean);
+        rest = rest.slice(0, reqMatch.index).trim();
+      }
+      const opIdx = rest.search(/操作[：:]\s*/);
+      const resIdx = rest.search(/结果[：:]\s*/);
+      let requirement = rest;
+      let operation = "-";
+      let expected = "-";
+      if (opIdx >= 0 && resIdx > opIdx) {
+        requirement = rest.slice(0, opIdx).trim();
+        const opLen = (rest.slice(opIdx).match(/^操作[：:]\s*/) || [""])[0].length;
+        operation = rest.slice(opIdx + opLen, resIdx).trim();
+        expected = rest.slice(resIdx).replace(/^结果[：:]\s*/, "").trim();
+      }
+      rows.push({
+        id: `UI-QA-${String(counter).padStart(2, "0")}`,
+        dimension: m[1].trim(),
+        requirement: requirement || "-",
+        operation: operation || "-",
+        expected: expected || "-",
+        reqs,
+      });
+    }
+    if (!matched && lines.length) {
+      counter += 1;
+      rows.push({
+        id: `UI-QA-${String(counter).padStart(2, "0")}`,
+        dimension: defaultTitle || `验收项 ${counter}`,
+        requirement: String(item.content || "-").trim(),
+        operation: "-",
+        expected: "-",
+        reqs: defaultReqs,
+      });
+    }
+  }
+  return rows;
+}
+
+function renderDesignQa(checks) {
+  const rows = parseDesignQaItems(checks);
+  if (!rows.length) return "";
+  return `<div class="design-qa-table-wrap"><table class="design-qa-table"><thead><tr><th>编号</th><th>检查维度</th><th>验收要求</th><th>操作方法</th><th>预期结果</th><th>关联需求</th></tr></thead><tbody>${rows
+    .map(
+      (r) =>
+        `<tr><td><code>${h(r.id)}</code></td><td>${h(r.dimension)}</td><td>${h(r.requirement)}</td><td>${h(r.operation)}</td><td>${h(r.expected)}</td><td>${r.reqs.length ? r.reqs.map((x) => `<code>${h(x)}</code>`).join("、") : "-"}</td></tr>`,
+    )
+    .join("")}</tbody></table></div>`;
+}
+
 export function thread(data) {
   const { run, execution, docs, review, release, gitStatus } = data;
   const now = stageOf(run, execution);
@@ -184,12 +290,12 @@ export function thread(data) {
             author,
             roleNames[author] + " Agent",
             `<p>${h(info.draft.summary)}</p>
-          ${checks.length ? `<details data-key="checks"><summary>设计 QA · 已采纳的验收标准</summary>${checks.map((c) => `<h4>${h(c.title)}</h4><p>${h(c.content)}</p>`).join("")}</details>` : ""}`,
+          ${checks.length ? `<details data-key="checks"><summary>设计 QA · 已采纳的验收标准</summary>${renderDesignQa(checks)}</details>` : ""}`,
           ),
         );
       }
       if (id === "detailed_design" && run.detailed_design)
-        parts.push(agent("architect", "架构 Agent", `<p>${h(run.detailed_design.summary)}</p>`));
+        parts.push(agent("architect", "架构 Agent", `<p>${h(run.detailed_design.summary)}</p>${(run.detailed_design.engineering_v2?.components || []).map(c => `<p>${h(c.id)} · ${h(c.root)} · ${h(c.adapter)}</p>`).join("")}`));
       if (id === "confirmation" && run.execution)
         parts.push(
           `<p>计划已编排，包含 ${data.plan?.tasks?.length || 0} 项任务。${run.status === "complete" ? "已通过人工确认。" : "请检查依赖关系后确认。"}</p>`,
@@ -213,8 +319,39 @@ export function thread(data) {
       }
       if (id === "execution" && execution) {
         const lanes = Object.values(execution.lanes || {});
-        parts.push(`<div class="record">${lanes.map((l) => `<p>${h(l.title || l.id)}　<b>${l.reused ? "复用基线" : h({ merged: "已合并", passed: "已通过", awaiting_approval: "待处理", failed: "失败", running: "执行中" }[l.status] || l.status)}</b></p>`).join("")}
-          ${execution.status === "running" ? '<div class="live"><i></i>正在生成代码并验证工作包</div>' : ""}${h(execution.last_error)}</div>`);
+        parts.push(`<div class="record">${lanes.map((l) => `<p>${h(l.title || l.id)}　<b>${l.reused ? "复用基线" : h({ merged: "已合并", passed: "已通过", awaiting_approval: "待处理", failed: "失败", running: "执行中" }[l.status] || l.status)}</b></p>`).join("")}${execution.last_error ? `<p class="problem">${h(execution.last_error)}</p>` : ""}</div>`);
+        if (execution.status === "running") {
+          const lastStep = (execution.task_steps || []).at(-1);
+          const doneMs = (execution.regressions || []).length;
+          const totalMs = (execution.options?.milestones || []).length;
+          const label = lastStep
+            ? `${lastStep.lane} · ${lastStep.task} · ${lastStep.step === "generate" ? "生成" : "验证"} ${(lastStep.files || []).join("、")}`
+            : "正在生成代码并验证工作包";
+          const tokens = execution.model_usage?.reported_total_tokens;
+          parts.push(`<section id="live-stream-card" class="live-stream-card">
+            <div class="live-stream-head"><div class="live"><i></i><span id="live-stream-label">${h(label)}</span></div>
+            <div class="live-stream-meta">${totalMs ? `<span id="live-stream-ms">里程碑 ${doneMs}/${totalMs}</span>` : ""}<span id="live-stream-tokens">Token ${tokens ?? 0}</span><span id="live-stream-state">SSE 连接中…</span></div></div>
+            <details open data-key="live-events"><summary>实时执行事件流</summary><ul id="live-stream-events" class="live-stream-events"></ul></details>
+          </section>`);
+        }
+        if (execution.status === "awaiting_approval") {
+          const blockedLanes = lanes.filter((l) => l.status === "awaiting_approval");
+          const recLog = execution.recovery_log || [];
+          const laneIds = new Set(blockedLanes.map((l) => l.id));
+          const latestReview = [...recLog].reverse().find((e) => (laneIds.size ? laneIds.has(e.lane) : true) && (e.kind === "review" || e.kind === "route"));
+          const ruleIds = [...new Set([...(latestReview?.rule_ids || []), ...(latestReview?.diagnostics || []).map((d) => d.policy_rule_id || d.rule).filter(Boolean)])].slice(0, 6);
+          const rawReason = latestReview?.reason || blockedLanes[0]?.tasks?.[0]?.test_summary?.stderr || execution.report?.test_summary?.stderr || "查看完整证据与接管面板获取详情。";
+          const summaryReason = String(rawReason).slice(0, 400);
+          parts.push(`<section class="hitl-inline-card" aria-label="阻断处理">
+            <header><h4>阻断待处理${blockedLanes.length ? ` · ${h(blockedLanes.map((l) => l.id).join("、"))}` : ""}</h4>
+            <div class="obs-badges">${ruleIds.map((rid) => `<span class="rule-chip">${h(rid)}</span>`).join("")}</div></header>
+            <pre>${h(summaryReason)}</pre>
+            <div class="actions">
+              ${execution.options?.recovery ? button("openRecovery", "打开完整证据与改码面板", true) : ""}
+              ${button("focusHitlInput", "去下方输入框发批注")}
+            </div>
+          </section>`);
+        }
         for (const q of execution.lane_failures || []) {
           const lane = lanes.find((l) => l.id === q.lane);
           const retries = q.automatic ?? lane?.tasks?.[0]?.retry?.count;
@@ -253,16 +390,39 @@ export function thread(data) {
         const gitSummary = lastGit
           ? `<p class="verified">已推送至 Git 分支 <b>${h(lastGit.branch)}</b>${lastGit.tag ? ` · 标签 <b>${h(lastGit.tag)}</b>` : ""}（提交 ${h((lastGit.commit_sha || "").slice(0, 8))}）${lastGit.pr && /^https:\/\//.test(lastGit.pr) ? ` · <a href="${h(lastGit.pr)}" target="_blank" rel="noopener">查看 PR ↗</a>` : ""}</p>`
           : "";
+        const obsStages = execution.observability?.stages;
+        const obsMetrics = execution.observability?.metrics;
+        const packRequired = release?.platform_packaging_required || release?.manifest?.platform_packaging_required || [];
+        const liveText =
+          obsStages?.live_integration_passed === true
+            ? "真实联调通过"
+            : obsStages?.live_integration_passed === false
+              ? "真实联调未通过"
+              : "真实联调未配置";
+        const stateBadges = obsStages
+          ? `<p class="obs-badges"><span class="${obsStages.build_passed ? "badge-ok" : "badge-bad"}">构建${obsStages.build_passed ? "通过" : "未通过"}</span><span class="${obsStages.mock_integration_passed ? "badge-ok" : "badge-bad"}">模拟/本地${obsStages.mock_integration_passed ? "通过" : "未通过"}</span><span class="${obsStages.live_integration_passed === true ? "badge-ok" : obsStages.live_integration_passed === false ? "badge-bad" : "badge-muted"}">${liveText}</span><span class="${release?.approval || obsStages.published ? "badge-ok" : "badge-warn"}">${release?.approval || obsStages.published ? "已正式放行" : "等待人工审批"}</span></p>`
+          : "";
+        const metricsLine = obsMetrics
+          ? `<p class="obs-metrics">平台失败 ${obsMetrics.platform_failures} · 模型失败 ${obsMetrics.model_failures} · 人工修改 ${obsMetrics.human_edits} · 重试 ${obsMetrics.retries}${obsMetrics.check_duration_seconds != null ? ` · 检查耗时 ${obsMetrics.check_duration_seconds}s` : ""}${obsMetrics.total_tokens != null ? ` · Token ${obsMetrics.total_tokens}` : ""}</p>`
+          : "";
+        const packNotice = packRequired.length
+          ? `<p class="problem">纯源码交付提示：以下端仍需平台侧打包 —— ${packRequired.map((p) => `${h(p.component_id)}（${h(p.adapter)}）`).join("、")}</p>`
+          : "";
+        const rebuildLine = release?.last_rebuild
+          ? `<p class="verified">已通过干净目录复建复验（候选 ${h((release.last_rebuild.candidate || "").slice(0, 10))}）</p>`
+          : "";
         parts.push(
           agent(
             "delivery",
             "交付 Agent",
-            `<p>集成验证已通过。${release?.approval ? "正式版本已发布" : h(same ? status[current?.status] || "请检查审查记录" : "等待当前提交的代码审查")}。</p>${gitSummary}
+            `<p>集成验证已通过。${release?.approval ? "正式版本已发布" : h(same ? status[current?.status] || "请检查审查记录" : "等待当前提交的代码审查")}。</p>${stateBadges}${metricsLine}${packNotice}${rebuildLine}${gitSummary}
           <div class="actions">${release?.candidate ? link(data.path + "/release/candidate", "候选包") : ""}${release?.approval ? link(data.path + "/release/published", "正式包") : ""}
+          ${release?.manifest ? link(data.path + "/release/manifest", "交付清单") : ""}
+          ${execution.design?.engineering_v2 ? button("rebuildVerify", "干净目录复建复验") : ""}
           ${!execution.report.exe ? link(data.path + "/workspace-archive", "源码包") : ""}
           ${execution.design?.target_stack?.backend?.toLowerCase() === "fastapi" ? button("preview", "启动 Web 预览", true) : ""}
-          ${button("gitRemote", gitStatus?.configured ? "Git 远端设置" : "绑定 Git 仓库")}
-          ${gitStatus?.ready_to_publish ? button("gitPublish", "推送到 Git", true) : ""}</div>`,
+          ${button("gitRemote", gitStatus?.configured ? "项目 Git 远端" : "绑定项目 Git 仓库")}
+          ${gitStatus?.ready_to_publish ? button("gitPublish", "推送当前项目到 Git", true) : ""}</div>`,
           ),
         );
       }
@@ -292,6 +452,17 @@ export function gate(data) {
     info = run.stages[stage] || {};
   const row = (text, ...actions) => `<span>${text}</span><div class="actions">${actions.join("")}</div>`;
   if (status === "running") return row(stages[stage] + "进行中", button("pause", icon("pause") + "暂停"));
+  if (status === "ready" && ["architecture", "planning"].includes(stage) &&
+      run.detailed_design && !run.plan_ref && run.project_rules?.status !== "frozen") {
+    const book = run.project_rules;
+    if (!book?.structured)
+      return row("需求与设计已完成 · 请选择项目规则来源",
+        button("uploadRules", "人工上传 JSON"), button("generateRules", "自动生成", true));
+    const source = book.rule_source === "auto" ? "自动生成" : "人工上传";
+    return row("项目规则 · " + source + " · " + book.structured.rules.length + " 条",
+      button("downloadRules", "下载 JSON"), button("uploadRules", "重新上传"),
+      button("generateRules", "重新生成"), button("start", "开始" + stages[stage], true));
+  }
   if (status === "ready")
     return row("下一步 · " + stages[stage], button("start", "开始" + stages[stage], true));
   if (status === "failed" || status === "paused")
@@ -349,7 +520,12 @@ export function gate(data) {
   }
   if (execution.status !== "complete") return "";
   if (stageOf(run, execution) === "checkpoint")
-    return row("架构与编排待审查", button("inspect", "测试报告"), button("checkpoint", "签署检查点", true));
+    return row(
+      "集成与复验已完成，可一次签字放行",
+      button("inspect", "测试报告"),
+      button("checkpoint", "签署检查点"),
+      button("quickApprove", "一键审批放行", true),
+    );
   const r = review?.current;
   if (release?.approval) return row("正式版本可下载", link(data.path + "/release/published", "下载正式包"));
   if (!review?.stale && approvable(r, execution.report))
@@ -360,5 +536,5 @@ export function gate(data) {
       return row("需要修改代码", button("reopen", "重新打开工作包", true));
     if (!["checking", "retryable"].includes(r.status)) return row("审查受阻", button("inspect", "查看审查"));
   }
-  return row("已通过构建与测试", button("review", "提交真实代码审查", true));
+  return row("已通过构建与测试", button("review", "AI 加强审查（可选）"), button("quickApprove", "一键审批放行", true));
 }

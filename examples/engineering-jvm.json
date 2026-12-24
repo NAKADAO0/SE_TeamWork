@@ -1,0 +1,267 @@
+{
+  "title": "设备预约系统",
+  "summary": "管理员发布设备，用户通过网页预约，服务端拒绝时间冲突。",
+  "introduction": {
+    "purpose": "验证独立的服务端、浏览器端和共享契约规划"
+  },
+  "overview": {
+    "scope": "设备发布、查询、预约和冲突处理"
+  },
+  "flows": [
+    {
+      "name": "预约",
+      "steps": [
+        "发布设备",
+        "查询空闲时段",
+        "提交预约",
+        "拒绝同一时段的第二次申请"
+      ]
+    }
+  ],
+  "repo_layout": [
+    {
+      "path": "service/api.yaml",
+      "role": "contract",
+      "owner_module": "service",
+      "responsibility": "服务契约"
+    },
+    {
+      "path": "web/index.ts",
+      "role": "frontend",
+      "owner_module": "web",
+      "responsibility": "预约界面"
+    },
+    {
+      "path": "web/tests/booking.yaml",
+      "role": "test",
+      "owner_module": "web",
+      "responsibility": "多角色验收场景"
+    },
+    {
+      "path": "service/schema.sql",
+      "role": "scaffold",
+      "owner_module": "service",
+      "responsibility": "数据库迁移"
+    },
+    {
+      "path": "service/seed.sql",
+      "role": "scaffold",
+      "owner_module": "service",
+      "responsibility": "测试设备"
+    },
+    {
+      "path": "web/index.html",
+      "role": "frontend",
+      "owner_module": "web",
+      "responsibility": "设备预约网页"
+    },
+    {
+      "path": "web/build.mjs",
+      "role": "scaffold",
+      "owner_module": "web",
+      "responsibility": "编译 TypeScript"
+    },
+    {
+      "path": "web/server.mjs",
+      "role": "frontend",
+      "owner_module": "web",
+      "responsibility": "静态文件与接口转发"
+    },
+    {
+      "path": "web/tests/build.test.mjs",
+      "role": "test",
+      "owner_module": "web",
+      "responsibility": "构建产物校验"
+    },
+    {
+      "path": "service/pom.xml",
+      "role": "scaffold",
+      "owner_module": "service",
+      "responsibility": "Spring Boot 构建"
+    },
+    {
+      "path": "service/src/main/java/example/ReservationApp.java",
+      "role": "backend",
+      "owner_module": "service",
+      "responsibility": "设备发布、预约与事件"
+    },
+    {
+      "path": "service/src/test/java/example/DatabaseTest.java",
+      "role": "test",
+      "owner_module": "service",
+      "responsibility": "MySQL 验证"
+    },
+    {
+      "path": "service/joint.json",
+      "role": "test",
+      "owner_module": "service",
+      "responsibility": "联合验收"
+    },
+    {
+      "path": "service/notice.json",
+      "role": "contract",
+      "owner_module": "service",
+      "responsibility": "事件类型"
+    },
+    {
+      "path": "service/states.json",
+      "role": "contract",
+      "owner_module": "service",
+      "responsibility": "事件状态"
+    }
+  ],
+  "engineering_v2": {
+    "schema_version": 2,
+    "components": [
+      {
+        "id": "service",
+        "root": "service",
+        "adapter": "jvm.maven",
+        "requires": [
+          "db",
+          "cache"
+        ],
+        "provides": [
+          "availability",
+          "notice",
+          "states",
+          "schema"
+        ],
+        "health_path": "/health",
+        "min_version": "3.8"
+      },
+      {
+        "id": "web",
+        "root": "web",
+        "adapter": "web.node",
+        "consumes": [
+          "availability"
+        ],
+        "health_path": "/",
+        "min_version": "22.13"
+      }
+    ],
+    "contracts": [
+      {
+        "id": "availability",
+        "kind": "openapi",
+        "source": "service/api.yaml",
+        "version": 2
+      },
+      {
+        "id": "notice",
+        "kind": "event",
+        "source": "service/notice.json",
+        "version": 1
+      },
+      {
+        "id": "states",
+        "kind": "state",
+        "source": "service/states.json",
+        "version": 1
+      },
+      {
+        "id": "schema",
+        "kind": "migration",
+        "source": "service/schema.sql",
+        "version": 1
+      }
+    ],
+    "resources": [
+      {
+        "id": "db",
+        "provider": "sql.mysql",
+        "migration_owner": "service",
+        "scope": "run",
+        "migrations": [
+          "service/schema.sql"
+        ],
+        "seeds": [
+          "service/seed.sql"
+        ]
+      },
+      {
+        "id": "cache",
+        "provider": "cache.redis"
+      }
+    ],
+    "requirements": [
+      {
+        "id": "R-PUBLISH",
+        "scenarios": [
+          "S-RESERVE",
+          "S-API"
+        ]
+      },
+      {
+        "id": "R-BOOK",
+        "scenarios": [
+          "S-RESERVE",
+          "S-CONFLICT",
+          "S-EVENT"
+        ]
+      }
+    ],
+    "scenarios": [
+      {
+        "id": "S-RESERVE",
+        "targets": [
+          "web",
+          "service"
+        ],
+        "driver": "journey",
+        "spec": "web/tests/booking.yaml"
+      },
+      {
+        "id": "S-CONFLICT",
+        "targets": [
+          "web",
+          "service"
+        ],
+        "driver": "journey",
+        "spec": "web/tests/booking.yaml"
+      },
+      {
+        "id": "S-API",
+        "targets": [
+          "service",
+          "web"
+        ],
+        "driver": "http",
+        "spec": "service/joint.json",
+        "contracts": [
+          "availability"
+        ]
+      },
+      {
+        "id": "S-EVENT",
+        "targets": [
+          "service"
+        ],
+        "driver": "external",
+        "mode": "mock",
+        "spec": "service/joint.json",
+        "resources": [
+          "cache"
+        ],
+        "contracts": [
+          "notice",
+          "states"
+        ]
+      }
+    ],
+    "profiles": {
+      "local": {
+        "required": [
+          "web.test"
+        ]
+      },
+      "release": {
+        "extends": "local",
+        "required": [
+          "web.test"
+        ]
+      }
+    }
+  }
+}

@@ -4,10 +4,12 @@ from __future__ import annotations
 from contextlib import closing
 import os
 import json
+import re
 from typing import Any
 
 from fastapi import HTTPException
 
+from ..chat_mode import chat_enabled
 from .prompts import LABELS
 
 
@@ -73,7 +75,7 @@ def _load_plan_bundle(state: dict[str, Any], store: Any = None) -> dict[str, Any
     except Exception:
         review_gates = None
 
-    if (plan_doc and plan_doc.get("workstreams") and os.getenv("STUDIO_CHAT_SANDBOX") == "1"
+    if (plan_doc and plan_doc.get("workstreams") and chat_enabled()
             and (state.get("detailed_design") or {}).get("target_stack", {}).get("backend") == "windows-desktop"):
         from ..app.planner.workstreams import route_terminal_checks
         try:
@@ -268,13 +270,127 @@ def _overview_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
     return "\n".join(lines), ready, list(keywords)
 
 
-def _ui_checks(document):
+def _extract_reqs_from_text(text: str, fallback: list[str] | None = None) -> tuple[str, list[str]]:
+    raw = str(text or "").strip()
+    reqs: list[str] = []
+    m = re.search(r"[（(]\s*(REQ-[A-Z0-9_-]+(?:\s*[、,，]\s*REQ-[A-Z0-9_-]+)*)\s*[）)]\s*$", raw)
+    if m:
+        reqs = [part.strip() for part in re.split(r"[、,，]", m.group(1)) if part.strip()]
+        raw = raw[: m.start()].strip()
+    if not reqs and fallback:
+        reqs = [str(r).strip() for r in fallback if str(r).strip()]
+    return raw, reqs
+
+
+def _split_requirement_parts(text: str) -> tuple[str, str, str]:
+    body = str(text or "").strip()
+    requirement = body
+    operation = "-"
+    expected = "-"
+    op_match = re.search(r"操作[：:]\s*", body)
+    res_match = re.search(r"结果[：:]\s*", body)
+    if op_match and res_match and res_match.start() > op_match.start():
+        requirement = body[: op_match.start()].strip()
+        operation = body[op_match.end() : res_match.start()].strip()
+        expected = body[res_match.end() :].strip()
+    elif op_match:
+        requirement = body[: op_match.start()].strip()
+        operation = body[op_match.end() :].strip()
+    elif res_match:
+        requirement = body[: res_match.start()].strip()
+        expected = body[res_match.end() :].strip()
+    return requirement or "-", operation or "-", expected or "-"
+
+
+def parse_ui_acceptance_items(checks: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    """Normalize design QA / ui_acceptance entries into structured rows."""
+    rows: list[dict[str, Any]] = []
+    counter = 0
+
+    def push_structured(entry: dict[str, Any], default_title: str, default_reqs: list[str]) -> None:
+        nonlocal counter
+        counter += 1
+        req_ids = entry.get("requirement_ids") or entry.get("reqs") or default_reqs
+        if isinstance(req_ids, str):
+            req_ids = [p.strip() for p in re.split(r"[、,，\s]+", req_ids) if p.strip()]
+        rows.append({
+            "index": str(entry.get("id") or entry.get("index") or f"UI-QA-{counter:02d}"),
+            "dimension": str(entry.get("dimension") or entry.get("title") or default_title or f"验收项 {counter}").strip(),
+            "requirement": str(entry.get("requirement") or entry.get("content") or "-").strip(),
+            "operation": str(entry.get("operation") or entry.get("steps") or "-").strip(),
+            "expected": str(entry.get("expected") or entry.get("result") or "-").strip(),
+            "reqs": [str(r).strip() for r in (req_ids or []) if str(r).strip()],
+        })
+
+    for item in checks or []:
+        if not isinstance(item, dict):
+            continue
+        default_title = str(item.get("title") or "").strip()
+        default_reqs = [str(r).strip() for r in (item.get("requirement_ids") or []) if str(r).strip()]
+        nested = item.get("items")
+        if isinstance(nested, list) and nested:
+            for sub in nested:
+                if isinstance(sub, dict):
+                    push_structured(sub, default_title, default_reqs)
+            continue
+        if any(k in item for k in ("dimension", "requirement", "steps", "expected")):
+            push_structured(item, default_title, default_reqs)
+            continue
+
+        content = str(item.get("content") or "").strip()
+        if not content:
+            continue
+        raw_lines = [line.strip() for line in re.split(r"\r?\n+", content) if line.strip()]
+        matched_any = False
+        for line in raw_lines:
+            m = re.match(r"^\d+[.、]\s*【([^】]+)】\s*(.*)$", line)
+            if m:
+                matched_any = True
+                dimension = m.group(1).strip()
+                rest, reqs = _extract_reqs_from_text(m.group(2), default_reqs)
+                requirement, operation, expected = _split_requirement_parts(rest)
+                counter += 1
+                rows.append({
+                    "index": f"UI-QA-{counter:02d}",
+                    "dimension": dimension,
+                    "requirement": requirement,
+                    "operation": operation,
+                    "expected": expected,
+                    "reqs": reqs,
+                })
+        if not matched_any:
+            rest, reqs = _extract_reqs_from_text(content, default_reqs)
+            requirement, operation, expected = _split_requirement_parts(rest)
+            counter += 1
+            rows.append({
+                "index": f"UI-QA-{counter:02d}",
+                "dimension": default_title or f"验收项 {counter}",
+                "requirement": requirement,
+                "operation": operation,
+                "expected": expected,
+                "reqs": reqs,
+            })
+    return rows
+
+
+def _ui_checks(document, heading: str = "## 设计 QA · 界面验收标准"):
     checks = document.get("ui_acceptance") or []
-    if not checks:
+    rows = parse_ui_acceptance_items(checks)
+    if not rows:
         return []
-    lines = ["## 设计 QA · 界面验收标准", ""]
-    for item in checks:
-        lines.extend([f"### {item['title']}", "", item["content"], ""])
+    lines = [
+        heading,
+        "",
+        "| 编号 | 检查维度 | 验收要求 | 操作方法 | 预期结果 | 关联需求 |",
+        "| :--- | :--- | :--- | :--- | :--- | :--- |",
+    ]
+    for row in rows:
+        reqs_cell = "、".join(f"`{r}`" for r in row["reqs"]) if row["reqs"] else "-"
+        lines.append(
+            f"| `{_md_cell(row['index'])}` | {_md_cell(row['dimension'])} | {_md_cell(row['requirement'])} "
+            f"| {_md_cell(row['operation'])} | {_md_cell(row['expected'])} | {reqs_cell} |"
+        )
+    lines.append("")
     return lines
 
 
@@ -295,7 +411,6 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         f"> {doc.get('summary', '')}",
         "",
     ]
-    lines.extend(_ui_checks(doc))
     if doc.get("introduction"):
         intro = doc["introduction"]
         overview = doc.get("overview") or {}
@@ -364,7 +479,21 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
                     lines.append(f"  - {branch}")
             lines.append("")
 
-        if doc.get("target_stack"):
+        if doc.get("engineering_v2"):
+            from .blueprint import compile_design
+            engineering = compile_design(doc)
+            lines.append("## 6. 工程组件与验收")
+            for c in engineering["components"]:
+                lines.append(f"- {c['id']} · `{c['root']}` · {c['adapter']} · 资源 {', '.join(c['requires']) or '无'}")
+            lines.append("构建顺序 " + " → ".join(engineering["build_order"]))
+            lines.append("必测项 " + "、".join(engineering["required"]))
+            for key, info in engineering["bindings"].items():
+                lines.append(f"- 契约 {key} v{info['version']} · {info['provider']} → {', '.join(info['consumers']) or '无消费者'}")
+            lines.extend(f"- {k} → {', '.join(v)}" for k,v in engineering["coverage"].items())
+            lines.extend(engineering["blockers"])
+            lines.extend(f"- `{row['path']}` {row['responsibility']}" for row in doc["repo_layout"])
+            lines.append("")
+        elif doc.get("target_stack"):
             ts = doc["target_stack"]
             lines.append("## 6. 目标技术栈与工程结构")
             lines.append(f"- **技术栈**：`{ts.get('language', '')}` / `{ts.get('backend', '')}` / `{ts.get('database', '')}` / `{ts.get('frontend', '')}`")
@@ -400,6 +529,7 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
                     lines.append(para)
                 lines.append("")
 
+    lines.extend(_ui_checks(doc))
     return "\n".join(lines), True, []
 
 
@@ -691,7 +821,29 @@ def list_documents(state: dict[str, Any], store: Any = None) -> list[dict[str, A
     return docs
 
 
+def _project_dev_spec_md(state: dict[str, Any], bundle: dict[str, Any]) -> tuple[str, bool, list[str]]:
+    from .codegen.policy import render_project_dev_spec_markdown, resolve_project_rules
+
+    rule_book = resolve_project_rules(state, bundle.get("plan"))
+    markdown = render_project_dev_spec_markdown(rule_book, title=_product_name(state))
+    ready = bool(state.get("detailed_design") or state.get("spec") or state.get("project_rules"))
+    return markdown, ready, []
+
+
 def get_document(state: dict[str, Any], doc_id: str, store: Any = None) -> dict[str, Any]:
+    if doc_id == "project_dev_spec":
+        bundle = _load_plan_bundle(state, store)
+        markdown, ready, keywords = _project_dev_spec_md(state, bundle)
+        return {
+            "id": "project_dev_spec",
+            "group": "rules",
+            "title": "项目开发与测试规范（PROJECT_DEV_SPEC）",
+            "filename": "PROJECT_DEV_SPEC.md",
+            "stage_id": "detailed_design",
+            "ready": ready,
+            "keywords": keywords,
+            "markdown": markdown,
+        }
     for doc in list_documents(state, store):
         if doc["id"] == doc_id:
             return doc

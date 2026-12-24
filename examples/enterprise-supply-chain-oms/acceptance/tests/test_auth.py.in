@@ -1,0 +1,27 @@
+def test_req_oms_01(oms):
+    login = dict(username="buyer", password="wrong")
+    oms.call("POST", "auth/register", 409, dict(login, password="TestPass987!", role="buyer"), None)
+    oms.call("POST", "auth/login", 401, login, None)
+    hashes = oms.rows("SELECT password_hash FROM users")
+    assert len(set(hashes)) == 4 and all("TestPass987!" not in row[0] for row in hashes)
+    assert all(oms.tokens.values()) and len(set(oms.tokens.values())) == 4
+    oms.call("POST", "auth/login", 401, dict(login, username="unknown"), None)
+
+
+def test_bearer_dependency(oms):
+    from app.auth import current_user
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+
+    probe = FastAPI()
+
+    @probe.get("/me")
+    def me(user=Depends(current_user)):
+        return {"username": user["username"], "role": user["role"]}
+
+    with TestClient(probe) as client:
+        for name, token in oms.tokens.items():
+            response = client.get("/me", headers={"Authorization": "Bearer " + token})
+            assert response.json() == {"username": name, "role": name.rstrip("2")}
+        for invalid in ("", "Basic bad", "Bearer broken", "Bearer " + oms.tokens["admin"] + "X"):
+            assert client.get("/me", headers={"Authorization": invalid}).status_code == 401

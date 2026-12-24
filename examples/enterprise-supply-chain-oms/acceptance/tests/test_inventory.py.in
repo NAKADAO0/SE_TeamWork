@@ -1,0 +1,31 @@
+from concurrent.futures import ThreadPoolExecutor
+
+
+def test_req_oms_04(oms):
+    oms.seed()
+    oms.call("POST", "warehouses", 201, dict(code="B", name="New", city="BJ"))
+    oms.adjust(4, who="admin")
+    oms.adjust(9, warehouse=2)
+    assert not oms.call("GET", "inventory/alerts")["items"]
+    assert oms.adjust(-1)["available_qty"] == 3
+    oms.adjust(-4, 409)
+    oms.adjust(1, 404, warehouse=999)
+    oms.adjust(1, 403, who="buyer")
+    assert oms.stock() == [(3, 0), (9, 0)]
+    alerts = oms.call("GET", "inventory/alerts")["items"]
+    assert len(alerts) == 1 and alerts[0]["warehouse_id"] == 1
+    assert len(oms.call("GET", "inventory")["items"]) == 2
+
+
+def test_concurrent_debit(oms):
+    oms.seed()
+    oms.adjust(1)
+
+    def debit(_):
+        return oms.client.post("/api/v1/inventory/adjust",
+                               headers={"Authorization": "Bearer " + oms.tokens["warehouse_ops"]},
+                               json=dict(warehouse_id=1, product_id=1, delta=-1, reason="sale")).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(debit, range(2))) == [200, 409]
+    assert oms.stock() == [(0, 0)]

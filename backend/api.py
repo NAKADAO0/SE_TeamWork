@@ -1,11 +1,11 @@
 from contextlib import asynccontextmanager
 import os
-from backend.chat_mode import chat_enabled
+
 from typing import Any
 
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, RedirectResponse
+from fastapi.responses import RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -112,26 +112,21 @@ def create_app(path=None, planner=None, validator=None, compiler=None):
     app.include_router(review_router(store))
     app.include_router(agent_router(store))
 
+    @app.get("/", include_in_schema=False)
     @app.get("/workspace.html", include_in_schema=False)
-    def legacy_workspace(request: Request):
+    @app.get("/index.html", include_in_schema=False)
+    @app.get("/graph.html", include_in_schema=False)
+    @app.get("/examples.html", include_in_schema=False)
+    @app.get("/guide.html", include_in_schema=False)
+    @app.get("/frontend", include_in_schema=False)
+    @app.get("/frontend/", include_in_schema=False)
+    @app.get("/frontend/index.html", include_in_schema=False)
+    @app.get("/frontend/studio.html", include_in_schema=False)
+    @app.get("/frontend/decompose.html", include_in_schema=False)
+    @app.get("/frontend/git-delivery.html", include_in_schema=False)
+    def chat_home(request: Request):
         query = f"?{request.url.query}" if request.url.query else ""
-        return RedirectResponse(f"/frontend/{query}")
-
-    # 同源静态资源托管：一条 uvicorn 命令即可完整运行前端工作台、图谱与后端接口
-    if chat_enabled():
-        @app.get("/", include_in_schema=False)
-        def chat_home():
-            return RedirectResponse("/frontend/chat.html")
-
-    for page in ("index.html", "graph.html", "examples.html", "guide.html"):
-        page_path = ROOT / page
-        if page_path.exists():
-            def _make_handler(target=page_path):
-                return lambda: FileResponse(target)
-
-            app.add_api_route(f"/{page}", _make_handler(), methods=["GET"], include_in_schema=False)
-            if page == "index.html" and not chat_enabled():
-                app.add_api_route("/", _make_handler(), methods=["GET"], include_in_schema=False)
+        return RedirectResponse(f"/frontend/chat.html{query}")
 
     for folder, html_mode in (("frontend", True), ("demo", False), ("examples", False), ("templates", False)):
         folder_path = ROOT / folder

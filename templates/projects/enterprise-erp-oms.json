@@ -1,0 +1,52 @@
+{
+  "schema_version": "se-project-template/1.0",
+  "id": "enterprise-erp-oms",
+  "version": 1,
+  "name": "企业后台 / ERP / OMS",
+  "category": "enterprise-web",
+  "summary": "多角色权限、强事务并发、审计日志与严格验收门禁的企业级 Web 系统。",
+  "runtime_stack": {
+    "language": "python",
+    "backend": "fastapi",
+    "database": "sqlite",
+    "frontend": "vanilla-web",
+    "package_manager": "pip",
+    "test_command": "python -m pytest -q",
+    "start_command": "python -m uvicorn app.main:app --host 127.0.0.1 --port {port}",
+    "artifact_type": "web-zip"
+  },
+  "routing_signals": {
+    "strong_keywords": ["erp", "oms", "供应链", "多仓", "审批流", "rbac", "审计日志", "出入库", "财务", "分销", "履约"],
+    "support_keywords": ["后台", "管理系统", "权限", "库存", "订单", "幂等", "并发", "企业", "对账"],
+    "negative_keywords": ["windows exe", "winforms", "桌面应用", "桌面版", "单机离线", "android", "apk", "命令行", "cli"],
+    "base_priority": 8
+  },
+  "workflow_topology": {
+    "stages": ["implement", "verify", "integrate"],
+    "allowed_roles": ["backend", "frontend", "qa"],
+    "default_parallelism": 4,
+    "max_retries": 3,
+    "coverage_threshold": 80,
+    "default_lane_tier": "deterministic",
+    "high_risk_keywords": ["鉴权", "权限", "支付", "扣减", "审核", "审批", "迁移", "删除"],
+    "qa_budget": 2
+  },
+  "policy_preset": {
+    "acceptance_profile": null,
+    "extra_invariants": [
+      "所有写操作必须具备鉴权校验与幂等保护",
+      "库存、金额与余额等数值字段严禁出现负值，并发扣减须走原子事务",
+      "关键状态流转与审批操作必须写入不可篡改审计记录"
+    ],
+    "extra_rule_ids": ["RBAC-AUTH-01", "TXN-NONNEG-01", "AUDIT-TRAIL-01"]
+  },
+  "prompt_directives": {
+    "detailed_design": "必须显式定义角色权限矩阵、核心单据状态机、并发扣减原子事务、幂等键与审计字段。",
+    "planning": "将鉴权、数据库 DDL 与统一契约收敛在 Layer 0，核心交易与审批泳道标注高风险验收策略。"
+  },
+  "delivery": {
+    "smoke_mode": "http_api",
+    "preview_supported": true,
+    "git_delivery_supported": true
+  }
+}

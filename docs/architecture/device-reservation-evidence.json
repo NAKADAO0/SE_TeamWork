@@ -1,0 +1,380 @@
+{
+  "example": "examples/engineering-v2.json",
+  "source_mode": "local deterministic fixture",
+  "execution": "ExecutionCore / Git worktrees / PostgreSQL / pytest / Node / Chromium",
+  "concurrent_runs": [
+    {
+      "passed": true,
+      "commit_sha": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+      "acceptance_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+      "profile": "local",
+      "checks": [
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "S-CONFLICT",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "evidence": {
+            "assertions": [
+              "显微镜已发布",
+              "显微镜预约成功",
+              "该时段已被预约"
+            ]
+          },
+          "duration": 2.063
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "S-RESERVE",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "evidence": {
+            "assertions": [
+              "光谱仪已发布",
+              "光谱仪预约成功"
+            ]
+          },
+          "duration": 2.016
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "evidence": "compileall",
+          "duration": 0.156
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "service.verify",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "passed_cases": [
+              "test_service::test_seed_and_concurrent_conflict"
+            ]
+          },
+          "duration": 1.281
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "web.build",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "evidence": "node build.mjs",
+          "duration": 0.234
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "web.test",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0
+          },
+          "duration": 0.281
+        }
+      ],
+      "lifecycle": [
+        {
+          "phase": "preparing",
+          "target": "db"
+        },
+        {
+          "phase": "resource_ready",
+          "target": "db"
+        },
+        {
+          "phase": "checking",
+          "target": "service.build"
+        },
+        {
+          "phase": "checking",
+          "target": "web.build"
+        },
+        {
+          "phase": "checking",
+          "target": "service.verify"
+        },
+        {
+          "phase": "checking",
+          "target": "web.test"
+        },
+        {
+          "phase": "starting",
+          "target": "service"
+        },
+        {
+          "phase": "service_ready",
+          "target": "service"
+        },
+        {
+          "phase": "starting",
+          "target": "web"
+        },
+        {
+          "phase": "service_ready",
+          "target": "web"
+        },
+        {
+          "phase": "checking",
+          "target": "S-CONFLICT"
+        },
+        {
+          "phase": "checking",
+          "target": "S-RESERVE"
+        },
+        {
+          "phase": "released",
+          "target": "run"
+        }
+      ],
+      "ports": [
+        8052,
+        8059,
+        8060
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 6,
+        "failed": 0
+      }
+    },
+    {
+      "passed": true,
+      "commit_sha": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+      "acceptance_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+      "profile": "local",
+      "checks": [
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "S-CONFLICT",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "evidence": {
+            "assertions": [
+              "显微镜已发布",
+              "显微镜预约成功",
+              "该时段已被预约"
+            ]
+          },
+          "duration": 2.062
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "S-RESERVE",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "evidence": {
+            "assertions": [
+              "光谱仪已发布",
+              "光谱仪预约成功"
+            ]
+          },
+          "duration": 2.078
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "evidence": "compileall",
+          "duration": 0.156
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "service.verify",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "passed_cases": [
+              "test_service::test_seed_and_concurrent_conflict"
+            ]
+          },
+          "duration": 1.281
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "web.build",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "evidence": "node build.mjs",
+          "duration": 0.234
+        },
+        {
+          "commit": "3eef5594ceb0d84be91a1dc071ed50ef2a2472d5",
+          "baseline_digest": "4db8a3fe9ae0f680d9b38c1d6f27abf7d439b761dc0739801f9c13713539388e",
+          "profile": "local",
+          "check_id": "web.test",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0
+          },
+          "duration": 0.281
+        }
+      ],
+      "lifecycle": [
+        {
+          "phase": "preparing",
+          "target": "db"
+        },
+        {
+          "phase": "resource_ready",
+          "target": "db"
+        },
+        {
+          "phase": "checking",
+          "target": "service.build"
+        },
+        {
+          "phase": "checking",
+          "target": "web.build"
+        },
+        {
+          "phase": "checking",
+          "target": "service.verify"
+        },
+        {
+          "phase": "checking",
+          "target": "web.test"
+        },
+        {
+          "phase": "starting",
+          "target": "service"
+        },
+        {
+          "phase": "service_ready",
+          "target": "service"
+        },
+        {
+          "phase": "starting",
+          "target": "web"
+        },
+        {
+          "phase": "service_ready",
+          "target": "web"
+        },
+        {
+          "phase": "checking",
+          "target": "S-CONFLICT"
+        },
+        {
+          "phase": "checking",
+          "target": "S-RESERVE"
+        },
+        {
+          "phase": "released",
+          "target": "run"
+        }
+      ],
+      "ports": [
+        8051,
+        8061,
+        8062
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 6,
+        "failed": 0
+      }
+    }
+  ],
+  "negative_control": {
+    "negative_control": "impossible assertion",
+    "status": "awaiting_approval",
+    "passed": false,
+    "checks": {
+      "S-CONFLICT": "failed",
+      "S-RESERVE": "unverified",
+      "service.build": "passed",
+      "service.verify": "passed",
+      "web.build": "passed",
+      "web.test": "passed"
+    },
+    "cleanup": true,
+    "ports": [
+      6121,
+      6125,
+      6126
+    ]
+  }
+}

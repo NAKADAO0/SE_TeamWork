@@ -2,7 +2,7 @@
 import re
 
 
-def validate_workstreams(raw, tasks, allowed_files=None, *, exclusive_files=False):
+def validate_workstreams(raw, tasks, allowed_files=None, *, exclusive_files=False, file_roles=None):
     """Return a normalized partition of the real task IDs or request a model repair."""
     task_map = {task["id"]: task for task in tasks if isinstance(task.get("id"), str)}
     ids = set(task_map.keys())
@@ -52,13 +52,53 @@ def validate_workstreams(raw, tasks, allowed_files=None, *, exclusive_files=Fals
         entry = {"id": key, "title": title.strip(), "summary": summary.strip(), "task_ids": children[:]}
         if isinstance(layer, int):
             entry["layer"] = layer
+        if file_roles and not exclusive_files and layer == 0:
+            bad = []
+            for tid in children:
+                t = task_map[tid]
+                foreign = [p for p in (t.get("target_files", []) + t.get("test_files", []))
+                           if file_roles.get(p) not in ("scaffold", "contract")]
+                if foreign:
+                    bad.append(f"{tid}({', '.join(foreign)})")
+            if bad:
+                raise ValueError(
+                    f"[ORCH-LAYER0-01] 第 0 层工作包 {key} 仅允许绑定 scaffold/contract 基座文件，"
+                    f"以下任务绑定了非基座文件：{'; '.join(bad)}。"
+                    "请保留纯基座文件在第 0 层，并将非基座实现/测试任务拆分至 layer>=1 工作包且依赖第 0 层基座任务。"
+                )
         groups.append(entry)
     if unplanned:
         raise ValueError("以下路径未在 repo_layout 中声明：" + "；".join(unplanned)
                          + "。请逐项改用已声明的同类文件，允许将多条断言合并到相关测试文件。")
     if assigned != ids:
         raise ValueError("有小任务未归入工作包，请将全部小任务恰好归组一次。")
-    return route_terminal_checks(groups, tasks) if exclusive_files else groups
+    if file_roles and not exclusive_files:
+        layer0_scaffolds: dict[str, tuple[str, str]] = {}
+        for g in groups:
+            if g.get("layer") != 0:
+                continue
+            for tid in g.get("task_ids") or []:
+                for path in task_map.get(tid, {}).get("target_files") or []:
+                    if file_roles.get(path) == "scaffold" and path not in layer0_scaffolds:
+                        layer0_scaffolds[path] = (g["id"], tid)
+        if layer0_scaffolds:
+            dup_hits = []
+            for g in groups:
+                if g.get("layer") == 0:
+                    continue
+                for tid in g.get("task_ids") or []:
+                    for path in task_map.get(tid, {}).get("target_files") or []:
+                        if path in layer0_scaffolds:
+                            base_ws, base_tid = layer0_scaffolds[path]
+                            dup_hits.append(f"{g['id']}({tid}) 与 {base_ws}({base_tid}) 重复写入 {path}")
+            if dup_hits:
+                raise ValueError(
+                    "[ORCH-SCOPE-01] 非第 0 层工作包禁止重复写入第 0 层 scaffold 基座文件："
+                    + "；".join(dup_hits)
+                    + "。请从下游任务的 target_files 中移除这些基座文件，仅通过 depends_on 消费。"
+                )
+    groups = _topo_normalize_groups(groups, tasks)
+    return route_terminal_checks(groups, tasks)
 
 
 def validate_traceability(tasks, spec):
@@ -114,6 +154,40 @@ def assign_crosscutting_writes(tasks, groups):
     return moved
 
 
+def _topo_normalize_groups(groups, tasks):
+    """Order each workstream's task_ids stably by intra-group dependencies when acyclic."""
+    import heapq
+
+    by_id = {t["id"]: t for t in tasks if isinstance(t, dict) and isinstance(t.get("id"), str)}
+    normalized = []
+    for g in groups:
+        ids = list(g.get("task_ids") or [])
+        member_set = set(ids)
+        pos = {tid: idx for idx, tid in enumerate(ids)}
+        indeg = {tid: 0 for tid in ids}
+        adj = {tid: [] for tid in ids}
+        for tid in ids:
+            seen_deps = set()
+            for dep in (by_id.get(tid) or {}).get("depends_on") or []:
+                src = dep.get("task_id") if isinstance(dep, dict) else dep
+                if src in member_set and src != tid and src not in seen_deps:
+                    seen_deps.add(src)
+                    adj[src].append(tid)
+                    indeg[tid] += 1
+        heap = [(pos[tid], tid) for tid in ids if indeg[tid] == 0]
+        heapq.heapify(heap)
+        ordered = []
+        while heap:
+            _, cur = heapq.heappop(heap)
+            ordered.append(cur)
+            for nxt in adj[cur]:
+                indeg[nxt] -= 1
+                if indeg[nxt] == 0:
+                    heapq.heappush(heap, (pos[nxt], nxt))
+        normalized.append(dict(g, task_ids=ordered if len(ordered) == len(ids) else ids))
+    return normalized
+
+
 def route_terminal_checks(groups, tasks):
     """Resolve packaging-only cycles without moving writers or changing task edges."""
     from graphlib import CycleError, TopologicalSorter
@@ -153,4 +227,23 @@ def route_terminal_checks(groups, tasks):
                           + ([key] if g == dest else [])) for g in groups]
             if not cycle(moved):
                 return moved
-    raise ValueError("工作包依赖成环，请将终端验证移到依赖完成后并保持文件唯一归属：" + ", ".join(sorted(involved)))
+    owners = {tid: g['id'] for g in groups for tid in g['task_ids']}
+    edge_details = []
+    seen_edges = set()
+    for tid, sources in dependencies.items():
+        dst_ws = owners.get(tid)
+        if dst_ws not in involved:
+            continue
+        for src in sources:
+            src_ws = owners.get(src)
+            if src_ws in involved and src_ws != dst_ws:
+                sig = (src_ws, src, dst_ws, tid)
+                if sig not in seen_edges:
+                    seen_edges.add(sig)
+                    edge_details.append(f"{src_ws}({src})->{dst_ws}({tid})")
+    suffix = f"；跨包依赖边：{'; '.join(edge_details)}" if edge_details else ""
+    raise ValueError(
+        "[ORCH-CYCLE-01] 工作包依赖成环，请将终端验证或跨环任务移到上游依赖工作包中并保持文件唯一归属："
+        + ", ".join(sorted(involved))
+        + suffix
+    )

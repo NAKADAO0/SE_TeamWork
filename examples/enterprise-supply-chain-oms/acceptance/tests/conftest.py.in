@@ -1,0 +1,60 @@
+import sqlite3
+import secrets
+import pytest
+from fastapi.testclient import TestClient
+
+
+@pytest.fixture
+def oms(tmp_path, monkeypatch):
+    path = tmp_path / "oms.db"
+    monkeypatch.setenv("DATABASE_PATH", str(path))
+    monkeypatch.setenv("APP_SECRET_KEY", secrets.token_hex(32))
+    from app.main import app
+
+    class Session:
+        def call(self, method, path, status=200, body=None, who="admin"):
+            headers = {"Authorization": "Bearer " + tokens[who]} if who else {}
+            r = client.request(method, "/api/v1/" + path, json=body, headers=headers)
+            assert r.status_code == status, (method, path, r.status_code, r.text[:500])
+            return r.json()
+
+        def rows(self, sql):
+            conn = sqlite3.connect(path_db)
+            try:
+                return conn.execute(sql).fetchall()
+            finally:
+                conn.close()
+
+        def seed(self):
+            self.call("POST", "warehouses", 201, dict(code="A", name="Main", city="SH"))
+            for sku in ("A1", "A2"):
+                self.call("POST", "products", 201, dict(sku=sku, name=sku, unit_price_cents=300, safety_stock=3))
+
+        def adjust(self, delta, status=200, who="warehouse_ops", warehouse=1):
+            return self.call("POST", "inventory/adjust", status,
+                             dict(warehouse_id=warehouse, product_id=1, delta=delta, reason="count"), who)
+
+        def order(self, key, qty=3, status=201, extra=False):
+            items = [dict(product_id=1, qty=qty)]
+            if extra:
+                items.append(dict(product_id=2, qty=1))
+            return self.call("POST", "orders", status,
+                             dict(warehouse_id=1, idempotency_key=key, items=items), "buyer")
+
+        def stock(self):
+            return self.rows("SELECT available_qty,reserved_qty FROM inventory_ledger ORDER BY warehouse_id")
+
+    path_db = path
+    tokens = {}
+    session = Session()
+    with TestClient(app) as client:
+        session.client = client
+        for name in ("admin", "warehouse_ops", "buyer", "buyer2"):
+            payload = dict(username=name, password="TestPass987!")
+            user = session.call("POST", "auth/register", 201, dict(payload, role=name.rstrip("2")), None)
+            assert user["role"] == name.rstrip("2") and "password_hash" not in user
+            result = session.call("POST", "auth/login", 200, payload, None)
+            assert result["role"] == user["role"] and result["username"] == name
+            tokens[name] = result["access_token"]
+        session.tokens = tokens
+        yield session

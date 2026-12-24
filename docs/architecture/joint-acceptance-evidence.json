@@ -1,0 +1,595 @@
+{
+  "source_mode": "fixed source fixture",
+  "workflow": "ExecutionCore",
+  "external_callbacks": "mock",
+  "runs": {
+    "jvm": {
+      "contracts": {
+        "availability": {
+          "id": "availability",
+          "source": "service/api.yaml",
+          "kind": "openapi",
+          "version": 2,
+          "provider": "service",
+          "consumers": [
+            "web"
+          ],
+          "sha256": "8292f4bade38f0d409b759caf5e67907e36c8f478c701f590666bbcbb9c96cfb"
+        },
+        "notice": {
+          "id": "notice",
+          "source": "service/notice.json",
+          "kind": "event",
+          "version": 1,
+          "provider": "service",
+          "consumers": [],
+          "sha256": "ca75c92a49dc59d19d05a759ba7a5901d64252588662c6aa02543811e18a4f63"
+        },
+        "states": {
+          "id": "states",
+          "source": "service/states.json",
+          "kind": "state",
+          "version": 1,
+          "provider": "service",
+          "consumers": [],
+          "sha256": "4e27d9d03841b1c7bf0652f24e9f6cc607d5fedbbd4b50de184fdc0921ead462"
+        },
+        "schema": {
+          "id": "schema",
+          "source": "service/schema.sql",
+          "kind": "migration",
+          "version": 1,
+          "provider": "service",
+          "consumers": [],
+          "sha256": "41e63372fdbe5fd7c45410483ce5c2ba4142fbb4c7e417a8a85f767b70802ec1"
+        }
+      },
+      "passed": true,
+      "commit_sha": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+      "acceptance_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+      "profile": "local",
+      "checks": [
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "S-API",
+          "status": "passed",
+          "targets": [
+            "service",
+            "web"
+          ],
+          "driver": "http",
+          "mode": "local",
+          "evidence": {
+            "steps": [
+              {
+                "target": "service",
+                "role": "admin",
+                "method": "POST",
+                "status": 201
+              },
+              {
+                "target": "service",
+                "role": "member",
+                "method": "GET",
+                "status": 200
+              },
+              {
+                "target": "service",
+                "role": "member",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "name",
+                  "slot"
+                ]
+              }
+            ],
+            "contracts": [
+              "availability"
+            ],
+            "mode": "local"
+          },
+          "duration": 2.453
+        },
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "S-CONFLICT",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "mode": "local",
+          "evidence": {
+            "assertions": [
+              "显微镜已发布",
+              "显微镜预约成功",
+              "该时段已被预约"
+            ],
+            "roles": [
+              "member",
+              "publisher"
+            ]
+          },
+          "duration": 2.484
+        },
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "S-EVENT",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "external",
+          "mode": "mock",
+          "evidence": {
+            "steps": [
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 200
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 200
+              },
+              {
+                "transition": "states"
+              },
+              {
+                "event": "messages",
+                "verified_fields": [
+                  "$"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 200
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "rows",
+                  "revision",
+                  "effects"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 200,
+                "verified_fields": [
+                  "state"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "rows",
+                  "revision",
+                  "effects"
+                ]
+              }
+            ],
+            "contracts": [
+              "notice",
+              "states"
+            ],
+            "mode": "mock"
+          },
+          "duration": 1.063
+        },
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "S-RESERVE",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "mode": "local",
+          "evidence": {
+            "assertions": [
+              "光谱仪已发布",
+              "光谱仪预约成功"
+            ],
+            "roles": [
+              "member",
+              "publisher"
+            ]
+          },
+          "duration": 1.844
+        },
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "jvm.maven",
+          "mode": "local",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "passed_cases": [
+              "example.DatabaseTest::seedAndUniqueConstraint"
+            ]
+          },
+          "duration": 6.359
+        },
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "web.build",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "mode": "local",
+          "evidence": "node build.mjs",
+          "duration": 0.235
+        },
+        {
+          "commit": "8a1c47697a5bb9f4e5e36aa43a0db789ab9cee6a",
+          "baseline_digest": "8bba1cc08dc3336e1e7acb256582b24308772b55f52f6f884de2978fac214b40",
+          "profile": "local",
+          "check_id": "web.test",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "mode": "local",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0
+          },
+          "duration": 0.266
+        }
+      ],
+      "lifecycle": [
+        {
+          "phase": "preparing",
+          "target": "db"
+        },
+        {
+          "phase": "resource_ready",
+          "target": "db"
+        },
+        {
+          "phase": "preparing",
+          "target": "cache"
+        },
+        {
+          "phase": "resource_ready",
+          "target": "cache"
+        },
+        {
+          "phase": "checking",
+          "target": "service.build"
+        },
+        {
+          "phase": "checking",
+          "target": "web.build"
+        },
+        {
+          "phase": "checking",
+          "target": "web.test"
+        },
+        {
+          "phase": "starting",
+          "target": "service"
+        },
+        {
+          "phase": "service_ready",
+          "target": "service"
+        },
+        {
+          "phase": "starting",
+          "target": "web"
+        },
+        {
+          "phase": "service_ready",
+          "target": "web"
+        },
+        {
+          "phase": "checking",
+          "target": "S-API"
+        },
+        {
+          "phase": "checking",
+          "target": "S-CONFLICT"
+        },
+        {
+          "phase": "checking",
+          "target": "S-EVENT"
+        },
+        {
+          "phase": "checking",
+          "target": "S-RESERVE"
+        },
+        {
+          "phase": "released",
+          "target": "run"
+        }
+      ],
+      "ports": [
+        12794,
+        13040,
+        13043,
+        13044
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 7,
+        "failed": 0
+      }
+    },
+    "legacy": {
+      "contracts": {
+        "availability": {
+          "id": "availability",
+          "source": "service/api.yaml",
+          "kind": "openapi",
+          "version": 1,
+          "provider": "service",
+          "consumers": [
+            "web"
+          ],
+          "sha256": "61e99c7d506712c18b97707339c07550c5cc5dcc9887ba68bd9bf9fccc46a788"
+        }
+      },
+      "passed": true,
+      "commit_sha": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+      "acceptance_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+      "profile": "local",
+      "checks": [
+        {
+          "commit": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+          "baseline_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+          "profile": "local",
+          "check_id": "S-CONFLICT",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "mode": "local",
+          "evidence": {
+            "assertions": [
+              "显微镜已发布",
+              "显微镜预约成功",
+              "该时段已被预约"
+            ],
+            "roles": [
+              "member",
+              "publisher"
+            ]
+          },
+          "duration": 2.437
+        },
+        {
+          "commit": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+          "baseline_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+          "profile": "local",
+          "check_id": "S-RESERVE",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "journey",
+          "mode": "local",
+          "evidence": {
+            "assertions": [
+              "光谱仪已发布",
+              "光谱仪预约成功"
+            ],
+            "roles": [
+              "member",
+              "publisher"
+            ]
+          },
+          "duration": 2.25
+        },
+        {
+          "commit": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+          "baseline_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "mode": "local",
+          "evidence": "compileall",
+          "duration": 0.156
+        },
+        {
+          "commit": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+          "baseline_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+          "profile": "local",
+          "check_id": "service.verify",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "mode": "local",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0,
+            "passed_cases": [
+              "test_service::test_seed_and_concurrent_conflict"
+            ]
+          },
+          "duration": 1.188
+        },
+        {
+          "commit": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+          "baseline_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+          "profile": "local",
+          "check_id": "web.build",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "mode": "local",
+          "evidence": "node build.mjs",
+          "duration": 0.266
+        },
+        {
+          "commit": "360c29e5db2d157911be1ee4f6fa39ef30e971dd",
+          "baseline_digest": "0f1b45d98ac64172c19633035173747bab8f53118e72817745be56c0fd386bbf",
+          "profile": "local",
+          "check_id": "web.test",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "mode": "local",
+          "evidence": {
+            "passed": 1,
+            "failed": 0,
+            "skipped": 0
+          },
+          "duration": 0.297
+        }
+      ],
+      "lifecycle": [
+        {
+          "phase": "preparing",
+          "target": "db"
+        },
+        {
+          "phase": "resource_ready",
+          "target": "db"
+        },
+        {
+          "phase": "checking",
+          "target": "service.build"
+        },
+        {
+          "phase": "checking",
+          "target": "web.build"
+        },
+        {
+          "phase": "checking",
+          "target": "service.verify"
+        },
+        {
+          "phase": "checking",
+          "target": "web.test"
+        },
+        {
+          "phase": "starting",
+          "target": "service"
+        },
+        {
+          "phase": "service_ready",
+          "target": "service"
+        },
+        {
+          "phase": "starting",
+          "target": "web"
+        },
+        {
+          "phase": "service_ready",
+          "target": "web"
+        },
+        {
+          "phase": "checking",
+          "target": "S-CONFLICT"
+        },
+        {
+          "phase": "checking",
+          "target": "S-RESERVE"
+        },
+        {
+          "phase": "released",
+          "target": "run"
+        }
+      ],
+      "ports": [
+        13048,
+        13054,
+        13055
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 6,
+        "failed": 0
+      }
+    },
+    "field": {
+      "fault": "field",
+      "status": "awaiting_approval",
+      "checks": {
+        "S-API": "failed",
+        "S-CONFLICT": "unverified",
+        "S-EVENT": "unverified",
+        "S-RESERVE": "unverified",
+        "service.build": "passed",
+        "web.build": "passed",
+        "web.test": "passed"
+      },
+      "cleanup": true,
+      "diagnostic": "availability@2 提供方 service 受影响消费者 web $ 不满足 required ['name']"
+    },
+    "button": {
+      "fault": "button",
+      "status": "awaiting_approval",
+      "checks": {
+        "S-API": "passed",
+        "S-CONFLICT": "failed",
+        "S-EVENT": "unverified",
+        "S-RESERVE": "unverified",
+        "service.build": "passed",
+        "web.build": "passed",
+        "web.test": "passed"
+      },
+      "cleanup": true,
+      "diagnostic": "ValueError: Missing visible text: 显微镜预约成功"
+    }
+  }
+}

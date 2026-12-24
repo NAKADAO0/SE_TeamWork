@@ -499,3 +499,79 @@ def test_high_risk_rejection_cannot_be_routed_to_unattended_generation(engine):
     assert recovery.classify(error.value) == ('high_risk', '人工复核')
     assert 'repair authorization' in str(error.value)
     assert recovery.history(engine, 'financial')[-1]['outcome'] == 'rejected'
+
+
+def test_recommend_notes_handles_missing_files_review_and_fallback():
+    # 1. Missing files mismatch (real WP1_IMPL shape)
+    lane = dict(tasks=[dict(
+        id='T-MSG-I2',
+        title='鉴权与限速',
+        test_summary=dict(
+            stderr=(
+                "未按当前 L2 任务生成文件：期望 ['app/audit.py', 'app/auth.py', 'app/routers/auth.py']，"
+                "实际 ['app/routers/auth.py']\n覆盖率 None 未满足 80%"
+            )
+        ),
+    )])
+    notes = recovery.recommend_notes('WP1_IMPL', lane, events=[])
+    assert len(notes) >= 2
+    assert notes[0]['label'] == '补齐缺失文件并重验'
+    assert 'app/audit.py' in notes[0]['note']
+    assert 'app/auth.py' in notes[0]['note']
+    assert 'app/routers/auth.py' in notes[0]['note']
+    assert 'ORCH-SCOPE-01' in notes[0]['rule_ids']
+    assert any('80%' in n['note'] for n in notes)
+
+    # 2. Rejected independent review with rule_ids
+    review_events = [dict(
+        lane='WP2',
+        kind='review',
+        outcome='rejected',
+        rule_ids=['PROJ-STATE-01'],
+        reviews=[dict(
+            passed=False,
+            file='app/order_service.py',
+            rule_ids=['PROJ-STATE-01'],
+            suggestion='将订单状态变更与流水写入同一事务',
+            retest='并发重复回调返回 200 且仅记一条流水',
+        )],
+    )]
+    review_notes = recovery.recommend_notes('WP2', dict(tasks=[]), events=review_events)
+    assert review_notes[0]['label'] == '按独立审查意见修复'
+    assert 'PROJ-STATE-01' in review_notes[0]['rule_ids']
+    assert 'app/order_service.py' in review_notes[0]['note']
+
+    # 3. Fallback when stderr is empty/unclassified
+    fallback = recovery.recommend_notes('WP9', dict(tasks=[dict(id='T9', title='收尾')]), events=[])
+    assert len(fallback) == 1
+    assert 'WP9' in fallback[0]['note']
+
+
+def test_pytest_unrecognized_arguments_classified_as_environment():
+    assert recovery.classify('python -m pytest: error: unrecognized arguments: --cov=app') == ('environment', '环境')
+    assert recovery.classify('pytest: error: invalid plugin flag') == ('environment', '环境')
+    # Script-level CLI errors must NOT be misclassified as platform environment errors.
+    assert recovery.classify('static_check: error: unrecognized arguments: --path foo') != ('environment', '环境')
+
+
+def test_reflector_case_tag_ignores_pytest_parametrize_names():
+    from backend.studio.codegen.reflector import reflect
+
+    out = reflect(
+        dict(
+            exit_code=1,
+            stdout='FAILED tests/test_static_check.py::test_scan[security] boom\n'
+                   'FAILED tests/test_static_check.py::test_scan[tests] boom\n'
+                   'AssertionError: [str] mismatch\n'
+                   '[TC-01] order status mismatch\n'
+                   '[PY-SEC-01] unsafe query detected\n',
+            stderr='',
+        ),
+        [],
+    )
+    rules = {d['rule'] for d in out['diagnostics']}
+    assert 'security' not in rules
+    assert 'tests' not in rules
+    assert 'str' not in rules
+    assert 'TC-01' in rules
+    assert 'PY-SEC-01' in rules

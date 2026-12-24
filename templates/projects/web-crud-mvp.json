@@ -1,0 +1,51 @@
+{
+  "schema_version": "se-project-template/1.0",
+  "id": "web-crud-mvp",
+  "version": 1,
+  "name": "轻量 Web 应用 / MVP",
+  "category": "web-mvp",
+  "summary": "适合看板、预约、投票、待办与轻工具类 Web MVP，快速收敛并支持本地预览。",
+  "runtime_stack": {
+    "language": "python",
+    "backend": "fastapi",
+    "database": "sqlite",
+    "frontend": "vanilla-web",
+    "package_manager": "pip",
+    "test_command": "python -m pytest -q",
+    "start_command": "python -m uvicorn app.main:app --host 127.0.0.1 --port {port}",
+    "artifact_type": "web-zip"
+  },
+  "routing_signals": {
+    "strong_keywords": ["web", "网页", "看板", "投票", "预约", "表单", "工具", "mvp", "单页", "社团"],
+    "support_keywords": ["列表", "增删改查", "crud", "记账", "笔记", "待办", "社区"],
+    "negative_keywords": ["windows exe", "winforms", "单机离线", "exe", "android", "apk", "命令行", "cli", "脚本"],
+    "base_priority": 5
+  },
+  "workflow_topology": {
+    "stages": ["implement", "verify", "integrate"],
+    "allowed_roles": ["backend", "frontend", "qa"],
+    "default_parallelism": 2,
+    "max_retries": 2,
+    "coverage_threshold": null,
+    "default_lane_tier": "deterministic",
+    "high_risk_keywords": ["删除", "权限", "密码"],
+    "qa_budget": 1
+  },
+  "policy_preset": {
+    "acceptance_profile": null,
+    "extra_invariants": [
+      "提供 /health 健康检查接口与核心增删改查可用路径",
+      "输入非法参数时返回明确 4xx 错误码与中文提示"
+    ],
+    "extra_rule_ids": ["PY-PEP8-01", "WEB-SMOKE-01"]
+  },
+  "prompt_directives": {
+    "detailed_design": "保持架构简洁清晰，采用 FastAPI + SQLite + 原生前端单页，优先保障核心闭环与 /health、CRUD 冒烟场景可执行。",
+    "planning": "精简泳道数量（建议 3–4 个），公共基座收敛在 Layer 0，核心 CRUD 与前端界面并行推进。"
+  },
+  "delivery": {
+    "smoke_mode": "http_api",
+    "preview_supported": true,
+    "git_delivery_supported": true
+  }
+}

@@ -1,6 +1,7 @@
 """Strict, bounded public outputs from new collaboration calls."""
 from typing import Any, Literal
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
+from .blueprint import Engineering, compile_engineering
 
 class Role(BaseModel):
     id: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,39}$")
@@ -212,23 +213,42 @@ class SmokeStep(BaseModel):
 
 
 class SmokeScenario(BaseModel):
+    test_id: str | None = Field(default=None, min_length=1, exclude_if=lambda x: x is None)
     name: str = Field(min_length=1)
     steps: list[SmokeStep] = Field(min_length=1)
 
 
 class DetailedDesign(BaseModel):
+    engineering_v2: Engineering | None = Field(default=None, exclude_if=lambda x: x is None)
     title: str = Field(min_length=1)
     summary: str = Field(min_length=1)
     introduction: DesignIntro
     overview: ModuleOverview
-    entities: list[DataEntity] = Field(min_length=1)
-    interfaces: list[InterfaceDesign] = Field(min_length=1)
+    entities: list[DataEntity] = Field(default_factory=list)
+    interfaces: list[InterfaceDesign] = Field(default_factory=list)
     flows: list[ProcessFlow] = Field(min_length=1)
     target_stack: TargetStack
     repo_layout: list[RepoLayoutItem] = Field(min_length=1)
-    api_contracts: list[ApiContract] = Field(min_length=1)
-    db_ddl: list[DbTableDdl] = Field(min_length=1)
-    smoke_scenarios: list[SmokeScenario] = Field(min_length=3)
+    api_contracts: list[ApiContract] = Field(default_factory=list)
+    db_ddl: list[DbTableDdl] = Field(default_factory=list)
+    smoke_scenarios: list[SmokeScenario] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def select_stack(cls, data):
+        if isinstance(data, dict) and data.get("engineering_v2") is not None:
+            return {**data, "target_stack": dict(backend="multi-component", language="",
+                    database="", frontend="", install_command="", start_command="", test_command="")}
+        return data
+
+    @model_validator(mode="after")
+    def validate_engineering(self):
+        if self.engineering_v2 is not None:
+            compile_engineering(self.engineering_v2, layout=[r.model_dump() for r in self.repo_layout])
+        elif (self.target_stack.backend == "multi-component" or not self.entities or not self.interfaces
+              or not self.api_contracts or not self.db_ddl or len(self.smoke_scenarios) < 3):
+            raise ValueError("单栈设计须包含实体、接口、API、DDL 和至少三条冒烟场景")
+        return self
 
 
 class ArchitectureTopic(BaseModel):

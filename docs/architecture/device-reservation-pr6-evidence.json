@@ -1,0 +1,1844 @@
+{
+  "status": "complete",
+  "model_usage": {
+    "calls": 30,
+    "reported_calls": 30,
+    "unknown_calls": 0,
+    "reported_total_tokens": 234609,
+    "total_tokens": 234609
+  },
+  "regressions": [
+    {
+      "id": "ms-service",
+      "required": [
+        "service.build",
+        "svc-happy"
+      ],
+      "passed": true,
+      "commit_sha": "ef34004ae9d749112ef4a3d3ddbd32d48ac8a141",
+      "acceptance_digest": "658e500bb5ca02e7d91670243927c669ba9066524cf1cbea4222a29c26342eb5",
+      "checks": [
+        {
+          "commit": "ef34004ae9d749112ef4a3d3ddbd32d48ac8a141",
+          "baseline_digest": "658e500bb5ca02e7d91670243927c669ba9066524cf1cbea4222a29c26342eb5",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "mode": "local",
+          "evidence": "compileall",
+          "duration": 0.109
+        },
+        {
+          "commit": "ef34004ae9d749112ef4a3d3ddbd32d48ac8a141",
+          "baseline_digest": "658e500bb5ca02e7d91670243927c669ba9066524cf1cbea4222a29c26342eb5",
+          "profile": "local",
+          "check_id": "svc-happy",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "http",
+          "mode": "local",
+          "evidence": {
+            "steps": [
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "status"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 409,
+                "verified_fields": [
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "message",
+                  "reservation.device_name",
+                  "reservation.booker",
+                  "reservation.slot"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "count",
+                  "reservations.0.device_name",
+                  "reservations.0.booker",
+                  "reservations.0.slot"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 409,
+                "verified_fields": [
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 422,
+                "verified_fields": [
+                  "detail"
+                ]
+              }
+            ],
+            "contracts": [
+              "api"
+            ],
+            "mode": "local"
+          },
+          "duration": 1.375
+        }
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 2,
+        "failed": 0
+      }
+    },
+    {
+      "id": "ms-web",
+      "required": [
+        "service.build",
+        "svc-happy",
+        "web-happy",
+        "web.build"
+      ],
+      "passed": true,
+      "commit_sha": "dac7e032807f6408c98ff791c60e044c40c930aa",
+      "acceptance_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+      "checks": [
+        {
+          "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+          "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+          "profile": "local",
+          "check_id": "service.build",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "python.pytest",
+          "mode": "local",
+          "evidence": "compileall",
+          "duration": 0.11
+        },
+        {
+          "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+          "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+          "profile": "local",
+          "check_id": "svc-happy",
+          "status": "passed",
+          "targets": [
+            "service"
+          ],
+          "driver": "http",
+          "mode": "local",
+          "evidence": {
+            "steps": [
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "status"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "message",
+                  "device.name"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 409,
+                "verified_fields": [
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 201,
+                "verified_fields": [
+                  "message",
+                  "reservation.device_name",
+                  "reservation.booker",
+                  "reservation.slot"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "GET",
+                "status": 200,
+                "verified_fields": [
+                  "count",
+                  "reservations.0.device_name",
+                  "reservations.0.booker",
+                  "reservations.0.slot"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 409,
+                "verified_fields": [
+                  "message"
+                ]
+              },
+              {
+                "target": "service",
+                "role": "default",
+                "method": "POST",
+                "status": 422,
+                "verified_fields": [
+                  "detail"
+                ]
+              }
+            ],
+            "contracts": [
+              "api"
+            ],
+            "mode": "local"
+          },
+          "duration": 0.875
+        },
+        {
+          "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+          "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+          "profile": "local",
+          "check_id": "web-happy",
+          "status": "passed",
+          "targets": [
+            "web",
+            "service"
+          ],
+          "driver": "browser",
+          "mode": "local",
+          "evidence": {
+            "assertions": [
+              "设备登记成功：演示设备X",
+              "设备已存在",
+              "设备登记成功：演示设备Y",
+              "预约成功：演示设备X 张三 上午9点-10点",
+              "演示设备X 张三 上午9点-10点",
+              "预约冲突：该设备该时段已被预约，已保留首条记录",
+              "预约信息不完整"
+            ],
+            "roles": [
+              "default"
+            ]
+          },
+          "duration": 1.891
+        },
+        {
+          "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+          "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+          "profile": "local",
+          "check_id": "web.build",
+          "status": "passed",
+          "targets": [
+            "web"
+          ],
+          "driver": "web.node",
+          "mode": "local",
+          "evidence": "node build.mjs",
+          "duration": 0.156
+        }
+      ],
+      "cleanup": true,
+      "test_summary": {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "passed": 4,
+        "failed": 0
+      }
+    }
+  ],
+  "lane_failures": [
+    {
+      "id": "G-149-1",
+      "lane": "ws-web-server",
+      "key": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']",
+      "evidence": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']",
+      "automatic": true,
+      "resolved": true,
+      "failures": [
+        149,
+        164,
+        179,
+        200
+      ],
+      "verified_seq": 220
+    }
+  ],
+  "budget_stop": null,
+  "observability": {
+    "stages": {
+      "build_passed": true,
+      "mock_integration_passed": true,
+      "live_integration_passed": null,
+      "live_status": "not_configured",
+      "awaiting_human_approval": true,
+      "published": false,
+      "modes_covered": [
+        "local"
+      ]
+    },
+    "metrics": {
+      "platform_failures": 0,
+      "model_failures": 4,
+      "human_edits": 0,
+      "human_interventions": 1,
+      "retries": 9,
+      "check_duration_seconds": 3.032,
+      "total_duration_seconds": 491.736,
+      "model_calls": 30,
+      "prompt_tokens": 217056,
+      "completion_tokens": 17553,
+      "total_tokens": 234609,
+      "reported_total_tokens": 234609,
+      "unknown_token_calls": 0,
+      "estimated_cost_usd": null,
+      "cost_basis": "tokens_only"
+    },
+    "traceability": [
+      {
+        "id": "req-register",
+        "required": true,
+        "workstreams": [
+          {
+            "id": "ws-contract",
+            "title": "契约层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service",
+            "title": "服务端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service-verify",
+            "title": "服务端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web",
+            "title": "前端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web-server",
+            "title": "前端服务层",
+            "status": "merged",
+            "retries": 1,
+            "interventions": 1
+          },
+          {
+            "id": "ws-web-verify",
+            "title": "前端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          }
+        ],
+        "scenarios": [
+          {
+            "check_id": "svc-happy",
+            "driver": "http",
+            "mode": "local",
+            "status": "passed",
+            "duration": 0.875,
+            "evidence": {
+              "steps": [
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "status"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "reservation.device_name",
+                    "reservation.booker",
+                    "reservation.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "count",
+                    "reservations.0.device_name",
+                    "reservations.0.booker",
+                    "reservations.0.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 422,
+                  "verified_fields": [
+                    "detail"
+                  ]
+                }
+              ],
+              "contracts": [
+                "api"
+              ],
+              "mode": "local"
+            }
+          },
+          {
+            "check_id": "web-happy",
+            "driver": "browser",
+            "mode": "local",
+            "status": "passed",
+            "duration": 1.891,
+            "evidence": {
+              "assertions": [
+                "设备登记成功：演示设备X",
+                "设备已存在",
+                "设备登记成功：演示设备Y",
+                "预约成功：演示设备X 张三 上午9点-10点",
+                "演示设备X 张三 上午9点-10点",
+                "预约冲突：该设备该时段已被预约，已保留首条记录",
+                "预约信息不完整"
+              ],
+              "roles": [
+                "default"
+              ]
+            }
+          }
+        ],
+        "repairs": [
+          {
+            "source": "lane_failure",
+            "id": "G-149-1",
+            "lane": "ws-web-server",
+            "resolved": true,
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.takeover",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "",
+            "summary": "请在 files 数组中同时返回完整的 web/build.mjs 和 web/server.mjs 两个文件，不要只返回 server.mjs。web/build.mjs 使用 Node 内置 fs/path 将 web/index.html 复制到 web/dist/index.html；web/server.mjs 监听 127.0.0.1 与 process.env.PORT，根路径返回 dist/index.html，/api/* 与 /health 原样转发至 process.env.WF_SERVICE_URL。"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          }
+        ]
+      },
+      {
+        "id": "req-reserve",
+        "required": true,
+        "workstreams": [
+          {
+            "id": "ws-contract",
+            "title": "契约层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service",
+            "title": "服务端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service-verify",
+            "title": "服务端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web",
+            "title": "前端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web-server",
+            "title": "前端服务层",
+            "status": "merged",
+            "retries": 1,
+            "interventions": 1
+          },
+          {
+            "id": "ws-web-verify",
+            "title": "前端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          }
+        ],
+        "scenarios": [
+          {
+            "check_id": "svc-happy",
+            "driver": "http",
+            "mode": "local",
+            "status": "passed",
+            "duration": 0.875,
+            "evidence": {
+              "steps": [
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "status"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "reservation.device_name",
+                    "reservation.booker",
+                    "reservation.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "count",
+                    "reservations.0.device_name",
+                    "reservations.0.booker",
+                    "reservations.0.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 422,
+                  "verified_fields": [
+                    "detail"
+                  ]
+                }
+              ],
+              "contracts": [
+                "api"
+              ],
+              "mode": "local"
+            }
+          },
+          {
+            "check_id": "web-happy",
+            "driver": "browser",
+            "mode": "local",
+            "status": "passed",
+            "duration": 1.891,
+            "evidence": {
+              "assertions": [
+                "设备登记成功：演示设备X",
+                "设备已存在",
+                "设备登记成功：演示设备Y",
+                "预约成功：演示设备X 张三 上午9点-10点",
+                "演示设备X 张三 上午9点-10点",
+                "预约冲突：该设备该时段已被预约，已保留首条记录",
+                "预约信息不完整"
+              ],
+              "roles": [
+                "default"
+              ]
+            }
+          }
+        ],
+        "repairs": [
+          {
+            "source": "lane_failure",
+            "id": "G-149-1",
+            "lane": "ws-web-server",
+            "resolved": true,
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.takeover",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "",
+            "summary": "请在 files 数组中同时返回完整的 web/build.mjs 和 web/server.mjs 两个文件，不要只返回 server.mjs。web/build.mjs 使用 Node 内置 fs/path 将 web/index.html 复制到 web/dist/index.html；web/server.mjs 监听 127.0.0.1 与 process.env.PORT，根路径返回 dist/index.html，/api/* 与 /health 原样转发至 process.env.WF_SERVICE_URL。"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          }
+        ]
+      },
+      {
+        "id": "req-query",
+        "required": true,
+        "workstreams": [
+          {
+            "id": "ws-contract",
+            "title": "契约层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service",
+            "title": "服务端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service-verify",
+            "title": "服务端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web",
+            "title": "前端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web-server",
+            "title": "前端服务层",
+            "status": "merged",
+            "retries": 1,
+            "interventions": 1
+          },
+          {
+            "id": "ws-web-verify",
+            "title": "前端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          }
+        ],
+        "scenarios": [
+          {
+            "check_id": "svc-happy",
+            "driver": "http",
+            "mode": "local",
+            "status": "passed",
+            "duration": 0.875,
+            "evidence": {
+              "steps": [
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "status"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "reservation.device_name",
+                    "reservation.booker",
+                    "reservation.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "count",
+                    "reservations.0.device_name",
+                    "reservations.0.booker",
+                    "reservations.0.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 422,
+                  "verified_fields": [
+                    "detail"
+                  ]
+                }
+              ],
+              "contracts": [
+                "api"
+              ],
+              "mode": "local"
+            }
+          },
+          {
+            "check_id": "web-happy",
+            "driver": "browser",
+            "mode": "local",
+            "status": "passed",
+            "duration": 1.891,
+            "evidence": {
+              "assertions": [
+                "设备登记成功：演示设备X",
+                "设备已存在",
+                "设备登记成功：演示设备Y",
+                "预约成功：演示设备X 张三 上午9点-10点",
+                "演示设备X 张三 上午9点-10点",
+                "预约冲突：该设备该时段已被预约，已保留首条记录",
+                "预约信息不完整"
+              ],
+              "roles": [
+                "default"
+              ]
+            }
+          }
+        ],
+        "repairs": [
+          {
+            "source": "lane_failure",
+            "id": "G-149-1",
+            "lane": "ws-web-server",
+            "resolved": true,
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          },
+          {
+            "source": "recovery.takeover",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "",
+            "summary": "请在 files 数组中同时返回完整的 web/build.mjs 和 web/server.mjs 两个文件，不要只返回 server.mjs。web/build.mjs 使用 Node 内置 fs/path 将 web/index.html 复制到 web/dist/index.html；web/server.mjs 监听 127.0.0.1 与 process.env.PORT，根路径返回 dist/index.html，/api/* 与 /health 原样转发至 process.env.WF_SERVICE_URL。"
+          },
+          {
+            "source": "recovery.route",
+            "lane": "ws-web-server",
+            "rule_ids": [],
+            "owner": "DEV",
+            "summary": "未按当前 L2 任务生成文件：期望 ['web/build.mjs', 'web/server.mjs']，实际 ['web/server.mjs']"
+          }
+        ]
+      },
+      {
+        "id": "req-conflict",
+        "required": true,
+        "workstreams": [
+          {
+            "id": "ws-contract",
+            "title": "契约层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service",
+            "title": "服务端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service-verify",
+            "title": "服务端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web",
+            "title": "前端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web-verify",
+            "title": "前端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          }
+        ],
+        "scenarios": [
+          {
+            "check_id": "svc-happy",
+            "driver": "http",
+            "mode": "local",
+            "status": "passed",
+            "duration": 0.875,
+            "evidence": {
+              "steps": [
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "status"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "reservation.device_name",
+                    "reservation.booker",
+                    "reservation.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "count",
+                    "reservations.0.device_name",
+                    "reservations.0.booker",
+                    "reservations.0.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 422,
+                  "verified_fields": [
+                    "detail"
+                  ]
+                }
+              ],
+              "contracts": [
+                "api"
+              ],
+              "mode": "local"
+            }
+          },
+          {
+            "check_id": "web-happy",
+            "driver": "browser",
+            "mode": "local",
+            "status": "passed",
+            "duration": 1.891,
+            "evidence": {
+              "assertions": [
+                "设备登记成功：演示设备X",
+                "设备已存在",
+                "设备登记成功：演示设备Y",
+                "预约成功：演示设备X 张三 上午9点-10点",
+                "演示设备X 张三 上午9点-10点",
+                "预约冲突：该设备该时段已被预约，已保留首条记录",
+                "预约信息不完整"
+              ],
+              "roles": [
+                "default"
+              ]
+            }
+          }
+        ],
+        "repairs": []
+      },
+      {
+        "id": "req-validation",
+        "required": true,
+        "workstreams": [
+          {
+            "id": "ws-contract",
+            "title": "契约层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service",
+            "title": "服务端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-service-verify",
+            "title": "服务端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web",
+            "title": "前端实现层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          },
+          {
+            "id": "ws-web-verify",
+            "title": "前端验证层",
+            "status": "merged",
+            "retries": 0,
+            "interventions": 0
+          }
+        ],
+        "scenarios": [
+          {
+            "check_id": "svc-happy",
+            "driver": "http",
+            "mode": "local",
+            "status": "passed",
+            "duration": 0.875,
+            "evidence": {
+              "steps": [
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "status"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "device.name"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 201,
+                  "verified_fields": [
+                    "message",
+                    "reservation.device_name",
+                    "reservation.booker",
+                    "reservation.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "GET",
+                  "status": 200,
+                  "verified_fields": [
+                    "count",
+                    "reservations.0.device_name",
+                    "reservations.0.booker",
+                    "reservations.0.slot"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 409,
+                  "verified_fields": [
+                    "message"
+                  ]
+                },
+                {
+                  "target": "service",
+                  "role": "default",
+                  "method": "POST",
+                  "status": 422,
+                  "verified_fields": [
+                    "detail"
+                  ]
+                }
+              ],
+              "contracts": [
+                "api"
+              ],
+              "mode": "local"
+            }
+          },
+          {
+            "check_id": "web-happy",
+            "driver": "browser",
+            "mode": "local",
+            "status": "passed",
+            "duration": 1.891,
+            "evidence": {
+              "assertions": [
+                "设备登记成功：演示设备X",
+                "设备已存在",
+                "设备登记成功：演示设备Y",
+                "预约成功：演示设备X 张三 上午9点-10点",
+                "演示设备X 张三 上午9点-10点",
+                "预约冲突：该设备该时段已被预约，已保留首条记录",
+                "预约信息不完整"
+              ],
+              "roles": [
+                "default"
+              ]
+            }
+          }
+        ],
+        "repairs": []
+      }
+    ]
+  },
+  "model": "mimo-v2.6-flash",
+  "planning_usage": [
+    {
+      "completion_tokens": 3561,
+      "prompt_tokens": 921,
+      "total_tokens": 4482
+    }
+  ],
+  "interventions": [
+    {
+      "lane": "ws-web-server",
+      "task": "t5-web-server",
+      "edited": false,
+      "comment": "请在 files 数组中同时返回完整的 web/build.mjs 和 web/server.mjs 两个文件，不要只返回 server.mjs。web/build.mjs 使用 Node 内置 fs/path 将 web/index.html 复制到 web/dist/index.html；web/server.mjs 监听 127.0.0.1 与 process.env.PORT，根路径返回 dist/index.html，/api/* 与 /health 原样转发至 process.env.WF_SERVICE_URL。",
+      "recheck": false
+    }
+  ],
+  "demand": "请开发设备预约系统。管理员在网页登记设备名称，用户填写设备名称、预约人、时段，提交后可以查询预约。不同用户重复预约相同设备的相同时段应明确提示冲突，保留首条记录。输入不能为空。页面中文，提供清楚可见的操作结果。作为本地演示无需登录，数据用 SQLite 持久化。API 和页面分别验证，验收要覆盖登记、预约成功、查询和重复拒绝，两套场景使用不同设备名称。\n",
+  "report": {
+    "commit_sha": "dac7e032807f6408c98ff791c60e044c40c930aa",
+    "acceptance_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+    "checks": [
+      {
+        "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "service.build",
+        "status": "passed",
+        "targets": [
+          "service"
+        ],
+        "driver": "python.pytest",
+        "mode": "local",
+        "evidence": "compileall",
+        "duration": 0.11
+      },
+      {
+        "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "svc-happy",
+        "status": "passed",
+        "targets": [
+          "service"
+        ],
+        "driver": "http",
+        "mode": "local",
+        "evidence": {
+          "steps": [
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "status"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "message",
+                "device.name"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "message",
+                "device.name"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 409,
+              "verified_fields": [
+                "message"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "message",
+                "reservation.device_name",
+                "reservation.booker",
+                "reservation.slot"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "count",
+                "reservations.0.device_name",
+                "reservations.0.booker",
+                "reservations.0.slot"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 409,
+              "verified_fields": [
+                "message"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 422,
+              "verified_fields": [
+                "detail"
+              ]
+            }
+          ],
+          "contracts": [
+            "api"
+          ],
+          "mode": "local"
+        },
+        "duration": 0.875
+      },
+      {
+        "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "web-happy",
+        "status": "passed",
+        "targets": [
+          "web",
+          "service"
+        ],
+        "driver": "browser",
+        "mode": "local",
+        "evidence": {
+          "assertions": [
+            "设备登记成功：演示设备X",
+            "设备已存在",
+            "设备登记成功：演示设备Y",
+            "预约成功：演示设备X 张三 上午9点-10点",
+            "演示设备X 张三 上午9点-10点",
+            "预约冲突：该设备该时段已被预约，已保留首条记录",
+            "预约信息不完整"
+          ],
+          "roles": [
+            "default"
+          ]
+        },
+        "duration": 1.891
+      },
+      {
+        "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "web.build",
+        "status": "passed",
+        "targets": [
+          "web"
+        ],
+        "driver": "web.node",
+        "mode": "local",
+        "evidence": "node build.mjs",
+        "duration": 0.156
+      }
+    ],
+    "cleanup": true,
+    "test_summary": {
+      "exit_code": 0,
+      "stdout": "",
+      "stderr": "",
+      "passed": 4,
+      "failed": 0
+    }
+  },
+  "rebuild": {
+    "candidate": "95cd86fd59b9da8424740ddec4acc73c760f0ebd16c44527f69e085432d18476",
+    "source_commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+    "rebuild_commit": "51f3346cd163b3ae75d3426451988de36eb0b10f",
+    "checks": [
+      {
+        "commit": "51f3346cd163b3ae75d3426451988de36eb0b10f",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "service.build",
+        "status": "passed",
+        "targets": [
+          "service"
+        ],
+        "driver": "python.pytest",
+        "mode": "local",
+        "evidence": "compileall",
+        "duration": 0.093
+      },
+      {
+        "commit": "51f3346cd163b3ae75d3426451988de36eb0b10f",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "svc-happy",
+        "status": "passed",
+        "targets": [
+          "service"
+        ],
+        "driver": "http",
+        "mode": "local",
+        "evidence": {
+          "steps": [
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "status"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "message",
+                "device.name"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "message",
+                "device.name"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 409,
+              "verified_fields": [
+                "message"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 201,
+              "verified_fields": [
+                "message",
+                "reservation.device_name",
+                "reservation.booker",
+                "reservation.slot"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "GET",
+              "status": 200,
+              "verified_fields": [
+                "count",
+                "reservations.0.device_name",
+                "reservations.0.booker",
+                "reservations.0.slot"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 409,
+              "verified_fields": [
+                "message"
+              ]
+            },
+            {
+              "target": "service",
+              "role": "default",
+              "method": "POST",
+              "status": 422,
+              "verified_fields": [
+                "detail"
+              ]
+            }
+          ],
+          "contracts": [
+            "api"
+          ],
+          "mode": "local"
+        },
+        "duration": 0.86
+      },
+      {
+        "commit": "51f3346cd163b3ae75d3426451988de36eb0b10f",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "web-happy",
+        "status": "passed",
+        "targets": [
+          "web",
+          "service"
+        ],
+        "driver": "browser",
+        "mode": "local",
+        "evidence": {
+          "assertions": [
+            "设备登记成功：演示设备X",
+            "设备已存在",
+            "设备登记成功：演示设备Y",
+            "预约成功：演示设备X 张三 上午9点-10点",
+            "演示设备X 张三 上午9点-10点",
+            "预约冲突：该设备该时段已被预约，已保留首条记录",
+            "预约信息不完整"
+          ],
+          "roles": [
+            "default"
+          ]
+        },
+        "duration": 1.703
+      },
+      {
+        "commit": "51f3346cd163b3ae75d3426451988de36eb0b10f",
+        "baseline_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+        "profile": "local",
+        "check_id": "web.build",
+        "status": "passed",
+        "targets": [
+          "web"
+        ],
+        "driver": "web.node",
+        "mode": "local",
+        "evidence": "node build.mjs",
+        "duration": 0.157
+      }
+    ],
+    "cleanup": true
+  },
+  "manifest": {
+    "version": 2,
+    "kind": "source",
+    "delivery_mode": "source_only",
+    "commit": "dac7e032807f6408c98ff791c60e044c40c930aa",
+    "profile": "local",
+    "environment_mode": "local",
+    "files": {
+      "service/main.py": "1190ca5c2cf3cb3a125540c69556afb80cb853ee701871dcadd3163aa2fd4ab4",
+      "service/api.json": "047fb9704271b41a86c0d940ed4b5b78aa8bd6ccdd73b4a71cd3a30a35e6933d",
+      "service/http.json": "913bbf645450657f9da33279788a6f19527c230fc8c2f78d66e3cee42c5715e8",
+      "web/index.html": "96f5245c0d761bdfe9e8611232cc012572e1ee4f0558e9598790d03c5cc38d91",
+      "web/build.mjs": "5b1c1e20309ed9a68547e7cc8acde356e165e96413c1cf40a10230041cc8fca9",
+      "web/server.mjs": "3d2ebca99cc4431a22b699f350507a8e9627c3b772bd190a0001a32a90893e8a",
+      "web/browser.json": "dd75e378de323abcd9d651e02acc3d2360c0ee65bc3237a402af7dc133e23394"
+    },
+    "components": [
+      {
+        "id": "service",
+        "root": "service",
+        "adapter": "python.pytest",
+        "sha256": "8fd3146f9344f02c0f42ebf97289277d2d2df7d710b14a8e8d3c60b1eab68c5d",
+        "files": [
+          "service/api.json",
+          "service/http.json",
+          "service/main.py"
+        ],
+        "requires": [],
+        "health_path": "/health",
+        "delivery": "source_only",
+        "platform_packaging_required": false
+      },
+      {
+        "id": "web",
+        "root": "web",
+        "adapter": "web.node",
+        "sha256": "434a5f87dd10d89345887302033ffb021e56384affdc76d1bb7fb174d4ee37bc",
+        "files": [
+          "web/browser.json",
+          "web/build.mjs",
+          "web/index.html",
+          "web/server.mjs"
+        ],
+        "requires": [],
+        "health_path": "/",
+        "delivery": "source_only",
+        "platform_packaging_required": false
+      }
+    ],
+    "artifacts": [
+      {
+        "component_id": "service",
+        "adapter": "python.pytest",
+        "root": "service",
+        "source_sha256": "8fd3146f9344f02c0f42ebf97289277d2d2df7d710b14a8e8d3c60b1eab68c5d",
+        "artifact_sha256": null,
+        "delivery_mode": "source_only",
+        "platform_packaging_required": false,
+        "platform_packaging_note": null
+      },
+      {
+        "component_id": "web",
+        "adapter": "web.node",
+        "root": "web",
+        "source_sha256": "434a5f87dd10d89345887302033ffb021e56384affdc76d1bb7fb174d4ee37bc",
+        "artifact_sha256": null,
+        "delivery_mode": "source_only",
+        "platform_packaging_required": false,
+        "platform_packaging_note": null
+      }
+    ],
+    "platform_packaging_required": [],
+    "acceptance_digest": "b3d8bc07a6ef58783f915e3ec00ed4c687d4365a4d8cc83aae5ebcaa703fa50f",
+    "checks": [
+      {
+        "check_id": "service.build",
+        "driver": "python.pytest",
+        "targets": [
+          "service"
+        ],
+        "mode": "local",
+        "status": "passed",
+        "duration": 0.11
+      },
+      {
+        "check_id": "svc-happy",
+        "driver": "http",
+        "targets": [
+          "service"
+        ],
+        "mode": "local",
+        "status": "passed",
+        "duration": 0.875
+      },
+      {
+        "check_id": "web-happy",
+        "driver": "browser",
+        "targets": [
+          "web",
+          "service"
+        ],
+        "mode": "local",
+        "status": "passed",
+        "duration": 1.891
+      },
+      {
+        "check_id": "web.build",
+        "driver": "web.node",
+        "targets": [
+          "web"
+        ],
+        "mode": "local",
+        "status": "passed",
+        "duration": 0.156
+      }
+    ],
+    "verification_summary": {
+      "build_passed": true,
+      "mock_integration_passed": true,
+      "live_integration_passed": null,
+      "awaiting_human_approval": true,
+      "modes_covered": [
+        "local"
+      ]
+    },
+    "contracts": {
+      "api": {
+        "id": "api",
+        "source": "service/api.json",
+        "kind": "openapi",
+        "version": 1,
+        "provider": "service",
+        "consumers": [
+          "web"
+        ],
+        "sha256": "971100cda765ed4532a107987afdbf5090c430e9e334fac8df96832d8cbcd277"
+      }
+    },
+    "migrations": [],
+    "configuration": {
+      "PORT": "<assigned-port>",
+      "WF_SERVICE_URL": "<runtime-url>",
+      "WF_WEB_URL": "<runtime-url>"
+    },
+    "configuration_example": {
+      "PORT": "<assigned-port>",
+      "WF_SERVICE_URL": "http://127.0.0.1:<service-port>",
+      "WF_WEB_URL": "http://127.0.0.1:<web-port>"
+    },
+    "startup": "按 build_order 构建，配置运行资源和端口，启动声明健康检查的服务并验证 health_path。",
+    "build_order": [
+      "service",
+      "web"
+    ],
+    "rollback": "停止本次服务，恢复上一已验收包及配套配置，涉及迁移时从迁移前备份恢复数据，重新执行健康检查与验收。",
+    "manifest_digest": "acefcaaae7846646815051815e8ecf067d171953af23414f3cedc4f24440fb15"
+  },
+  "manifest_digest": "acefcaaae7846646815051815e8ecf067d171953af23414f3cedc4f24440fb15",
+  "sha256": "95cd86fd59b9da8424740ddec4acc73c760f0ebd16c44527f69e085432d18476",
+  "tamper_check": {
+    "tampered_file": "service/main.py",
+    "manifest_rejected": true,
+    "approval_invalidated": true
+  }
+}
