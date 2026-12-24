@@ -6,7 +6,7 @@ from .codegen.policy import project_policy
 def freeze_contract(state):
     design = state["detailed_design"]
     body = dict(spec_digest=content_digest(state["spec"]), design_digest=content_digest(design),
-                policy=project_policy(design))
+                policy=project_policy(design, spec=state["spec"]))
     return dict(body, digest=content_digest(body))
 
 

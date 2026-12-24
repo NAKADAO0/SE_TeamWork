@@ -135,3 +135,77 @@ def test_contract_only_displays_shared_policy():
     assert all(rule in public for rule in policy["rules"].values())
     assert "错误原因" not in public and "错误原因" in technical
     assert state["global_contract"]["digest"] in technical
+
+
+def test_business_rules_reach_planning_without_copying_excluded_scope():
+    from backend.studio.global_contract import freeze_contract, planning_contract
+
+    design = dict(target_stack=dict(backend="windows-desktop", database="xml"))
+    spec = dict(requirements=[dict(goal="库存扣减", acceptance="重复提交不得重复扣减")],
+                design_items=[dict(kind="rule", description="按租户隔离数据")],
+                constraints=[dict(status="specified", detail="记录审计轨迹")])
+    contract = freeze_contract(dict(spec=spec, detailed_design=design))
+    prompt = json.dumps(planning_contract(contract), ensure_ascii=False)
+    for rule in ("幂等键", "逆操作", "跨租户", "审计记录", "空测试", "XML 文件", "PascalCase"):
+        assert rule in prompt
+    assert "SQL 查询" not in prompt and "HTTP" not in prompt
+
+    spec = dict(scope=dict(excluded=["库存扣减、租户、审计、重复提交"]),
+                requirements=[dict(goal="计算器", acceptance="无需多租户，暂不支持审计")],
+                constraints=[dict(status="not_applicable", detail="幂等")])
+    design["target_stack"]["database"] = "none"
+    policy = freeze_contract(dict(spec=spec, detailed_design=design))["policy"]
+    assert not any(r["rule_id"] == "PROJ-STATE-01" for r in policy["detailed_rules"])
+    assert "租户" not in json.dumps(policy, ensure_ascii=False)
+
+
+def test_http_assertions_and_idempotency_without_database():
+    from backend.studio.codegen.policy import project_policy
+
+    design = dict(target_stack=dict(backend="fastapi", database="none"),
+                  api_contracts=[dict(path="/messages", auth_required=True)],
+                  smoke_scenarios=[dict(name="重复提交消息", steps=[
+                      dict(method="POST", path="/messages", expect_status=201, assert_json={"count": 1})])])
+    policy = project_policy(design)
+    text = policy["test_matrix"][0]["correct_behavior"]
+    assert 'HTTP 201' in text and '"count": 1' in text
+    rules = {r["rule_id"]: r["requirement"] for r in policy["detailed_rules"]}
+    assert "幂等" in rules["PROJ-STATE-01"]
+    assert "访问范围" in rules["PROJ-SEC-01"]
+    assert "数据库" not in text and "SQL 查询" not in rules["PROJ-SEC-01"]
+
+
+def test_worker_scope_and_scenario_specific_guidance():
+    from backend.studio.codegen.policy import compact_policy_for_prompt, project_policy
+    design = dict(target_stack=dict(backend="fastapi", database="sqlite"),
+                  db_ddl=[dict(table="stock")], api_contracts=[dict(path="/stock")],
+                  smoke_scenarios=[
+                      dict(name="重复提交出库", steps=[dict(method="POST", path="/stock", expect_status=201)]),
+                      dict(name="查询库存", steps=[dict(method="GET", path="/stock", expect_status=200)])])
+    spec = dict(requirements=[dict(goal="记录出库审计")])
+    worker = compact_policy_for_prompt(project_policy(design, spec=spec))
+    rules = {r["rule_id"]: r for r in worker["detailed_rules"]}
+    assert "stock" in rules["PROJ-STATE-01"]["scope"]
+    assert "/stock" in rules["PROJ-SEC-01"]["scope"]
+    example = rules["PROJ-STATE-01"]["correct_example"]
+    assert "唯一约束" in example and "首次结果" in example
+    write, read = worker["test_matrix"]
+    assert "幂等重放" in write["correct_behavior"] and "HTTP 201" in write["correct_behavior"]
+    assert "重复记录" in "".join(write["wrong_behaviors"])
+    assert "并发冲突" in write["detailed_failure_reason"]
+    assert all(x in write["rework_guidance"] for x in ["数据库写入", "审计记录", "幂等键"])
+    assert all(x not in str(read) for x in ["重放", "事务", "审计记录", "幂等"])
+
+
+def test_xml_replay_ignores_placeholder_routes_and_tables():
+    from backend.studio.codegen.policy import compact_policy_for_prompt, project_policy
+    design = dict(target_stack=dict(backend="windows-desktop", database="xml"),
+                  api_contracts=[dict(path="/placeholder")], db_ddl=[dict(table="placeholder")],
+                  smoke_scenarios=[dict(name="消息发送", steps=[dict(action="超时重发")])])
+    worker = compact_policy_for_prompt(project_policy(design))
+    assert all(x not in str(worker) for x in ["placeholder", "事务", "HTTP 500"])
+    rule = next(r for r in worker["detailed_rules"] if r["rule_id"] == "PROJ-STATE-01")
+    assert "原子替换" in rule["correct_example"]
+    row = worker["test_matrix"][0]
+    assert "幂等重放" in row["correct_behavior"]
+    assert "临时文件" in row["rework_guidance"] and "事件处理器" in row["rework_guidance"]

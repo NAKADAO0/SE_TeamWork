@@ -7,7 +7,30 @@ from pathlib import Path
 from ..sandbox import resolve_file
 
 
-def _collect_project_context(design, plan=None):
+_REPLAY = re.compile(
+    r"幂等|防重|去重|重放|重发|重复(?:提交|扣|取消|预约|出库|入库|请求|支付|发送)|不得重复|idempoten|replay",
+    re.I,
+)
+
+
+def _positive_clauses(values):
+    clauses = re.split(r"[，。；,;\n]", json.dumps(values, ensure_ascii=False).lower())
+    return " ".join(c for c in clauses if not re.search(
+        r"无需|不需要|不涉及|不支持|不包含|不启用|不要求|不考虑|暂不|不纳入|不适用", c
+    ))
+
+
+def _scenario_text(sc):
+    values = [sc.get("name")]
+    for step in sc.get("steps") or sc.get("assertions") or []:
+        if isinstance(step, dict):
+            values.extend([step.get("description"), step.get("action")])
+        elif isinstance(step, str):
+            values.append(step)
+    return _positive_clauses(values)
+
+
+def _collect_project_context(design, plan=None, spec=None):
     design = design if isinstance(design, dict) else {}
     plan = plan if isinstance(plan, dict) else {}
     backend = str(design.get("target_stack", {}).get("backend", "") or "").strip()
@@ -24,9 +47,30 @@ def _collect_project_context(design, plan=None):
     storage = "数据库" if sql else "XML 文件" if "xml" in database else "JSON 文件" if "json" in database else ""
     scenarios = [s for s in (design.get("smoke_scenarios") or []) if isinstance(s, dict)]
     tasks = [t for t in (plan.get("tasks") or []) if isinstance(t, dict) and t.get("id")]
+    # Only use accepted requirements, design rules and scenarios, never excluded scope.
+    spec = spec or {}
+    evidence = [r.get(k) for r in spec.get("requirements") or [] if isinstance(r, dict)
+                for k in ("goal", "acceptance")]
+    evidence.extend(d.get("description") for d in spec.get("design_items") or []
+                    if isinstance(d, dict) and d.get("kind") == "rule")
+    evidence.extend(c.get("detail") for c in spec.get("constraints") or []
+                    if isinstance(c, dict) and c.get("status") == "specified")
+    text = _positive_clauses(evidence) + " " + " ".join(map(_scenario_text, scenarios))
+    entities = [d["table"].strip() for d in design.get("db_ddl") or []
+                if sql and isinstance(d, dict) and isinstance(d.get("table"), str) and d["table"].strip()]
+    routes = [a["path"] for a in design.get("api_contracts") or []
+              if http and isinstance(a, dict) and str(a.get("path", "")).startswith(("/", "http://", "https://"))]
     return {
         "backend": backend,
         "http": http,
+        "entities": entities,
+        "routes": routes,
+        "idempotent": bool(_REPLAY.search(text)),
+        "counter": bool(re.search(r"库存|计数器|余额|扣减|未读数", text)),
+        "tenant": "租户" in text or "tenant" in text,
+        "audit": "审计" in text or "audit" in text,
+        "protected": any(isinstance(a, dict) and a.get("auth_required")
+                         for a in design.get("api_contracts") or []),
         "storage": storage,
         "python": not desktop and (backend.lower() in {"fastapi", "django", "flask"}
                                    or str(stack.get("language", "")).lower().startswith("python")),
@@ -127,39 +171,74 @@ def _build_detailed_rules(ctx):
             "forbidden_patterns": [r"\bNOT_IMPLEMENTED\b", r"raise\s+NotImplementedError\("],
         })
 
+    checks = []
+    if storage == "数据库":
+        checks.append("使用事务保护关联写入，失败时回滚。")
+    elif storage:
+        checks.append("读入时校验文件格式，写入失败时保留原文件，损坏时明确提示。")
     if storage:
-        write_check = ("使用事务保护关联写入，失败时回滚。" if storage == "数据库"
-                       else "读入时校验文件格式，写入失败时保留原文件，损坏时明确提示。")
+        checks.append("重启后应能恢复已保存的数据。")
+    if ctx["idempotent"]:
+        checks.append("对要求幂等的写操作验证唯一业务编号或幂等键，重复提交不得产生第二次业务变更。")
+    if ctx["counter"]:
+        checks.append("检查写入前后状态，失败时计数器回滚到写前值，计数增减及其逆操作必须相互抵消。")
+    if ctx["audit"]:
+        checks.append("要求审计的操作须按契约核对操作人、变更前后状态与审计记录。")
+    if checks:
+        if storage == "数据库":
+            example = "在同一事务内更新关联记录，全部成功才提交，任一步失败则回滚。"
+        elif storage:
+            example = f"先把新状态写入临时{storage}并重新解析校验，通过后原子替换原文件。"
+        else:
+            example = "先在副本上完成全部校验和状态变更，成功后再一次性发布新状态。"
+        if ctx["idempotent"]:
+            guard = ("在事务内用唯一约束登记幂等键，将结果与业务变更一起提交。"
+                     if storage == "数据库" else "在同一临界区内查询幂等键，并将处理结果与业务状态一起更新。")
+            example = guard + "同键已处理时直接返回首次结果或约定的冲突响应，不再执行写入。" + example
+        entities_preview = "、".join(ctx["entities"][:6])
+        state_scope = f"涉及状态变更的业务操作（{entities_preview}）" if entities_preview else "涉及状态变更的业务操作"
         rules.append({
             "rule_id": "PROJ-STATE-01", "category": "domain", "severity": "error",
-            "title": f"{storage}读写一致性", "scope": f"{storage}读写模块",
-            "requirement": write_check + "重启后应能恢复已保存的数据。",
-            "correct_example": "保存后重新打开，逐项核对内容。",
-            "wrong_example": "写入失败仍提示保存成功。",
-            "detailed_error_reason": "界面显示与实际保存的结果可能不一致。",
-            "fix_suggestion": write_check,
+            "title": f"{storage}状态一致性与失败回滚", "scope": state_scope,
+            "requirement": "".join(checks),
+            "correct_example": example,
+            "wrong_example": ("重试时未检查幂等键，导致重复写入。"
+                              if ctx["idempotent"] else "部分写入失败后仍提示成功。"),
+            "detailed_error_reason": "关联状态未同步回滚或重复处理请求，会导致数据与实际业务结果不一致。",
+            "fix_suggestion": "在变更前校验操作条件，失败时恢复原状态并复测异常路径。"
+                              + ("在入口检查唯一业务编号并验证并发重试。" if ctx["idempotent"] else ""),
             "forbidden_patterns": [r"\bSKIP_IDEMPOTENCY\b", r"\bNEGATIVE_AMOUNT_OK\b"],
         })
-    security = "不得硬编码密钥或绕过已有的权限检查。"
+    security = "严禁跳过鉴权开关或硬编码密钥。"
+    if ctx["protected"] or ctx["tenant"]:
+        security += "涉及权限与数据的操作必须校验操作人身份与数据访问范围。"
+    if ctx["tenant"]:
+        security += "多租户操作必须校验 actor/tenant/scope，禁止跨租户访问。"
     if http:
-        security += "受保护的 HTTP 接口须按约定校验权限和拒绝未授权请求。"
-    if storage == "数据库":
-        security += "SQL 查询使用参数化绑定，禁止拼接外部输入。"
+        security += "受保护的 HTTP 接口须按契约拒绝未授权请求。"
+    sql = storage == "数据库"
+    if sql:
+        security += "SQL 查询必须使用参数化绑定，禁止拼接外部输入。"
+    routes_preview = "、".join(ctx["routes"][:5])
+    sec_scope = f"受保护资源（{routes_preview}）" if routes_preview else "受保护资源"
     rules.extend([
         {
             "rule_id": "PROJ-SEC-01", "category": "security", "severity": "error",
-            "title": "访问控制与密钥保护", "scope": "受保护资源",
+            "title": "访问控制与密钥保护", "scope": sec_scope,
             "requirement": security,
-            "correct_example": "权限校验失败时终止受限操作。",
-            "wrong_example": "将密钥直接写在源码中。",
-            "detailed_error_reason": "可能泄露凭据或允许越权操作。",
-            "fix_suggestion": security,
+            "correct_example": ("SELECT id FROM items WHERE code = ?  -- 单独绑定 code 参数"
+                                if sql else "权限校验失败时终止受限操作。"),
+            "wrong_example": ("SELECT 语句直接拼接用户输入的 code" if sql else "将密钥直接写在源码中。"),
+            "detailed_error_reason": "跳过鉴权会导致越权访问，硬编码密钥可能随快照泄漏。"
+                                     + ("拼接 SQL 还会引入注入风险。" if sql else ""),
+            "fix_suggestion": "敏感配置从环境变量读取，受限操作先校验权限。"
+                              + ("查询统一使用参数占位符。" if sql else ""),
             "forbidden_patterns": [r"\bSKIP_AUTH_CHECK\b", r"\bHARDCODED_SECRET\b"],
         },
         {
             "rule_id": "PROJ-QA-01", "category": "testing", "severity": "error",
             "title": "验证业务结果并保留原有断言", "scope": "测试与冒烟检查",
-            "requirement": "验证成功与拒绝路径，禁止跳过测试或弱化原断言。"
+            "requirement": "每条测试必须断言具体业务结果，覆盖成功与拒绝路径。严禁空测试、skip 绕过、吞掉异常或删改原断言通过门禁。"
                            + ("按接口契约核对 HTTP 状态码和响应字段。" if http else ""),
             "correct_example": "输入非法值后检查错误提示和原有状态。",
             "wrong_example": "忽略异常后直接判定成功。",
@@ -173,13 +252,11 @@ def _build_detailed_rules(ctx):
 
 def _build_test_matrix(ctx):
     matrix = []
-    expected = "逐步核对业务结果与错误处理。"
+    expected = "完整执行场景的全部步骤，逐项核对业务结果与错误处理，不能仅凭运行成功判定通过。"
     if ctx["backend"].lower() == "windows-desktop":
         expected += "检查界面操作、显示结果与错误提示。"
     if ctx["http"]:
         expected += "按接口契约核对 HTTP 状态码与响应字段。"
-    if ctx["storage"]:
-        expected += f"涉及保存时，核对{ctx['storage']}内容及重启恢复结果。"
     for idx, sc in enumerate(ctx["scenarios"][:24], 1):
         name = str(sc.get("name") or f"scenario-{idx}")
         steps = sc.get("steps") or sc.get("assertions") or []
@@ -189,14 +266,61 @@ def _build_test_matrix(ctx):
             for s in steps[:4]
         )
         step_desc = "；".join(filter(None, descriptions))
+        assertions = []
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            if ctx["http"] and step.get("expect_status"):
+                assertions.append(f"{step.get('method', '')} {step.get('path', '')} 应返回 HTTP {step['expect_status']}")
+            if step.get("assert_json"):
+                assertions.append("核对字段 " + json.dumps(step["assert_json"], ensure_ascii=False))
+        scenario = _scenario_text(sc)
+        replay = bool(_REPLAY.search(scenario))
+        read_only = ctx["http"] and steps and all(
+            isinstance(step, dict) and step.get("method") == "GET" for step in steps)
+        storage = ctx["storage"] if not read_only or replay else ""
+        behavior = expected
+        if storage:
+            behavior += f"涉及保存时，核对{storage}内容及重启恢复结果。"
+        behavior += "；".join(assertions)
+        wrong = ["拒绝非法输入后仍改变原有状态，或显示操作成功"]
+        causes = ["入参校验或业务状态转换"]
+        fixes = ["对照失败步骤的输入和预期断言，核对边界值与拒绝分支"]
+        if ctx["http"]:
+            wrong.append("返回未约定的 HTTP 500，或状态码正确但响应字段缺失或值错误")
+            causes.append("接口错误映射或响应序列化")
+            fixes.append("逐步对比实际状态码、响应字段与 expect_status、assert_json")
+        if ctx["backend"].lower() == "windows-desktop":
+            wrong.append("界面显示成功，但控件仍显示旧值或错误提示未清除")
+            causes.append("事件绑定或界面刷新")
+            fixes.append("跟踪事件处理器到状态更新和控件刷新的调用顺序")
+        if storage == "数据库":
+            wrong.append("关联记录只写入一部分，或失败后仍能查到未回滚的变更")
+            causes.append("数据库写入或事务边界")
+            fixes.append("核对数据库写入顺序、事务提交与回滚，再通过独立读取核实结果")
+        elif storage:
+            wrong.append(f"重启后{storage}无法解析或恢复的数据与保存前不一致")
+            causes.append("序列化、文件替换或重新加载")
+            fixes.append("检查临时文件内容、替换时机与启动时的读取路径")
+        if ctx["audit"] and ("审计" in scenario or "audit" in scenario or replay or
+                             any(isinstance(step, dict) and step.get("method") in ("POST", "PUT", "PATCH", "DELETE")
+                                 for step in steps)):
+            wrong.append("要求审计的操作缺少记录，或操作人及变更前后值不符")
+            causes.append("审计记录与业务变更不同步")
+            fixes.append("按业务编号核对操作人、变更前后状态和审计记录")
+        if replay:
+            behavior += ("；" if assertions else "") + "使用同一业务编号或幂等键执行幂等重放，按契约核对响应，不得产生第二次业务变更。"
+            wrong.append("同一请求重放后新增重复记录或再次改变业务状态")
+            causes.append("幂等键检查与业务写入之间的并发冲突")
+            fixes.append("核对幂等键生成、原子登记和首次结果复用，分别复测顺序与并发重放")
         matrix.append({
             "criterion_id": f"SCEN-{idx:02d}",
             "target": name,
             "what_to_test": f"验证业务场景「{name}」" + (f"：{step_desc}" if step_desc else ""),
-            "correct_behavior": expected,
-            "wrong_behaviors": ["实际结果与场景断言不一致", "失败后仍显示成功或意外改变原有状态"],
-            "detailed_failure_reason": f"场景「{name}」的操作结果或异常处理与预期不符。",
-            "rework_guidance": f"定位「{name}」首次失败的步骤，对照输入和预期值修复后重测。",
+            "correct_behavior": behavior,
+            "wrong_behaviors": wrong,
+            "detailed_failure_reason": f"场景「{name}」可能涉及以下环节：" + "、".join(causes) + "。",
+            "rework_guidance": "；".join(fixes) + "。",
         })
 
     if not matrix:
@@ -282,6 +406,7 @@ def compact_policy_for_prompt(policy_doc, allowed_files=None):
             "rule_id": r.get("rule_id"),
             "severity": r.get("severity"),
             "title": r.get("title"),
+            "scope": r.get("scope"),
             "requirement": r.get("requirement"),
             "correct_example": r.get("correct_example"),
             "wrong_example": r.get("wrong_example"),
@@ -387,11 +512,16 @@ def check_files_against_policy(root, rel_paths, policy_doc):
     return violations
 
 
-def project_policy(design, plan=None, overrides=None):
-    ctx = _collect_project_context(design, plan)
+def project_policy(design, plan=None, overrides=None, *, spec=None):
+    ctx = _collect_project_context(design, plan, spec)
     backend = ctx["backend"]
+    style = "遵守项目语言版本、命名和缩进约定。"
+    if ctx["python"]:
+        style = "Python 遵循 PEP 8，遵守项目解释器版本。"
+    elif backend.lower() == "windows-desktop":
+        style = "C# 采用 PascalCase 公共成员和一致缩进，遵守项目编译版本。"
     rules_summary = {
-        "STYLE": "遵守项目语言版本、命名和缩进约定，禁止提交空实现。",
+        "STYLE": style + "禁止提交空实现。",
         "SCOPE": "遵守已冻结的接口和文件边界，禁止未经批准改变契约或降低验收标准。",
         "STATE": "操作失败时保持原有状态。" + (f"核对{ctx['storage']}保存与重启恢复结果。" if ctx["storage"] else ""),
         "QA": "验证成功、拒绝和恢复路径。不能仅凭日志宣称成功，也不能跳过或弱化原断言。",
