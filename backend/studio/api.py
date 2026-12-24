@@ -536,7 +536,10 @@ def studio_router(store, workflow, delivery):
                     stage_budget["limit"]+=1
                 s.setdefault("stage_budgets",{})[target]=stage_budget
                 requests = previous.get("draft", {}).get("decision_requests") or [dict(id="Q"+str(index+1), question=question) for index,question in enumerate(previous.get("questions", []))]
-                if target == "requirements":
+                coordinated = action == "answer" and bool(previous.get("coordinator_questions"))
+                if coordinated:
+                    requests = previous["coordinator_questions"]
+                elif target == "requirements":
                     requests = answer_requests(populate_legacy(s)) or requests
                 by_id = {request["id"]: request for request in requests}
                 if any(answer.get("question_id") not in by_id for answer in body.answers):
@@ -545,7 +548,13 @@ def studio_router(store, workflow, delivery):
                 if action == "answer" and not body.answers and len(requests) == 1:
                     question_context = requests
                 s["answers"].append(dict(stage_id=target, text=body.note, choices=body.answers, questions=question_context, action=action, timestamp=db.now()))
-                if action=="answer":
+                if coordinated:
+                    choices = {a["question_id"]: " ".join([a.get("selected", ""), a.get("free_text", "")]).strip()
+                               for a in body.answers}
+                    if not all(choices.values()) or len(choices) != len(body.answers):
+                        raise HTTPException(422, "回答为空或问题重复")
+                    s["answers"][-1].update(pending_distribution=True, requests=requests)
+                elif action=="answer":
                     chosen={answer["question_id"] for answer in body.answers}
                     for request in requests:
                         if not chosen or request["id"] in chosen:
@@ -586,6 +595,10 @@ def studio_router(store, workflow, delivery):
                         artifact["superseded"] = True
                 feedback = dict(scope="internal" if target == stage else "cross_stage", source_stage=stage,
                                 target_stage=target, stage_id=target, source_node="confirm" if status in ("needs_input", "needs_resolution", "awaiting_confirmation") else next((item["node_id"] for item in reversed(s["executions"]) if item["stage_id"]==stage and item["node_id"]!="artifact"), None), target_node="generate" if s["stages"][target].get("seed_discussion") else "collaborate", trigger=action, epoch=s["stages"][target]["epoch"], resolved=False, timestamp=db.now(), reason=body.note, affected_stages=affected+["planning", "confirmation"])
+                if coordinated:
+                    s["stages"][target]["distributed_repairs"] = previous.get("internal_repairs", [])
+                    s["stages"][target]["pending_distribution"] = dict(
+                        stage=target, requests=requests, choices=choices, text=body.note, index=len(s["answers"])-1)
                 s["feedback"].append(feedback)
                 s.update(stage=target, status="running", error=None, pause_requested=False, plan_ref=None, step_remaining=None)
                 if target in ("requirements", "product"):
