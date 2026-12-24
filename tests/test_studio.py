@@ -68,6 +68,45 @@ class StudioTests(unittest.TestCase):
         response=self.client.post('/studio/runs/'+rid+'/commands',json={"action":action,"expected_sequence":self.read(rid)["sequence"],**extra})
         response.raise_for_status();return self.read(rid)
 
+    def test_coordinator_merges_and_distributes_partial_reply(self):
+        def coordinated_model(kind, context, role=None):
+            if kind == "coordinate":
+                self.assertEqual(role["id"], "coordinator")
+                self.assertEqual(set(context["candidates"]), {"D1", "D2", "R1"})
+                return dict(questions=[
+                    dict(sources=refs, topic_key=key, question=text, new_conflict="",
+                         recommendation="推荐第一项", impact="影响首版", options=[dict(label="是"), dict(label="否")])
+                    for key, text, refs in [("web", "用 Web 吗？", ["D1", "R1"]), ("pdf", "需要 PDF 吗？", ["D2"])]
+                ], internal={})
+            if kind == "distribute":
+                return dict(resolutions={"Q1":dict(quote="用 Web"), "Q2":dict(quote="", choice="支持 PDF", reason="便于打印")})
+            result = model(kind, context, role)
+            if not context.get("answers"):
+                if kind == "synthesis":
+                    result["questions"] = ["选择平台？", "导出格式？"]
+                if kind == "review":
+                    result.update(passed=False, issues=[dict(id="P", question="桌面还是网页？", severity="blocking",
+                                                             message="平台未定", requires_user=True)])
+            return result
+
+        self.mock.side_effect = coordinated_model
+        rid = self.create()
+        storage.change(PlanStore(self.path), rid, "test.roundtable",
+                       mutate=lambda s: s.update(roundtable=True, coordinated=True))
+        state = self.command(rid, "start")
+        self.assertEqual(state["status"], "needs_input", state.get("error"))
+        info = state["stages"]["requirements"]
+        self.assertEqual(info["questions"], ["用 Web 吗？", "需要 PDF 吗？"])
+        state = self.command(rid, "answer", note="用 Web")
+        self.assertEqual(state["status"], "awaiting_confirmation", state.get("error"))
+        decisions = state["answers"][-1]["decisions"]
+        self.assertEqual([d["status"] for d in decisions], ["answered", "delegated"])
+        self.assertEqual(len(decisions[0]["sources"]), 2)
+        self.assertEqual(state["stages"]["requirements"]["team_decisions"][0]["reason"], "便于打印")
+        for kind in ("proposal", "synthesis", "review"):
+            call = next(c for c in reversed(self.mock.call_args_list) if c.args[0] == kind)
+            self.assertEqual(call.args[1]["resolved_decisions"], decisions)
+
     def test_saved_sample_handoff_reaches_product_request(self):
         result = self.client.post("/studio/samples/wechat/load")
         result.raise_for_status()
@@ -559,7 +598,7 @@ class StudioTests(unittest.TestCase):
             return result
         self.mock.side_effect=fail_review
         rid=self.create();state=self.command(rid,'start')
-        self.assertEqual(state['status'],'needs_input',state.get('error'))
+        self.assertEqual(state['status'],'needs_resolution',state.get('error'))
         self.assertEqual(len(state['artifacts']),3)
         self.assertEqual(sum(f.get('trigger')=='automatic_revision' for f in state['feedback']),2)
         self.assertEqual(state['feedback'][0]['source_node'],'generate')
@@ -567,6 +606,11 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(all(f['resolved'] for f in state['feedback']))
         self.assertEqual(sum(c.args[0]=='review' for c in self.mock.call_args_list),3)
         self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),4)
+
+        self.mock.side_effect=model
+        repaired=self.command(rid,'replan',note='补充接口设计并重新审查')
+        self.assertEqual(repaired['status'],'awaiting_confirmation')
+        self.assertEqual(repaired['stage_budgets'],state['stage_budgets'])
 
     def test_explicit_risk_acceptance_keeps_failed_review_and_requires_confirmation(self):
         def fail_review(kind,context,role=None):

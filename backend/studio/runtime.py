@@ -21,6 +21,7 @@ from . import storage as db
 from .adapter import pm_handoff
 from . import contract_gate as cg
 from .codegen.policy import compact_rules_for_design, resolve_project_rules
+from . import coordination
 from .models import OUTPUTS
 from .convergence import budget, remaining_requests, auto_records, topic_key
 from .prompts import STAGES, ROLES, VERSION, messages
@@ -240,7 +241,7 @@ def call_model(kind, context, role=None):
                 continue
             raise
         try:
-            schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
+            schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else (coordination.SCHEMAS.get(kind) or OUTPUTS[kind])
             if scoped_revision:
                 value = revise_execution_contract(previous, json.loads(extract_json(raw)))
             else:
@@ -248,6 +249,8 @@ def call_model(kind, context, role=None):
             if kind == "detailed_design" and chat_enabled():
                 from .recovery import check_design
                 check_design(context["design_spec"],value)
+            if kind in coordination.SCHEMAS:
+                coordination.validate(kind, value, context)
             if kind == "proposal":
                 normalize_proposal(value, context)
                 validate_proposal(value, context)
@@ -278,6 +281,12 @@ def call_model(kind, context, role=None):
                 pos = max(0, int(col_match.group(1)) - 1)
                 snippet = f"；报错位置附近文本：{extracted[max(0, pos - 80):pos + 80]}"
             extra_hint = "（注意：字符串值内部禁止未转义英文双引号 \"，请改用单引号或中文引号「」；smoke_scenarios[].steps[].expect_status 必须为 100~599 整数如 200）" if kind == "detailed_design" else ""
+            if kind == "coordinate":
+                hint = coordination.source_hint(context["candidates"])
+                conversation += [dict(role="assistant", content=raw), dict(role="user", content=(
+                    f"{hint}。校验发现：{details}。请修正来源分配，补齐遗漏、删除无效引用、合并重复，"
+                    "每个来源只归入一个问题或一项内部处理依据。保留业务含义，返回完整 JSON。"))]
+                continue
             conversation += [{"role":"assistant","content":raw},{"role":"user","content":f"只修复输出格式，保留内容和实际引用；返回完整 JSON{extra_hint}。错误字段：{details}{snippet}"}]
 
 
@@ -377,6 +386,12 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
             value["ui_acceptance"] = design_checks(context["proposals"], value["decisions"])
         if context.get("vote_results"):
             value["vote_results"] = context["vote_results"]
+        if context.get("resolved_decisions"):
+            for d in context["resolved_decisions"]:
+                if d["stage_id"] == context["stage"] and d["status"] == "delegated":
+                    note = f"团队决定记录（后续用户修改优先）：{d['question']} {d['choice']}，依据：{d['reason']}"
+                    if note not in value["assumptions"]:
+                        value["assumptions"].append(note)
         if context.get("roundtable"):
             value["roundtable_message_ids"] = message_ids(context["roundtable_messages"], context["stage"])
     return value
@@ -630,9 +645,35 @@ def stage_work(store, rid):
     stage_state = state["stages"].get(stage, {})
     epoch = stage_state.get("epoch", 1)
     prefix = f"{stage}:{epoch}"
+    coordinated = state.get("coordinated") and stage in ("requirements", "product")
+    pending = stage_state.get("pending_distribution")
+    if pending:
+        chair = member("coordinator")
+        payload = model_context(state, dict(pending, spec=stage_state.get("human_draft"),
+                                            source=state["source"], history=state["answers"][:-1]), "coordinator")
+        result = operation(store, rid, prefix+":distribute", "collaborate",
+                           lambda: dict(call_model("distribute", payload, chair), summary="已将用户回答和委托事项分发给团队。"), chair)
+        decisions = coordination.distribute(pending, result)
+
+        def publish_decisions(s):
+            answer = s["answers"][pending["index"]]
+            answer.pop("pending_distribution")
+            answer["decisions"] = decisions
+            answer["questions"] = [dict(src, id=("review:" if src["source"] == "R" else "") + src["id"])
+                                   for decision in decisions for src in decision["sources"]]
+            s.setdefault("decision_ledger", []).extend(decisions)
+            s["stages"][stage].pop("pending_distribution")
+        db.change(store, rid, "decisions.distributed", {"stage": stage}, publish_decisions)
+        state = checkpoint(store, rid)
+        stage_state = state["stages"][stage]
     stage_budget = budget(state, stage)
     context = dict(stage=stage, source=state["source"], input_mode=state["input_mode"], baseline=state["spec"], answers=state["answers"],
                    convergence=dict(**stage_budget, autonomous=stage_budget["used"] >= stage_budget["limit"], decisions=[item for item in state.get("decision_ledger", []) if item.get("stage_id")==stage]))
+    if coordinated:
+        if stage_state.get("distributed_repairs"):
+            context["internal_repairs"] = stage_state.get("distributed_repairs", [])
+        context["resolved_decisions"] = [d for d in state.get("decision_ledger", [])
+                                         if d.get("status") in ("answered", "delegated")]
     if stage == "product":
         context["requirements_handoff"] = confirmed_handoff(state)
     if stage == "requirements":
@@ -752,7 +793,7 @@ def stage_work(store, rid):
         requests = remaining_requests(state, stage, draft)
         all_requests = draft.get("decision_requests") or [dict(question=q,category="scope") for q in draft["questions"]]
         ordinary = [request for request in all_requests if request.get("category")=="ordinary"]
-        repeated = bool(all_requests) and not requests and not ordinary
+        repeated = not coordinated and bool(all_requests) and not requests and not ordinary
         user_issues = [issue for issue in review["issues"] if issue["requires_user"]]
         autonomous = stage_budget["used"] >= stage_budget["limit"] or repeated
         records = []
@@ -787,7 +828,28 @@ def stage_work(store, rid):
         normalize_review_issues(review)
         blocked = [issue for issue in review["issues"] if issue["severity"]=="blocking"]
         user_issues = [issue for issue in review["issues"] if issue["requires_user"]]
-        passed = review["passed"] and not blocked and not user_issues and not requests
+        public = []
+        internal = {}
+        if coordinated and not autonomous:
+            context.pop("internal_repairs", None)
+            # The chair needs previously answered topics too, to detect new hard conflicts.
+            raw_requests = draft.get("decision_requests") or [
+                dict(id=f"Q{i}", question=q) for i, q in enumerate(draft["questions"], 1)]
+            candidates = {f"D{i}": q for i, q in enumerate(raw_requests, 1) if q.get("category") != "ordinary"}
+            candidates.update({f"R{i}": q for i, q in enumerate(user_issues, 1)})
+            if candidates:
+                chair = member("coordinator")
+                payload = dict(stage=stage, candidates=candidates, history=context["resolved_decisions"],
+                               answers=context["answers"], source=context["source"], spec=draft["spec"])
+                payload = model_context(state, payload, "coordinator")
+                result = operation(store, rid, f"{prefix}:v{revision}:coordinate", "coordinate",
+                                   lambda: dict(call_model("coordinate", payload, chair), summary="已合并草案与审查意见。"), chair)
+                public, internal = coordination.consolidate(result, candidates, payload["history"])
+                if internal:
+                    context["internal_repairs"] = [dict(item=candidates[k], instruction=v) for k,v in internal.items()]
+            requests = public
+            user_issues = []
+        passed = review["passed"] and not blocked and not user_issues and not requests and not internal
         review["reported_passed"] = review["passed"]
         review["passed"] = passed
         hard = [issue for issue in blocked if issue["id"].startswith(("BASELINE-","SPEC-MISSING","ACCEPTANCE-MISSING","CONTRACT-","AC-"))]
@@ -810,6 +872,11 @@ def stage_work(store, rid):
             s["stages"].setdefault(stage,{}).update(round=revision+1,review=review,draft=draft,questions=questions,
                 discussion=discussion,discussion_notes=list(draft["disagreements"]) if passed else [],epoch=epoch,provisional=final_provisional,unresolved_requests=requests if autonomous else [],
                 ai_decisions=records,budget=stage_budget,hard_conflicts=hard)
+            if coordinated:
+                s["stages"][stage]["coordinator_questions"] = public
+                s["stages"][stage]["internal_repairs"] = context.get("internal_repairs", [])
+                s["stages"][stage]["team_decisions"] = [d for d in context["resolved_decisions"]
+                                                      if d["stage_id"] == stage and d["status"] == "delegated"]
             finished = passed or final_provisional or bool(autonomous and hard) or bool(questions or user_issues) or revision==2
             if finished:
                 for feedback in s["feedback"]:
@@ -828,10 +895,10 @@ def stage_work(store, rid):
         if gaps_ac or (autonomous and hard):
             db.change(store,rid,"interaction.requested",{"reason":"明确约束或程序校验仍冲突，请编辑方案；不会自动追问"},lambda s:s.update(status="needs_resolution"))
             return
-        if revision == 2 and not questions and not user_issues and not blocked:
-            db.change(store,rid,"interaction.requested",{"reason":"审查未通过但没有具体阻断项，自动修订已达上限，请核对审查结果或编辑方案"},lambda s:s.update(status="needs_resolution"))
+        if revision == 2 and not questions and not user_issues:
+            db.change(store,rid,"interaction.requested",{"reason":"自动修订已达上限，请核对审查结果或让团队继续修复"},lambda s:s.update(status="needs_resolution"))
             return
-        if questions or user_issues or revision == 2:
+        if questions or user_issues:
             db.change(store,rid,"interaction.requested",{"reason":"需要回答问题或处理未解决的分歧"},lambda s:s.update(status="needs_input"))
             return
         context["review_feedback"] = review

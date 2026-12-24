@@ -3,6 +3,7 @@ import { recoveryPanel, policyPanel } from "./recovery.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import { icon } from "./icons.js";
 import {
+  answerPayload,
   phases,
   stages,
   stageOf,
@@ -561,7 +562,8 @@ async function submit() {
     if (!task_id) throw Error("请先选择返工任务");
     await api(data.path + "/orchestration-hitl", { task_id, comment: note, action: "request_changes" });
     runningUntil = Date.now() + 15000;
-  } else await command(mode, { note });
+  } else await command(mode, mode === "answer" ? answerPayload(data.run, note, selectedAnswers) : { note });
+  selectedAnswers.clear();
   input.value = "";
   sync();
   dismiss();
@@ -1003,6 +1005,15 @@ const commands = {
     if (input.value.trim() && intent(data.run) === "revise_design")
       throw Error("有尚未发送的详细设计意见，请先发送或清空。");
     return command("start");
+  },
+  repair: async () => {
+    if (input.value.trim()) throw Error("有尚未发送的修改意见，请先发送或清空。");
+    const info = data.run.stages[data.run.stage];
+    const defects = info.review.issues.filter(i => i.severity === "blocking").map(i => i.message);
+    const note = ["保持已确认的业务需求和约束，逐项修复以下审查问题并重新审查。仅在确需业务决策时提问。",
+      ...(defects.length ? defects : [info.review.summary])].filter(Boolean).join("\n");
+    await command("replan", { note });
+    dismiss();
   },
   delegate: () => command("answer", { delegate_input: true }),
   include: () => command("replan", { note: pendingNotes(data.run) }),

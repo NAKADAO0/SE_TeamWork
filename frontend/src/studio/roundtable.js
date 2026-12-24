@@ -74,7 +74,7 @@ function turnBody(entry, lookup) {
   ).join("");
   const details = (out.sections ?? []).map(item => `<h4>${h(item.title)}</h4><p>${h(item.content)}</p>`).join("") +
     section("已确认事实", out.confirmed_facts?.map(item => typeof item === "string" ? item : item.quote)) + section("假设", out.assumptions) +
-    section("依据", out.evidence) + section("风险", out.risks) + section("待确认", out.open_questions ?? out.questions) +
+    section("依据", out.evidence) + section("风险", out.risks) + section("待确认", out.open_questions ?? out.questions?.filter(q => typeof q === "string")) +
     (out.issues ?? []).map(item => `<p>${h(item.message)}</p>`).join("") +
     (out.decisions ?? []).map(item => quote(item.proposal_id, lookup, dispositions[item.disposition] ?? "处理") + paragraphs([item.reason])).join("");
   const text = entry.text ?? "";
@@ -152,7 +152,7 @@ export function resultMarkup(run, stage, info, artifact, answerForm = "", docume
         ${issue.owner === "decision" ? "" : `<details><summary>查看原始依据</summary>${paragraphs(issue.evidence.map(entry => `v${entry.version} · ${entry.id} · ${entry.text}`))}</details>`}</li>`;
     };
     const issueSections = Object.entries({decision: "需要负责人决定", team: "团队可补写", review: "待复查"}).map(([owner, label]) => {
-      if (owner === "decision" && answerForm) return answerForm;
+      if (owner === "decision" && (info.coordinator_questions || answerForm)) return answerForm;
       const items = openIssues.filter(issue => issue.owner === owner);
       return items.length ? `<section class="rt-issue-group" data-owner="${owner}"><h4>${label} <span>${items.length} 项</span></h4><ul>${items.map(issueMarkup).join("")}</ul></section>` : "";
     }).join("");
@@ -179,7 +179,7 @@ export function resultMarkup(run, stage, info, artifact, answerForm = "", docume
     const keywordsHtml = keywords.length
       ? `<section class="rt-keywords"><h4>产品方案关键词（概要设计要点）</h4><div class="rt-keyword-list">${keywords.map(k => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></section>`
       : "";
-    return `<p>${h(proposal.summary)}</p>${keywordsHtml}${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}${stageDocHtml}`;
+    return `<p>${h(proposal.summary)}</p>${keywordsHtml}${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}${stageDocHtml}${answerForm}`;
   }
   return `<p>${h(proposal.summary)}</p>${url ? `<div class="rt-links"><a href="${url}" target="_blank" rel="noopener">打开 Proposal v${h(artifact.version)} ↗</a><a href="${url}&amp;download=true" download>下载 HTML</a></div>` : ""}${proposal.spec ? `<details><summary>查看提案内容</summary>${specMarkup(proposal.spec, stage)}${section("设计假设", proposal.assumptions)}</details>` : ""}`;
 }
@@ -344,7 +344,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     const pending = pendingStageMessages(run, stage);
     el(".rt-approval").textContent = stageDone ? stage === "input" ? "已整理" : "人工已通过" : pending && hasResult ? "有新意见" : verdictNeeded ? "待人工审批" : writable && ["needs_input", "needs_resolution"].includes(run.status) ? "待你补充或决定" : hasResult ? "审查中" : "等待生成";
     const budget = run.stage_budgets?.[stage] ?? info.budget;
-    const canAnswer = stage === "requirements" && inHumanTurn && currentArtifact && info.draft &&
+    const canAnswer = (stage === "requirements" || info.coordinator_questions?.length) && inHumanTurn && currentArtifact && info.draft &&
       (!budget || budget.used < budget.limit);
     const answersMarkup = canAnswer ? questionMarkup(info, currentArtifact.requirements_handoff) : "";
     const preview = el(".rt-preview");
@@ -363,6 +363,7 @@ export function mountRoundtable(root, { post, decide, openDecision, onError }) {
     const humanDecision = ["needs_input", "needs_resolution"].includes(run.status);
     if (humanDecision && reviewable) notes.push("仍有待讨论事项。点击确认会采用当前版本并进入下一阶段，也可以填写建议退回修改。");
     if (pending && hasResult) notes.push("当前版本尚未纳入新的人工发言，请退回修改后再确认。");
+    for (const d of info.team_decisions ?? []) notes.push(`团队决定 · ${d.question} ${d.choice}（${d.reason}）`);
     if (info.provisional) for (const entry of info.ai_decisions ?? []) notes.push(`${entry.question}：${entry.choice}\n${entry.reason} · ${entry.impact}`);
     updateMarkup(el(".rt-review-notes"), paragraphs(notes));
     el("[data-reject]").disabled = busy || !reviewable;

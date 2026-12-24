@@ -1,3 +1,4 @@
+import { repairPending } from "../shared/review.js";
 import { architectureMarkup, architectureTaskBoard, architectureFinalMarkup } from "./architecture.js";
 import { bindDecisionAnswers, readDecisionAnswer } from "./content.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
@@ -1046,7 +1047,11 @@ function renderStageActions() {
     front &&
     !["running", "pausing", "confirming"].includes(liveRun.status)
   ) {
-    revisionToolsHtml += `<details class="stage-revise-details" ${current && viewed.status === "needs_input" && selectedStage !== "architecture" ? "open" : ""}><summary>${current && viewed.status === "needs_input" ? "回答问题并重新审查" : "请求修订本阶段"}</summary><p class="muted">本阶段及下游结果将失效，历史记录保留。不会自动改变需求范围。</p><label for="answer">回答或修改原因</label><textarea id="answer" rows="3" maxlength="12000"></textarea><details><summary>直接编辑规格 JSON（可选）</summary><p class="muted">提交内容视为你明确提出的基线变更，仍需重新审查与确认。</p><textarea id="edited-spec" rows="8" aria-label="修改后的规格 JSON"></textarea></details><div class="actions"><button data-replan>提交并重新审查</button>${current && viewed.status === "needs_input" && !stageInfo().questions?.length && !stageInfo().review?.issues?.some((i) => i.requires_user) ? "<button data-accept-risk>明确接受当前风险</button>" : ""}</div></details>`;
+    const repairing = current && repairPending(viewed);
+    const answering = current && viewed.status === "needs_input" && !repairing;
+    const canAcceptRisk = repairing && !stageInfo().hard_conflicts?.length &&
+      stageInfo().review.issues.some(i => i.severity === "blocking");
+    revisionToolsHtml += `<details class="stage-revise-details" ${answering && selectedStage !== "architecture" ? "open" : ""}><summary>${answering ? "回答问题并重新审查" : "请求修订本阶段"}</summary><p class="muted">本阶段及下游结果将失效，历史记录保留。不会自动改变需求范围。</p><label for="answer">回答或修改原因</label><textarea id="answer" rows="3" maxlength="12000"></textarea><details><summary>直接编辑规格 JSON（可选）</summary><p class="muted">提交内容视为你明确提出的基线变更，仍需重新审查与确认。</p><textarea id="edited-spec" rows="8" aria-label="修改后的规格 JSON"></textarea></details><div class="actions"><button data-replan>提交并重新审查</button>${canAcceptRisk ? "<button data-accept-risk>明确接受当前风险</button>" : ""}</div></details>`;
   }
   if (
     !skipArchDiscussionFooter &&
@@ -1581,7 +1586,7 @@ $("stage-actions").onclick = (e) => {
     notice("修改后的规格不是有效 JSON。");
     return;
   }
-  command(liveRun.status === "needs_input" ? "answer" : "replan", {
+  command(liveRun.status === "needs_input" && !repairPending(liveRun) ? "answer" : "replan", {
     note,
     target_stage: selectedStage,
     ...(spec ? { spec } : {}),

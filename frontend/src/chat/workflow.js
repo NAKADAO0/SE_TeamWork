@@ -1,3 +1,5 @@
+import { repairPending } from "../shared/review.js";
+
 export const phases = [
   {
     name: "需求与设计",
@@ -72,6 +74,7 @@ export function intent(run, execution) {
     !run.plan_ref
   )
     return "revise_design";
+  if (repairPending(run)) return "replan";
   if (run.status === "needs_input") {
     const b = run.stages[run.stage]?.budget;
     return b && b.used >= b.limit ? "extend_clarification" : "answer";
@@ -144,3 +147,19 @@ export function layers(tasks) {
   return rows;
 }
 export const projectName = (value) => (typeof value === "object" ? value?.name : value);
+
+// Only bind exact, unedited button selections. Free text goes to the coordinator.
+export function answerPayload(run, note, selections) {
+  const questions = run.stages[run.stage]?.coordinator_questions;
+  if (!questions?.length || !selections.size) return { note };
+  const rows = [...selections].sort(([a], [b]) => Number(a) - Number(b));
+  if (rows.map(([, text]) => text).join("\n") !== note) return { note };
+  const answers = [];
+  for (const [index, text] of rows) {
+    const q = questions[index];
+    const option = q?.options.find(o => q.question + " " + o.label === text);
+    if (!option) return { note };
+    answers.push({ question_id: q.id, selected: option.label });
+  }
+  return { note, answers };
+}
