@@ -221,7 +221,7 @@ class EndToEndWorkflowTests(unittest.TestCase):
 
             legacy = client.get("/workspace.html?api=http", follow_redirects=False)
             self.assertEqual(legacy.status_code, 307)
-            self.assertEqual(legacy.headers["location"], "/frontend/?api=http")
+            self.assertEqual(legacy.headers["location"], "/frontend/chat.html?api=http")
             for route in ("/", "/frontend/", "/frontend/src/main.js", "/frontend/src/workspace.css"):
                 self.assertEqual(client.get(route).headers["cache-control"], "no-cache")
 
