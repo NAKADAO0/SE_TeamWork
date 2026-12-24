@@ -1,4 +1,5 @@
 """生成主流程：预检 → 调用 → 校验 → 最多一次修复 → 返回四种状态之一。"""
+from copy import copy
 import hashlib
 import os
 import json
@@ -8,7 +9,7 @@ import uuid
 from . import fields as F
 from .models import GenerationResult, PlanIssue, ProviderError, Trace
 from .prompt import PROMPT_VERSION, build_messages, build_repair_messages
-from .providers import Provider
+from .providers import HttpProvider, Provider
 from .rules import errors, precheck, validate
 from .workstreams import validate_traceability, validate_workstreams
 
@@ -239,11 +240,32 @@ def generate(
 
     messages = build_messages(spec, template, config, proposal_handoff)
 
+    # 单 PM 输出完整任务图。只给本次规划扩容，不改变共享模型或用户显式设置的上限。
+    auto_limit = isinstance(provider, HttpProvider) and provider.default_token_limit
+    if auto_limit:
+        provider = copy(provider)
+        provider.max_tokens = 16384
+
+    def complete_plan(prompt):
+        for attempt in range(2):
+            trace.attempts += 1
+            try:
+                return provider.complete(prompt)
+            except ProviderError as exc:
+                if attempt or "finish_reason=length" not in str(exc):
+                    raise
+                if auto_limit:
+                    provider.max_tokens = 32768
+                prompt = [*prompt, {"role": "user", "content": (
+                    "上次输出超长被截断。请从头输出完整紧凑的 JSON，不要续写。"
+                    "省略排版空白，精简描述、理由和重复说明，保留所有必填字段、需求覆盖、"
+                    "文件归属、验收条件、依赖关系及工作包引用。不要复述输入材料。"
+                )}]
+
     # 2. 首次调用
     try:
-        raw = previous_output if previous_output is not None else provider.complete(messages)
+        raw = previous_output if previous_output is not None else complete_plan(messages)
     except ProviderError as e:
-        trace.attempts = 1
         trace.latency_ms = int((time.time() - started) * 1000)
         return GenerationResult("failed", issues=[PlanIssue("E900", "error", str(e))], trace=trace)
 
@@ -316,7 +338,6 @@ def generate(
                 issues.append(PlanIssue("E_WORKSTREAMS", "error", str(exc), field_path="workstreams"))
         return plan, issues
 
-    trace.attempts = int(previous_output is None)
     plan, issues = inspect_output(raw)
     if previous_output is not None and errors(issues):
         return GenerationResult("invalid_output", issues=issues, trace=trace, rejected_output=raw)
@@ -325,8 +346,7 @@ def generate(
     if errors(issues):
         messages = build_repair_messages(spec, template, config, raw, errors(issues), proposal_handoff)
         try:
-            raw2 = provider.complete(messages)
-            trace.attempts = 2
+            raw2 = complete_plan(messages)
         except ProviderError as e:
             trace.latency_ms = int((time.time() - started) * 1000)
             return GenerationResult(

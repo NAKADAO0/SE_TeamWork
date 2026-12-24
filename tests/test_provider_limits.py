@@ -132,5 +132,52 @@ class JsonExtractionTest(unittest.TestCase):
         self.assertEqual(extract_json('说明：{"a": 1'), '{"a": 1')
 
 
+class PlanningLimitTest(unittest.TestCase):
+    def run_plan(self, outputs, limit=None):
+        from pathlib import Path
+        from backend.app.planner.service import generate
+
+        fixtures = Path(__file__).resolve().parents[1] / "backend/tests/fixtures"
+        spec = json.loads((fixtures / "spec_chat.json").read_text())
+        requests = []
+
+        def respond(request, timeout=None):
+            requests.append(json.loads(request.data))
+            name = outputs[len(requests)-1]
+            if name == "timeout":
+                raise TimeoutError("timeout")
+            payload = (_completion("{", "length") if name == "length" else
+                       _completion((fixtures / name).read_text()))
+            return _Response(json.dumps(payload).encode())
+
+        with patch.dict(os.environ, {"PM_MAX_TOKENS": limit or ""}), patch(
+            "urllib.request.urlopen", side_effect=respond
+        ):
+            provider = HttpProvider("https://model.invalid", "key", "model")
+            result = generate(spec, {"allowed_roles": ["backend", "frontend", "qa"],
+                                     "require_verification": True}, {"max_concurrency": 2}, provider)
+            self.assertEqual(provider.max_tokens, int(limit or 8192))
+            self.assertEqual(result.trace.attempts, len(requests))
+        return result, requests
+
+    def test_truncated_plan_and_repair(self):
+        for outputs, limits in [
+            (["length", "good_plan.json"], [16384, 32768]),
+            (["bad_plan.json", "length", "good_plan.json"], [16384, 16384, 32768]),
+        ]:
+            result, requests = self.run_plan(outputs)
+            self.assertEqual(result.status, "ok", result.issues)
+            self.assertEqual([r["max_tokens"] for r in requests], limits)
+            self.assertIn("完整紧凑", requests[-1]["messages"][-1]["content"])
+
+    def test_bounded_retry_and_explicit_limit(self):
+        result, requests = self.run_plan(["length", "length"], "12000")
+        self.assertEqual(result.status, "failed")
+        self.assertEqual([r["max_tokens"] for r in requests], [12000, 12000])
+        result, requests = self.run_plan(["timeout"])
+        self.assertEqual(result.status, "failed")
+        self.assertEqual(len(requests), 1)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

@@ -30,7 +30,7 @@ class Trace:
     mode: str = "offline_rule"          # live_llm / offline_rule / fixture_replay
     model: str = ""
     prompt_version: str = "p1"
-    attempts: int = 0                   # 1 = 首次成功；2 = 用过一次修复
+    attempts: int = 0                   # 实际调用次数，含截断重试与校验修复
     latency_ms: int = 0
     tokens: int = 0
     trace_id: str = ""

@@ -27,7 +27,7 @@ class Provider(Protocol):
     def complete(self, messages: list[dict]) -> str: ...
 
 
-def _env_int(name: str, default: int) -> int:
+def _env_int(name: str, default: int | None) -> int | None:
     """读取正整数环境变量；缺省或非法时回退默认值。"""
     raw = os.environ.get(name, "").strip()
     if not raw:
@@ -94,7 +94,9 @@ class HttpProvider:
         self.timeout = timeout
         self._usage_local = threading.local()
         # 显式声明输出上限：不传时由服务端默认值决定，长 JSON 容易被静默截断。
-        self.max_tokens = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", 8192)
+        configured = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", None)
+        self.default_token_limit = configured is None
+        self.max_tokens = 8192 if configured is None else configured
 
     @classmethod
     def from_env(cls) -> "Provider":
