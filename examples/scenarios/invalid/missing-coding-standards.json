@@ -1,0 +1,34 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "SCENARIO-INVALID-MISSING-STANDARDS",
+  "version": 1,
+  "title": "缺少编码规范的无效样例",
+  "project_type": "greenfield",
+  "background": {"summary": "用于验证必填字段校验。", "goals": ["验证 missing coding_standards"]},
+  "business_logic": "创建订单并保存，创建后可以查询。",
+  "business_rules": [
+    {
+      "id": "BR-1",
+      "title": "规则",
+      "statement": "订单必须保存。",
+      "acceptance": "保存后可查询。",
+      "priority": "P0",
+      "category": "invariant",
+      "requirement_ids": ["R1"]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "title": "保存订单",
+      "goal": "创建订单",
+      "acceptance": "创建后可以查询",
+      "category": "functional",
+      "priority": "P0",
+      "business_rule_ids": ["BR-1"]
+    }
+  ],
+  "constraints": [{"id": "C1", "category": "stack", "detail": "Python", "status": "specified"}],
+  "target_stack": {"language": "Python", "platform": "web"},
+  "delivery": {"artifacts": ["源码"], "test_strategy": "pytest"}
+}

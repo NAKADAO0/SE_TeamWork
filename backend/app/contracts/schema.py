@@ -21,6 +21,7 @@ from .models import (
     ValidationReport,
     WorkflowTemplate,
 )
+from .scenario import ScenarioInput
 
 CONTRACT_MODELS: dict[str, type] = {
     "design_spec": DesignSpec,
@@ -28,6 +29,7 @@ CONTRACT_MODELS: dict[str, type] = {
     "task_plan": TaskPlan,
     "execution_plan": ExecutionPlan,
     "validation_report": ValidationReport,
+    "scenario_input": ScenarioInput,
 }
 
 SCHEMA_DIR = Path(__file__).resolve().parent / "schema"
