@@ -121,9 +121,9 @@ function history(run, stage, info, active) {
   );
 }
 function issues(info) {
-  const requests = (info.draft?.decision_requests || []).filter(q => info.questions?.includes(q.question));
+  const requests = info.coordinator_questions ?? (info.draft?.decision_requests || []).filter(q => info.questions?.includes(q.question));
   const reviewIssues = info.review?.issues || [];
-  for (const issue of reviewIssues.filter(i => i.requires_user && i.question)) {
+  if (!info.coordinator_questions) for (const issue of reviewIssues.filter(i => i.requires_user && i.question)) {
     if (!requests.some(q => q.question === issue.question)) requests.push(issue);
   }
   const list = [
@@ -136,10 +136,14 @@ function issues(info) {
   ];
   if (info.draft?.clarification) requests.push(info.draft.clarification);
   const blocks = requests.map(
-    (q) => `<div><b>${h(q.question)}</b><p>${h([q.recommendation, q.impact].filter(Boolean).join("\n"))}</p>
+    (q) => `<div><b>${h(q.question)}</b><p>${h([q.new_conflict, q.recommendation, q.impact].filter(Boolean).join("\n"))}</p>
       ${(q.options || []).map((o) => `<button data-answer="${h(q.question + " " + o.label)}" title="${h(o.description)}">${h(o.label)}</button>`).join("")}</div>`,
   );
-  for (const q of list) if (!requests.some((r) => r.question === q)) blocks.push(`<div>${h(q)}</div>`);
+  if (!info.coordinator_questions) for (const q of list) if (!requests.some((r) => r.question === q)) blocks.push(`<div>${h(q)}</div>`);
+  if (info.coordinator_questions?.length)
+    blocks.unshift("<b>协调 Agent · 需要你决定</b><p>只需回答你关心的问题，提交后其余由团队决定并说明理由。</p>");
+  if (info.team_decisions?.length)
+    blocks.push(`<details><summary>团队决定与理由</summary>${info.team_decisions.map(d => `<p>${h(d.question)} ${h(d.choice)} · ${h(d.reason)}</p>`).join("")}</details>`);
   const repairs = reviewIssues.filter(i => !i.requires_user && i.severity === "blocking");
   if (repairs.length)
     blocks.push(`<details data-key="repairs" ${blocks.length ? "" : "open"}><summary>团队待修复（${repairs.length} 项，无需回答）</summary>${repairs.map(i => `<p>${h(i.message)}</p>`).join("")}</details>`);

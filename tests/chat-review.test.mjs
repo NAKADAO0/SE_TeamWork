@@ -26,3 +26,15 @@ test("业务决策和技术修订分开展示", () => {
   assert.match(thread(data), /data-answer="支持离线吗？ 支持".*团队待修复/s);
   assert.doesNotMatch(gate(data), /data-do="repair"/);
 });
+
+test("协调后的问题只出现一次，原始意见保留在审查记录", () => {
+  const data = review("needs_input", [{ requires_user: true, question: "旧问法", message: "内部字段" }]);
+  Object.assign(data.run.stages.architecture, {
+    questions: ["平台选哪个？"],
+    coordinator_questions: [{ question: "平台选哪个？", options: [{ label: "Web" }] }],
+  });
+  const html = thread(data);
+  assert.equal(html.match(/<b>平台选哪个？<\/b>/g).length, 1);
+  assert.doesNotMatch(html, /旧问法|内部字段/);
+  assert.match(html, /其余由团队决定/);
+});

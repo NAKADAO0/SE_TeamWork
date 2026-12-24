@@ -170,7 +170,7 @@ export function collectSpec(root, base) {
   return result;
 }
 export function questionMarkup(info, handoff) {
-  const requests = handoff ? handoff.open_issues.filter(issue => issue.owner === "decision") : info.draft?.decision_requests?.length
+  const requests = info.coordinator_questions ?? (handoff ? handoff.open_issues.filter(issue => issue.owner === "decision") : info.draft?.decision_requests?.length
     ? info.draft.decision_requests.filter(
         (request) =>
           !info.questions || info.questions.includes(request.question),
@@ -179,9 +179,9 @@ export function questionMarkup(info, handoff) {
         id: "Q" + (index + 1),
         question,
         options: [],
-      }));
+      })));
   if (!requests.length) return "";
-  return `<section class="decision-questions"><h3>需要你决定</h3><p class="muted">选择建议或填写回答。提交后将修订提案并重新审查。</p>${requests.map((request) => `<article class="decision-question" data-question="${h(request.id)}"><strong>${h(request.question)}</strong>${request.recommendation ? `<p>AI 建议：${h(request.recommendation)}</p>` : ""}${request.impact ? `<p class="muted">影响：${h(request.impact)}</p>` : ""}<div class="decision-options">${(request.options ?? []).map((option, index) => `<button type="button" data-answer-option="${index}" data-answer-label="${h(option.label)}" aria-pressed="false" title="${h(option.description)}">${h(option.label)}</button>`).join("")}</div><textarea data-answer-free rows="2" aria-label="${h(request.question)}" placeholder="也可以输入自己的选择、约束或补充说明"></textarea></article>`).join("")}<button class="primary" data-submit-answers>提交回答并重新审查</button></section>`;
+  return `<section class="decision-questions"><h3>需要你决定</h3><p class="muted">选择建议或填写回答。${info.coordinator_questions ? "未回答的问题由团队决定并说明理由。" : ""}提交后将修订提案并重新审查。</p>${requests.map((request) => `<article class="decision-question" data-question="${h(request.id)}"><strong>${h(request.question)}</strong>${request.new_conflict ? `<p>${h(request.new_conflict)}</p>` : ""}${request.recommendation ? `<p>AI 建议：${h(request.recommendation)}</p>` : ""}${request.impact ? `<p class="muted">影响：${h(request.impact)}</p>` : ""}<div class="decision-options">${(request.options ?? []).map((option, index) => `<button type="button" data-answer-option="${index}" data-answer-label="${h(option.label)}" aria-pressed="false" title="${h(option.description)}">${h(option.label)}</button>`).join("")}</div><textarea data-answer-free rows="2" aria-label="${h(request.question)}" placeholder="也可以输入自己的选择、约束或补充说明"></textarea></article>`).join("")}<button class="primary" data-submit-answers>提交回答并重新审查</button></section>`;
 }
 
 export function readDecisionAnswer(question) {
