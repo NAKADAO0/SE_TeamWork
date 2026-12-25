@@ -585,7 +585,11 @@ class ExecutionCore:
                         if (state['design'].get('engineering_v2') or (backend == 'fastapi' and 'qa_budget' in state['options'])
                                 or (backend == 'windows-desktop' and state['options'].get('recovery'))):
                             deps = self._deps(state)
+                            from . import arbitration
+                            evidence = recovery.history(self,rid)
                             for key in _affected_checks(state['plan'], deps, set(updates['lanes'])):
+                                if arbitration.pending(evidence, key) and key not in updates['lanes']:
+                                    continue
                                 if state['lanes'].get(key, {}).get('status') in ('merged','awaiting_approval'):
                                     updates['lanes'][key] = dict(state['lanes'][key], status='pending', tasks=[])
                     if snap.values['options'].get('recovery') and not pending and any(
@@ -1342,6 +1346,10 @@ class ExecutionCore:
         callback = lambda kind, data: self.emit(rid, kind, dict(data, workstream_id=lane['id']))
         revision=None
         guarded=s['options'].get('recovery')
+        from . import arbitration
+        conflict = arbitration.check_lane(self,s,sandbox) if guarded else None
+        if conflict:
+            s = dict(s,error='契约冲突，等待人工裁决')
         policy_result = None
         if s['options'].get('baseline', {}).get('files'):
             errors = gates.inspect_files(sandbox.root, s['design'], s['options'], final=False)
@@ -1547,7 +1555,10 @@ class ExecutionCore:
             else:
                 commit = sandbox.commit('Verified workstream ' + lane['id'])
         if guarded and status!='passed':
-            if result.get('policy_violations'):
+            if conflict:
+                category,owner='contract','架构'
+                result.update(reason_code='contract_conflict', conflict_id=conflict['conflict_id'])
+            elif result.get('policy_violations'):
                 category,owner='code','DEV'
             else:
                 category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
@@ -1558,7 +1569,7 @@ class ExecutionCore:
             from . import debug_agent
             err_text = ((result.get('stderr') or '') + '\n' + (result.get('stdout') or '')).strip()
             is_approval_wait = ('高风险操作等待用户审批' in err_text) and not result.get('policy_violations')
-            if not is_approval_wait and int(after_debug) < debug_agent.max_rounds() and debug_agent.should_auto_invoke(self, rid, lane['id'], category, lane['allowed_files']):
+            if not conflict and category not in ('contract','billing') and not is_approval_wait and int(after_debug) < debug_agent.max_rounds() and debug_agent.should_auto_invoke(self, rid, lane['id'], category, lane['allowed_files']):
                 protected = sorted(
                     set((s['options'].get('baseline') or {}).get('files', {}).keys())
                     | {p for t in lane.get('tasks', []) for p in (t.get('test_files') or [])}
@@ -1598,6 +1609,8 @@ class ExecutionCore:
                 owner=owner,category=category,route=route,diagnostics=result['diagnostics'],attempt=s['retry_count']+1,
                 reason=(result.get('stderr') or result.get('stdout') or '')[-900:]))
         if status=='passed':
+            if guarded and doc and s['options'].get('arbitration_enabled'):
+                arbitration.observe(self,rid,lane['id'],s['options']['acceptance_digest'],'','',None)
             self._step(s,'commit','done',commit)
         self.emit(rid, 'diff.updated', dict(workstream_id=lane['id'], files_diff=diff))
         self.emit(rid, 'node.status', dict(node='gate_node', workstream_id=lane['id'], status=status, test_summary=result))
@@ -1943,13 +1956,20 @@ class ExecutionCore:
         finally:
             lock.release()
 
-    def hitl(self, rid, task_id, file_path='', edited_code=None, comment='', line_number=1, recheck=False, checkpoint=None):
+    def hitl(self, rid, task_id, file_path='', edited_code=None, comment='', line_number=1, recheck=False, checkpoint=None, arbitration_body=None):
         with self.guard:
             lock = self.locks.setdefault(rid, threading.Lock())
         if not lock.acquire(blocking=False):
             raise ValueError('运行中不能修改文件，请等待门禁暂停')
         try:
             state = self.read(rid)
+            from . import arbitration
+            if arbitration_body:
+                for event in state.get('recovery_log', []):
+                    if (event['kind']=='arbitration_decision' and event['lane']==arbitration_body.get('lane')
+                            and event['conflict_id']==arbitration_body.get('conflict_id')
+                            and event['acceptance_digest']==arbitration_body.get('acceptance_digest')):
+                        return dict(status='already_decided', decision=event)
             if edited_code is not None and file_path in state["options"].get("baseline", {}).get("files", {}):
                 raise ValueError("已冻结的契约和独立 QA 文件必须通过新版本修改")
             if state['options'].get('recovery') and checkpoint:
@@ -1968,6 +1988,15 @@ class ExecutionCore:
             lane = next((w for w in state['plan']['workstreams'] if task_id in w['task_ids']), None)
             if not lane or state['lanes'].get(lane['id'], {}).get('sandbox', {}).get('isolation') == 'base':
                 raise ValueError('任务不存在或属于冻结基座')
+            opened = arbitration.pending(state.get('recovery_log', []), lane['id'])
+            if opened or arbitration_body:
+                if not arbitration_body or arbitration_body.get('lane')!=lane['id'] or not recheck or edited_code is not None:
+                    raise ValueError('请先处理契约冲突')
+                box = self.workspace(rid).worktree(lane['id'])
+                arbitration.validate(state, opened, arbitration_body, arbitration.source_revision(box))
+                if arbitration_body['action']=='request_baseline_revision':
+                    return dict(status='revision_requested',
+                                decision=arbitration.save(self,rid,opened,arbitration_body))
             if state.get('status') == 'paused' and (
                     not state['options'].get('recovery') or edited_code is None
                     or state['lanes'].get(lane['id'], {}).get('status') != 'merged'):
@@ -2002,6 +2031,8 @@ class ExecutionCore:
             if state['options'].get('recovery'):
                 recovery.record(self,rid,lane['id'],'takeover',state['checkpoint_id'],dict(
                     task=task_id,file=file_path,edited=edited_code is not None,comment=comment[:600],recheck=recheck))
+            if arbitration_body:
+                arbitration.save(self,rid,opened,arbitration_body)
             return dict(status='ready_to_resume', workstream_id=lane['id'])
         finally:
             lock.release()

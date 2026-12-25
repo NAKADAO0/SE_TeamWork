@@ -6,6 +6,8 @@ const escape = (v) =>
     .replaceAll('"', "&quot;");
 const pretty = (v) => escape(JSON.stringify(v, null, 2));
 const names = {
+  arbitration_open: "契约冲突",
+  arbitration_decision: "契约裁决",
   agent: "Agent 决策",
   test_change: "用例变更",
   patch_review: "修复审查",
@@ -231,6 +233,49 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
       `<h3>接管任务</h3><select aria-label="选择任务" id="rc-task">${tasks.map(({ l, t }, i) => `<option value="${i}">${escape(l.id + " · " + t.title)}</option>`).join("")}</select><div id="rc-slot"></div>`;
     const render = () => {
       const { l, t } = tasks[Number(find("task").value)];
+      const arb = events.filter(e => e.lane === l.id &&
+        ["arbitration_open", "arbitration_decision"].includes(e.kind)).at(-1);
+      if (arb && arb.action !== "recheck") {
+        const evidence = arb.evidence;
+        const slot = find("slot");
+        slot.innerHTML = "<h3>契约冲突</h3><p></p>";
+        slot.querySelector("p").textContent = [
+          l.id, "版本 " + evidence.version, JSON.stringify(evidence.condition),
+          evidence.contract_location + " 要求 " + evidence.contract_expected,
+          evidence.test_location + " 要求 " + evidence.test_expected,
+          "基线 " + arb.acceptance_digest, "源码 " + arb.revision,
+        ].join(" ｜ ");
+        if (arb.action === "request_baseline_revision") {
+          slot.append("已申请修订。请在关联的新运行中修订并确认基线。");
+          const create = document.createElement("button");
+          create.textContent = "创建关联运行";
+          create.onclick = async () => {
+            create.disabled = true;
+            try {
+              const child = await api(path + "/rerun-execution", {});
+              location.assign(location.pathname + "?run=" + encodeURIComponent(child.id));
+            } catch (error) {
+              create.disabled = false;
+              box.querySelector('[role="alert"]').textContent = error.message;
+            }
+          };
+          slot.append(create);
+          return;
+        }
+        const reason = document.createElement("textarea");
+        reason.placeholder = "填写裁决理由";
+        slot.append(reason);
+        for (const [action, label] of [["recheck","误报，重新验证"], ["request_baseline_revision","申请修订基线"]]) {
+          const btn = document.createElement("button");
+          btn.textContent = label;
+          btn.onclick = () => submit("arbitration-decision", {
+            action, reason: reason.value.trim(), task_id: t.id, lane: l.id,
+            acceptance_digest: arb.acceptance_digest, conflict_id: arb.conflict_id, revision: arb.revision,
+          });
+          slot.append(btn);
+        }
+        return;
+      }
       const files = t.files_diff || [];
       const review = events
         .filter((e) => e.lane === l.id && e.kind === "review")

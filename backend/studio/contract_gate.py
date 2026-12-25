@@ -127,6 +127,7 @@ def audit(doc, stage, value, *, provider=None, subset=None):
                 answers = answers.get("rows")
             if not isinstance(answers, list):
                 raise ValueError("rows not a list")
+            batch = {}
             for item in answers:
                 if isinstance(item, (list, tuple)) and len(item) == 3:
                     key, ok, note = item
@@ -137,13 +138,20 @@ def audit(doc, stage, value, *, provider=None, subset=None):
                 else:
                     continue
                 if isinstance(key, str) and key in ids and type(ok) is bool and isinstance(note, str) and note.strip():
-                    verdicts[key] = (ok, note.strip())
+                    if key in batch:
+                        raise ValueError("duplicate ac_id")
+                    batch[key] = (ok, note.strip())
+                else:
+                    raise ValueError("invalid verdict")
+            verdicts.update(batch)
             if set(verdicts) == ids:
                 break
         except (TypeError, ValueError) as exc:
             print(f"[contract_gate.audit] attempt {attempt+1} parse issue: {exc}; raw head={str(raw)[:240]!r}")
         missing = sorted(ids - set(verdicts))
         messages.append(dict(role="user", content="格式不正确或缺少条目，请严格返回含 rows 数组的 JSON 对象，每项为 [ac_id, true/false, 证据]，补齐：" + ",".join(missing)))
+    if set(verdicts) != ids:
+        verdicts.clear()
     from collections import Counter
     repeated = Counter(cited_text(data, note) for ok, note in verdicts.values() if ok)
     sources = tuple(_source_texts(data))

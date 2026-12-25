@@ -17,7 +17,7 @@ from .execution_core import ExecutionCore
 from .sandbox import verification_command, PreviewManager
 from .documents import _load_plan_bundle
 from .release import approved_commit, candidate_archive
-from . import storage, chat_models, chat_guard
+from . import storage, chat_models, chat_guard, arbitration
 
 _init_lock = threading.Lock()
 
@@ -371,6 +371,11 @@ def execution_router(store):
         if not plan:
             raise HTTPException(409, '缺少已确认任务计划')
         from . import contract_gate as cg
+        if state.get('baseline_revision'):
+            rules = state.get('project_rules') or {}
+            if (rules.get('status')!='frozen' or not (rules.get('frozen_by') or {}).get('reviewer')
+                    or rules.get('digest')==state['baseline_revision']['previous_digest']):
+                raise HTTPException(409,'请在新运行中修订基线，由负责人确认并重新冻结')
         doc = (state.get("project_rules") or {}).get("structured")
         reviews = state.get("contract_reviews", {})
         if doc:
@@ -465,6 +470,8 @@ def execution_router(store):
             if options.get('milestones'):
                 deps = options.get('flow',{}).get('deps') or engine.validate(state['detailed_design'],plan)
                 compile_stages(state['detailed_design'],plan,deps,options['milestones'],options['baseline']['required'])
+        except arbitration.Blocked as exc:
+            raise HTTPException(409, dict(reason_code='contract_conflict',conflicts=exc.conflicts)) from exc
         except ValueError as exc:
             raise HTTPException(422, '蓝图执行配置不合法：'+str(exc)) from exc
         if not options.get('verify_command'):
@@ -527,6 +534,23 @@ def execution_router(store):
         # Prompt and context are bounded and contain no server credential values.
         return dict(state=state, checkpoints=engine.history(rid))
 
+    @router.post('/arbitration-decision')
+    def arbitrate(rid:str, body:dict, request:Request, background:BackgroundTasks):
+        from .iteration_api import require_local
+        require_local(request)
+        if (not chat_enabled() or not request.headers.get('origin')
+                or request.client.host not in ('127.0.0.1','::1','testclient')):
+            raise HTTPException(403,'请在本机工作台裁决')
+        engine = core(rid)
+        try:
+            outcome = engine.hitl(rid,body.get('task_id'),recheck=True,
+                                  checkpoint=body.get('checkpoint'),arbitration_body=body)
+        except ValueError as exc:
+            raise HTTPException(409,str(exc)) from exc
+        if outcome['status']=='ready_to_resume':
+            background.add_task(engine.execute,rid)
+        return outcome
+
     @router.post('/recovery-decision')
     def decide(rid:str, body:dict, request:Request, background:BackgroundTasks):
         import sqlite3
@@ -577,6 +601,13 @@ def execution_router(store):
             allowed_files = ctx['allowed_files']
         ws = engine.workspace(rid)
         target_lane = ctx['lane_id']
+        from . import recovery
+        events = recovery.history(engine,rid)
+        lanes = {e['lane'] for e in events}
+        if any(arbitration.pending(events, key) for key in lanes):
+            raise HTTPException(409,'契约冲突等待裁决，禁止手动修复')
+        if recovery.classify(ctx.get('error_detail') or '')[0] in ('billing','contract') or '高风险操作等待用户审批' in str(ctx.get('error_detail')):
+            raise HTTPException(409,'请先处理计费、契约或审批问题')
         workdir = ws.root
         if target_lane and target_lane != 'integration':
             try:

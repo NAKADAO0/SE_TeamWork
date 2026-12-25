@@ -212,6 +212,11 @@ async function api(path, body, optional = false, plain = false, method = "POST",
   if (!res.ok) {
     if (optional && res.status === 404) return null;
     const detail = (await res.json().catch(() => ({}))).detail;
+    if (detail?.reason_code === "contract_conflict") {
+      throw Error("执行前发现契约冲突，请修订并重新冻结。 " + detail.conflicts.map(
+        c => c.lane + " · " + c.contract_location + " 要求 " + c.contract_expected +
+          "，" + c.test_location + " 要求 " + c.test_expected).join("；"));
+    }
     throw Error(
       Array.isArray(detail)
         ? detail.map((i) => i.msg).join(" · ")

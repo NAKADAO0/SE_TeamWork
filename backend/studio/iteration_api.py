@@ -182,6 +182,15 @@ def iteration_router(store, adapter):
             'feedback', 'decision_ledger', 'stage_budgets',
         )
         state = {key: copy.deepcopy(parent[key]) for key in reuse_keys if key in parent}
+        from . import recovery
+        revisions = [e for e in recovery.history(engine,rid)
+                     if e['kind']=='arbitration_decision' and e.get('action')=='request_baseline_revision']
+        if revisions:
+            rules = copy.deepcopy(parent.get('project_rules') or {})
+            rules.pop('frozen_by', None)
+            state['project_rules'] = dict(rules,status='draft',revision=int(rules.get('revision') or 1)+1)
+            state['baseline_revision'] = dict(parent=rid, previous_digest=rules.get('digest'),
+                conflicts=[e['conflict_id'] for e in revisions], reasons=[e['reason'] for e in revisions])
         if parent.get('project_template'):
             tpl = copy.deepcopy(parent['project_template'])
             tpl['status'] = 'draft'
