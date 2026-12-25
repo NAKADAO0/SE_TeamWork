@@ -434,6 +434,9 @@ class CodexProvider:
             keep = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
                     "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
                     "PROGRAMFILES(X86)", "CODEX_HOME", "LANG", "SYSTEMDRIVE", "USERNAME"}
+            # Transport belongs to the host CLI. Do not pass proxy settings to project commands.
+            keep.update({"HTTPS_PROXY", "HTTP_PROXY", "WSS_PROXY", "NO_PROXY"})
+            cmd += ["-c", 'shell_environment_policy.exclude=["*PROXY","*proxy"]']
             env = {k: v for k, v in os.environ.items() if k.upper() in keep}
         else:
             cmd += ["read-only", "-c", "features.shell_tool=false"]

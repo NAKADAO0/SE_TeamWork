@@ -116,3 +116,17 @@ def test_first_qa_failure_debug_then_reaudit(tmp_path, monkeypatch):
                                     debug_core=Mock(), debug_run_id="run")
     assert "== 201" in files[0]["content"]
     assert events == ["generate", "audit", "debug", "audit"]
+
+
+def test_debug_transport_isolated(tmp_path, monkeypatch):
+    monkeypatch.setenv("HTTPS_PROXY", "http://localhost:8123")
+    monkeypatch.setenv("PM_API_KEY", "fake")
+    def run(cmd, **kw):
+        assert kw["env"]["HTTPS_PROXY"] == "http://localhost:8123"
+        assert "PM_API_KEY" not in kw["env"]
+        assert "sandbox_workspace_write.network_access=false" in cmd
+        assert any(arg.startswith("shell_environment_policy.exclude=") for arg in cmd)
+        Path(cmd[-2]).write_text("ok", encoding="utf8")
+        return CompletedProcess(cmd, 0, "", "")
+    with patch("subprocess.run", run):
+        assert CodexProvider("", "codex", 30).complete([], debug_workspace=str(tmp_path)) == "ok"
