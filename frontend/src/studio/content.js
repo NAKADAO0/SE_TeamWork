@@ -60,7 +60,7 @@ export function specMarkup(spec, stage) {
         `<strong>${h(item.goal)}</strong>${paragraph(lines(item.acceptance))}`,
     ),
   );
-  if (stage !== "requirements")
+  if (stage === "architecture")
     output += section(
       "模块职责",
       rows(
@@ -128,13 +128,6 @@ export function editorMarkup(spec, stage) {
       )
       .join("");
   } else {
-    if (stage === "product")
-      content += (spec.modules ?? [])
-        .map(
-          (item, index) =>
-            `<h3>${h(item.id)}</h3>${field("模块职责", `modules.${index}.responsibility`, item.responsibility)}`,
-        )
-        .join("");
     content += (spec.design_items ?? [])
       .map(
         (item, index) =>

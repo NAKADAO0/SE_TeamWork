@@ -43,10 +43,6 @@ def initialize(store):
         ''')
     # A single-process runtime never silently resumes an interrupted external call.
     for run in list_runs(store, limit=-1):
-        if (run.get("coordinated") and run["stage"] == "architecture" and run["status"] == "ready"
-                and run["stages"].get("product", {}).get("confirmed") and not run.get("detailed_design")
-                and not any(e["stage_id"] == "architecture" for e in run["executions"])):
-            change(store, run["id"], "detailed_design.scheduled", mutate=lambda s: s.update(stage="detailed_design"))
         if run["status"] in ("running", "pausing", "confirming"):
             def interrupt(state):
                 state.update(status="paused", error="服务重启，请继续运行", pause_requested=False)

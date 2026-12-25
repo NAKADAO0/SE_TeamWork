@@ -659,7 +659,14 @@ class ExecutionCore:
             try:
                 self._chat_checkpoint(s['run_id'], node)
                 try:
-                    result = fn(s)
+                    from . import output_limits
+                    lane = (s.get("lane") or {}).get("id", "")
+                    key = f"{node}:{lane}"
+                    retry = output_limits.execution_retry.get()
+                    with output_limits.operation(key, retry, lane or node):
+                        result = fn(s)
+                    if retry and retry["node"] == key:
+                        retry.clear()
                 finally:
                     self._chat_checkpoint(s['run_id'], node, after=True)
             except Exception as exc:

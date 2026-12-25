@@ -10,20 +10,9 @@ from .codegen.policy import compact_rules_for_design, resolve_project_rules
 
 def architecture_handoff(state):
     stage = state.get("stages", {}).get("architecture", {})
-    if not stage.get("confirmed") or not stage.get("architecture_topics"):
-        return {}
-    draft = stage["draft"]
-    posts = {item["id"]: item for item in stage.get("discussion", [])}
-    return {"architecture_decisions": {
-        "confirmed_at": stage.get("confirmed_at"),
-        "topics": stage["architecture_topics"],
-        "decisions": [
-            dict(decision, topic_id=posts.get(decision["proposal_id"], {}).get("role", {}).get("topic_id"))
-            for decision in draft.get("decisions", [])
-        ],
-        "human_decisions": [item for item in state.get("decision_ledger", [])
-                            if item.get("stage_id") == "architecture" and item.get("status") == "answered"],
-    }}
+    if stage.get("confirmed") and stage.get("draft", {}).get("architecture"):
+        return {"architecture_decisions": stage["draft"]["architecture"]}
+    return {}
 
 
 def pm_handoff(state):

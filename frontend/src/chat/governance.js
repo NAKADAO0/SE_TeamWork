@@ -105,18 +105,19 @@ export function governance({ api, showToast, transact, execute, getData, follow,
       el("meter").textContent = [baseline?.repo_id, draft.budget.calls != null ? "最多调用 "+draft.budget.calls+" 次" : "未限制调用次数"].filter(Boolean).join(" · ");
       return;
     }
-    el("control").innerHTML = controls(execution?.status, current?.enabled);
+    const truncated = execution?.budget_stop?.reason === "output_truncated";
+    el("control").innerHTML = truncated ? "" : controls(execution?.status, current?.enabled);
     api(path+"/chat-governance").then(g => {
       if (stamp !== serial) return;
       current = g;
       const stop = execution?.budget_stop;
       el("meter").textContent = g.enabled ? [
         `调用 ${g.settled.calls}/${g.budget.calls ?? "∞"}`,
-        (g.settled.input_tokens+g.settled.output_tokens)+" Token",
+        `输入 ${g.settled.input_tokens} · 输出 ${g.settled.output_tokens} Token`,
         evidence(g.guard.status),
-        stop && [stop.reason,stop.metric].filter(Boolean).join(" "),
+        truncated ? "等待确认输出额度" : stop && [stop.reason,stop.metric].filter(Boolean).join(" "),
       ].filter(Boolean).join(" · ") : "可为当前项目启用运行设置";
-      el("control").innerHTML = controls(execution?.status, g.enabled);
+      el("control").innerHTML = truncated ? "" : controls(execution?.status, g.enabled);
     }).catch(() => { if (stamp === serial) el("meter").textContent = "运行数据暂不可用"; });
   }
   function fail(e) {

@@ -3,12 +3,11 @@ import { repairPending } from "../shared/review.js";
 export const phases = [
   {
     name: "需求与设计",
-    stages: { input: "项目简报", requirements: "需求分析", product: "产品设计", detailed_design: "详细设计" },
+    stages: { input: "项目简报", requirements: "需求分析", product: "产品设计", architecture: "总体架构", detailed_design: "详细设计" },
   },
   {
-    name: "架构与编排",
+    name: "任务与编排",
     stages: {
-      architecture: "系统架构",
       planning: "任务图谱规划",
       confirmation: "计划确认",
       execution: "编排执行",
@@ -66,10 +65,10 @@ export function intent(run, execution) {
   if (!run) return "create";
   if (run.status === "complete") return execution?.status === "awaiting_approval" ? "hitl" : null;
   if (
-    run.stage === "architecture" &&
-    run.status === "ready" &&
+    ((run.stage === "planning" && run.status === "ready" && run.detailed_design) ||
+      (run.stage === "detailed_design" && run.status === "paused" && run.design_blockers?.length)) &&
+    run.project_rules?.status !== "frozen" &&
     run.coordinated &&
-    run.detailed_design &&
     !run.imported_design &&
     !run.plan_ref
   )
@@ -104,7 +103,13 @@ export function outputs(run, plan, execution, review) {
   if (current("requirements"))
     add("requirements_spec", "requirements", "需求分析文档", "需求规格说明书 · SRS");
   if (current("product")) add("overview_design", "product", "产品设计文档", "概要设计说明书");
-  if (run.detailed_design) add("detailed_design", "detailed_design", "详细设计文档", "模块、接口与验收");
+  if (current("architecture")?.architecture) add("architecture", "architecture", "总体架构", "技术选型、边界与决策");
+  if (run.detailed_design?.design_version === 3) {
+    add("data_model", "detailed_design", "逻辑数据模型", "实体、字段与约束");
+    add("states", "detailed_design", "状态机", "转换条件、权限与副作用");
+    add("contracts", "detailed_design", "公共接口契约", "HTTP 请求与响应");
+    add("flows", "detailed_design", "核心业务流程", "模块协作与异常处理");
+  } else if (run.detailed_design) add("detailed_design", "detailed_design", "详细设计文档", "模块、接口与验收");
   if (run.plan_ref && plan?.tasks?.length) {
     add("tasks", "planning", "任务计划", plan.tasks.length + " 项任务", "list");
     if (run.status === "complete") {

@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import storage, chat_models
+from . import storage, chat_models, output_limits
 from .execution_api import core_for
 from .iterations import impact
 from .workspace_git import bind_workspace_remote, publish_workspace_commit, workspace_git_status
@@ -233,7 +233,7 @@ def iteration_router(store, adapter):
         child = 'RUN-' + uuid4().hex[:12]
         project = parent.get('project_id', rid)
         ts = storage.now()
-        keep_stages = ('input', 'requirements', 'product', 'detailed_design')
+        keep_stages = ('input', 'requirements', 'product', 'architecture', 'detailed_design')
         state = {
             key: copy.deepcopy(parent[key])
             for key in (
@@ -246,7 +246,7 @@ def iteration_router(store, adapter):
         parent_stages = parent.get('stages') or {}
         state['stages'] = {
             k: copy.deepcopy(parent_stages[k])
-            for k in ('requirements', 'product')
+            for k in ('requirements', 'product', 'architecture')
             if k in parent_stages
         }
         state['artifacts'] = [
@@ -267,7 +267,7 @@ def iteration_router(store, adapter):
         ]
         state['executions'] = [
             copy.deepcopy(e) for e in (parent.get('executions') or [])
-            if isinstance(e, dict) and e.get('stage_id') not in ('architecture', 'planning', 'confirmation', 'execution')
+            if isinstance(e, dict) and e.get('stage_id') not in ('planning', 'confirmation', 'execution')
         ]
         if isinstance(parent.get('role_memories'), dict):
             state['role_memories'] = {
@@ -284,10 +284,10 @@ def iteration_router(store, adapter):
             project_id=project,
             created_at=ts,
             updated_at=ts,
-            stage='architecture',
+            stage='planning',
             status='ready',
             sequence=0,
-            planning_epoch=1,
+            planning_epoch=parent.get('planning_epoch', 1)+1,
             plan_ref=None,
             validation=None,
             execution=None,
@@ -355,7 +355,7 @@ def iteration_router(store, adapter):
                         item["version"] = proposed["version"]
                 delta = dict(proposed["delta"], proposal=proposed)
             else:
-                with chat_models.scope(store, rid):
+                with chat_models.scope(store, rid), output_limits.interactive(store, rid, "impact", "迭代影响分析", request):
                     delta = impact(engine.provider, plan, design, body.change,
                                    lambda usage:engine.emit(rid, 'model.usage', dict(node='impact', usage=usage)))
         except chat_models.Blocked as exc:

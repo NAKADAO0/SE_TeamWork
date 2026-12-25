@@ -53,7 +53,7 @@ export function rewindTargetForPhase(phaseIndex, data) {
     return {
       target: "design_end",
       title: "回退到「需求与设计」结束节点",
-      desc: "保留当前版本的全部历史记录，克隆出新版本回到详细设计完成节点（可直接修改详细设计、调整项目规则与模板，再重新进入架构圆桌与编排）。",
+      desc: "保留当前版本的全部历史记录，克隆出新版本回到详细设计完成节点（可直接修改详细设计、调整项目规则与模板，再重新进入任务编排）。",
       toast: "已回退到需求与设计结束节点",
     };
   }
@@ -122,7 +122,21 @@ function history(run, stage, info, active) {
   const speakers = new Map(calls.map((e) => [e.key, e.role?.name]));
   const events = [];
   for (const e of calls) {
-    if (!["collaborate", "review", "generate"].includes(e.node_id) || !e.output) continue;
+    if (stage === "detailed_design") {
+      const title = { domain: "逻辑数据模型与状态机", interactions: "HTTP API 与核心业务流程",
+        design_repair: "定向返修", data_model: "逻辑数据模型", states: "状态机",
+        contracts: "公共接口契约", flows: "核心业务流程", design_check: "独立一致性评审" }[e.node_id];
+      if (title) {
+        const notes = e.node_id === "design_check" ? [
+          ...(e.output?.blockers || []).map(issue => "阻塞 · " + issue.message),
+          ...(e.output?.warnings || []).map(message => "建议 · " + message),
+        ] : [];
+        const more = notes.length ? `<details data-key="${h(e.id)}"><summary>查看评审记录</summary>${notes.map(t => `<p>${h(t)}</p>`).join("")}</details>` : "";
+        const status = e.output?.summary || (e.output?.split ? "超出输出上限，拆分生成" : "已生成");
+        events.push({ date: e.ended_at, html: agent(e.role?.id, e.role?.name, `<p>${title} · ${h(status)}</p>${more}`) });
+      }
+    }
+    if (!["collaborate", "review", "generate", "architecture_initial"].includes(e.node_id) || !e.output) continue;
     if (e.node_id === "generate" && stage !== "input") continue;
     events.push({ date: e.ended_at, html: statement(e, speakers) });
   }
@@ -463,6 +477,20 @@ export function gate(data) {
   const { stage, status } = run,
     info = run.stages[stage] || {};
   const row = (text, ...actions) => `<span>${text}</span><div class="actions">${actions.join("")}</div>`;
+  const pending = Object.values(run.output_stops || {});
+  const stop = pending[0] || execution?.budget_stop;
+  if (stop?.reason === "output_truncated" && (pending.length || execution.status === "paused")) {
+    const next = stop.next_limit;
+    const queued = pending.length > 1 ? `还有 ${pending.length - 1} 个节点待确认，全部确认后重试。` : "";
+    return row(
+      `<strong>${h(stop.label)} · 输出截断</strong>　已暂停，当前上限 ${Number(stop.current)} Token。` +
+      (next ? "扩容仅对当前节点生效，可能增加费用。" : "已达扩容上限，可补充精简要求。") +
+      queued + "不操作将保持暂停。",
+      next ? button("expandOutput", `扩容至 ${Number(next)} 并重试`, true) : "",
+      button("retryOutput", "原额度精简重试", !next),
+      button("guideOutput", "人工指导重试"),
+    );
+  }
   if (status === "running") return row(stages[stage] + "进行中", button("pause", icon("pause") + "暂停"));
   if (status === "ready" && ["architecture", "planning"].includes(stage) &&
       run.detailed_design && !run.plan_ref && run.project_rules?.status !== "frozen") {
@@ -477,11 +505,30 @@ export function gate(data) {
   }
   if (status === "ready")
     return row("下一步 · " + stages[stage], button("start", "开始" + stages[stage], true));
+  if (stage === "detailed_design" && run.design_blockers?.length && status === "paused") {
+    const cards = run.design_blockers.filter(b => b.options?.length).map((b, bi) =>
+      `<div data-q-card="${bi}"><b>${h(b.message)}</b>${b.options.map(opt =>
+        `<button type="button" data-q-index="${bi}" data-opt-label="${h(opt)}" data-answer="${h(b.message + "：" + opt)}">${h(opt)}</button>`
+      ).join("")}</div>`
+    ).join("");
+    return cards + row("详细设计受阻。可直接选择方案或发送详设修订意见，或选择需重新确认的上游阶段。",
+      button("reviseArchitecture", "修订总体架构"), button("reviseProduct", "修订产品设计"),
+      button("reviseRequirements", "修订需求"));
+  }
   if (status === "failed" || status === "paused")
     return row(
       status === "failed" ? "运行中断，已保留进度" : "已暂停",
       button("resume", status === "failed" ? "重试失败节点" : "继续运行", true),
     );
+  if (stage === "architecture" && status === "needs_resolution" && run.project_rules?.rule_source === "auto") {
+    const review = run.stages.architecture.review;
+    const blockers = review?.issues?.filter(i => i.severity === "blocking") || [];
+    if (review?.reported_passed && blockers.length && blockers.every(i =>
+        i.id?.startsWith("AC-") && i.message?.includes("无法定位审计引用"))) {
+      return row("验收引文未定位，可重新核对详细设计中的流程来源",
+        button("reassess", "仅复核规则来源", true) + button("repair", "修订架构"));
+    }
+  }
   if (repairPending(run))
     return row("审查未通过，可继续修订或补充意见", button("repair", "让团队修复并重审", true));
   if (status === "needs_input" || status === "needs_resolution")
@@ -509,7 +556,7 @@ export function gate(data) {
           : stage === "confirmation"
             ? "确认计划并打开 L1"
             : stage === "architecture"
-              ? "确认并生成任务计划"
+              ? (run.coordinated && !run.imported_design ? "确认架构并生成详细设计" : "确认并生成任务计划")
               : "确认并继续",
         true,
       ),

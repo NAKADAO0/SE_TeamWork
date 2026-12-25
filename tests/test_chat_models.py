@@ -40,6 +40,19 @@ class ChatModels(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
 
+    def test_design_limit_is_scoped_and_respects_profile(self):
+        for explicit, expected in ((256, 256), (None, 16384)):
+            if explicit is None:
+                self.config["alpha"].pop("max_tokens")
+                os.environ["WF_CHAT_PROFILES"] = json.dumps(self.config)
+            rid = str(expected)
+            models.configure(self.store, rid, {})
+            with models.scope(self.store, rid):
+                provider = models.provider("detailed_design", Fake())
+                models.design_output_limit(provider)
+                assert provider.max_tokens == expected
+                assert models.provider("planning", Fake()).max_tokens == (explicit or 8192)
+
     def test_concurrent_reservations_survive_restart(self):
         models.configure(self.store,'r',dict(budget=dict(output_tokens=512)))
         barrier = Barrier(3)

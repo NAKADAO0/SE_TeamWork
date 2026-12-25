@@ -1,6 +1,7 @@
 """Run queries and explicit commands. Browsing never changes execution."""
 import json
 import os
+from urllib.parse import quote
 from backend.chat_mode import chat_enabled
 from typing import Any, Literal
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Query, Request
@@ -10,7 +11,7 @@ from ..app.contracts.models import content_digest
 from ..app.contracts.spec_intake import parse_spec_input
 from ..workflow import live_llm_env_ready, Config
 from . import contract_gate as cg
-from . import storage as db, chat_models, chat_control, chat_delivery
+from . import storage as db, output_limits, chat_models, chat_control, chat_delivery
 from .adapter import PlanningAdapter
 from .codegen.policy import (
     render_project_dev_spec_markdown,
@@ -65,6 +66,16 @@ class RoundtableMessage(BaseModel):
     reply_to: str | None = Field(default=None, max_length=300)
 
 
+def clear_generated_rules(state):
+    book = state.get("project_rules") or {}
+    if book.get("rule_source") == "auto":
+        book.pop("structured", None)
+        book.pop("rule_source", None)
+        book["status"] = "draft"
+        book["detailed_rules"] = [r for r in book.get("detailed_rules", []) if r.get("source") != "structured"]
+        state.pop("contract_reviews", None)
+
+
 class ProjectRulesUpdate(BaseModel):
     rule_source: Literal["upload", "auto"] | None = None
     structured: dict[str, Any] | None = None
@@ -92,7 +103,7 @@ def record_review(state, stage, action, note):
             stage=stage, action=action, note=note, version=artifact["version"], timestamp=db.now()))
 
 class Command(BaseModel):
-    action: Literal["start", "resume", "step", "pause", "confirm", "answer", "replan", "revise_design", "accept_risk", "extend_clarification", "reassess", "compile"]
+    action: Literal["expand_output", "retry_output", "start", "resume", "step", "pause", "confirm", "answer", "replan", "revise_design", "accept_risk", "extend_clarification", "reassess", "compile"]
     expected_sequence: int = Field(ge=1)
     note: str = Field(default="", max_length=12000)
     target_stage: Literal["requirements", "product", "architecture"] | None = None
@@ -130,11 +141,13 @@ class OrchestrationFanoutBody(BaseModel):
 
 
 def definitions():
-    stages = [("input", "用户输入"), ("requirements", LABELS["requirements"]), ("product", LABELS["product"]), ("detailed_design", "详细设计文档"), ("architecture", LABELS["architecture"]), ("planning", "任务规划"), ("confirmation", "计划确认"), ("execution", "编排执行"), ("delivery", "验证交付")]
+    stages = [("input", "用户输入"), ("requirements", LABELS["requirements"]), ("product", LABELS["product"]), ("architecture", LABELS["architecture"]), ("detailed_design", "详细设计文档"), ("planning", "任务规划"), ("confirmation", "计划确认"), ("execution", "编排执行"), ("delivery", "验证交付")]
     nodes = [dict(id="collaborate", label="独立提案与讨论", renderer="discussion"),
              dict(id="generate", label="整理 / 修订方案", renderer="artifact"),
              dict(id="review", label="独立审查", renderer="review"),
              dict(id="confirm", label="人工确认", renderer="interaction")]
+    detail_nodes = [("domain", "逻辑数据模型与状态机"), ("interactions", "HTTP API 与核心业务流程"),
+                    ("design_check", "独立一致性评审"), ("write_design", "组装详细设计")]
     return dict(stages=[dict(id=k, label=v) for k,v in stages],
                 team=[member(key) for key in LAB1_TEAM],
                 roundtable_roles={stage: [dict(id=i, name=n, focus=f) for i,n,f in ROLES.get(stage, ())]
@@ -142,7 +155,17 @@ def definitions():
         **{stage: dict(nodes=nodes, edges=[dict(source="collaborate", target="generate", type="forward"),
                 dict(source="generate", target="review", type="forward"), dict(source="review", target="confirm", type="conditional"),
                 dict(source="review", target="generate", type="feedback")]) for stage in STAGES},
-        "detailed_design": dict(nodes=[dict(id="write_design", label="编写详细设计文档", renderer="artifact")], edges=[]),
+        "architecture": dict(nodes=[dict(id="architecture_initial", label="主架构师起草", renderer="artifact"),
+                                    nodes[0], nodes[1], nodes[3]],
+                             edges=[dict(source="architecture_initial", target="collaborate", type="forward"),
+                                    dict(source="collaborate", target="generate", type="forward"),
+                                    dict(source="generate", target="confirm", type="conditional")]),
+        "detailed_design": dict(nodes=[dict(id=k, label=v, renderer="review" if k == "design_check" else "artifact")
+                                      for k,v in detail_nodes + [("design_repair", "定向返修")]],
+                                edges=[dict(source=a[0], target=b[0], type="forward")
+                                       for a,b in zip(detail_nodes, detail_nodes[1:])] + [
+                                    dict(source="design_check", target="design_repair", type="feedback"),
+                                    dict(source="design_repair", target="design_check", type="forward")]),
         "planning": dict(nodes=[dict(id="spec_adapter", label="整理设计规格", renderer="artifact"), dict(id="plan", label="生成任务计划", renderer="tasks")],
                          edges=[dict(source="spec_adapter", target="plan", type="forward")]),
         "confirmation": dict(nodes=[dict(id="validate", label="契约与依赖校验", renderer="review"), dict(id="compile", label="资源编排", renderer="dag"), dict(id="confirm", label="人工确认计划", renderer="interaction")],
@@ -384,7 +407,7 @@ def studio_router(store, workflow, delivery):
         state = db.read(store, rid, sequence)
         doc = get_document(state, doc_id, store)
         headers = (
-            {"Content-Disposition": f'attachment; filename="{rid}-{doc["filename"]}"'}
+            {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(rid + '-' + doc['filename'], safe='')}"}
             if download
             else {}
         )
@@ -451,7 +474,7 @@ def studio_router(store, workflow, delivery):
 
                 if (not state.get("detailed_design") or state["status"] != "ready"
                         or state["stage"] not in ("architecture", "planning") or state.get("plan_ref")):
-                    raise HTTPException(409, "请在详细设计完成、架构或规划启动前选择项目规则")
+                    raise HTTPException(409, "请在详细设计完成后、任务规划启动前选择项目规则")
                 try:
                     document = generate(state) if body.rule_source == "auto" else StructuredRules.model_validate(body.structured)
                 except ValidationError as exc:
@@ -689,7 +712,10 @@ def studio_router(store, workflow, delivery):
 
     @router.get("/runs/{rid}")
     def read(rid: str, sequence: int | None = Query(default=None, ge=1)):
-        return db.read(store, rid, sequence)
+        state = db.read(store, rid, sequence)
+        if sequence is None and (stops := output_limits.legacy_stops(store, state)):
+            state.update(output_stops=stops, error=None)
+        return state
 
     @router.get("/runs/{rid}/events")
     def events(rid: str, after: int = Query(default=0, ge=0)):
@@ -709,12 +735,20 @@ def studio_router(store, workflow, delivery):
                 and state.get("detailed_design") and not state.get("plan_ref") and (chat_enabled() or state.get("coordinated"))
                 and rules.get("status") != "frozen" and not rules.get("structured")):
             raise HTTPException(409, "请先人工上传或自动生成项目规则")
-        if action in ("start", "resume", "step", "answer", "replan", "revise_design", "extend_clarification") and not live_llm_env_ready() and not (chat_enabled() and chat_models.ready(chat_models.ledger.load(store, rid) or {})):
+        retry_output = action in ("expand_output", "retry_output")
+        pending = state.get("output_stops") or output_limits.legacy_stops(store, state)
+        if pending and not retry_output:
+            raise HTTPException(409, "请先确认截断节点的输出额度")
+        if retry_output and (status not in ("paused", "failed") or not pending):
+            raise HTTPException(409, "没有待确认的截断节点")
+        if action in ("expand_output", "retry_output", "start", "resume", "step", "answer", "replan", "revise_design", "extend_clarification") and not live_llm_env_ready() and not (chat_enabled() and chat_models.ready(chat_models.ledger.load(store, rid) or {})):
             raise HTTPException(503, "请先配置 PM_BASE_URL、PM_API_KEY、PM_MODEL，再启动真实 Agent")
         if action == "confirm" and rules.get("structured") and stage in ("architecture", "confirmation"):
             phase = "architecture" if stage == "architecture" else "planning"
             value = state["stages"].get(stage, {}).get("draft") if phase == "architecture" else _plan_for_rules(state)
-            if not value or not cg.valid(state.get("contract_reviews", {}).get(phase), rules["structured"], phase, value):
+            checked = (cg.architecture_valid(state) if phase == "architecture" else
+                       cg.valid(state.get("contract_reviews", {}).get(phase), rules["structured"], phase, value))
+            if not value or not checked:
                 raise HTTPException(409, "逐条规则审查缺失、未通过或已过期，禁止确认")
         if action == "compile":
             if stage != "confirmation" or status != "awaiting_confirmation" or body.config is None:
@@ -744,6 +778,18 @@ def studio_router(store, workflow, delivery):
                 if status != "running":
                     raise HTTPException(409, "只有运行中才能请求暂停")
                 s.update(pause_requested=True, status="pausing")
+            elif retry_output:
+                s["output_stops"] = pending
+                key = next(iter(pending))
+                stop = s["output_stops"].pop(key)
+                try:
+                    retry = output_limits.approve(stop, action == "expand_output", body.note)
+                except ValueError as exc:
+                    raise HTTPException(409, str(exc)) from exc
+                s.setdefault("output_retries", {})[key] = retry
+                if not s["output_stops"]:
+                    s.update(status="running", pause_requested=False, error=None)
+                    launch = True
             elif action in ("start", "resume", "step"):
                 if status not in ("ready", "paused", "failed"):
                     raise HTTPException(409, "当前状态不能启动或继续")
@@ -782,13 +828,10 @@ def studio_router(store, workflow, delivery):
                     current["provisional_accepted"] = bool(current.get("provisional"))
                     index = STAGES.index(stage)
                     s.update(stage=STAGES[index+1] if index < 2 else "planning", status="ready")
-                    baseline = current.get("blueprint_spec_digest")
-                    changed_architecture = stage == "architecture" and baseline and baseline != content_digest(s["spec"])
-                    if s.get("coordinated") and (stage == "product" or changed_architecture):
-                        s.pop("detailed_design", None)
-                        s.update(stage="detailed_design", status="running")
-                        launch = True
-                    if s.get("coordinated") and s["stage"] == "product":
+                    if s.get("coordinated") and not s.get("imported_design"):
+                        if stage == "architecture":
+                            s.pop("detailed_design", None)
+                            s.update(stage="detailed_design", planning_epoch=s.get("planning_epoch", 0)+1)
                         s["status"] = "running"
                         launch = True
                 elif stage == "confirmation":
@@ -796,16 +839,18 @@ def studio_router(store, workflow, delivery):
                 else:
                     raise HTTPException(409, "此阶段不能确认")
             elif action == "revise_design":
-                if (stage != "architecture" or status != "ready" or not s.get("coordinated")
-                        or not s.get("detailed_design") or s.get("imported_design") or s.get("plan_ref")
-                        or not s["stages"].get("product", {}).get("confirmed")):
-                    raise HTTPException(409, "仅在产品确认后、架构讨论开始前可单独修订详细设计")
+                editable = (stage == "planning" and status == "ready" and s.get("detailed_design")
+                            or stage == "detailed_design" and status == "paused" and s.get("design_blockers"))
+                if (not editable or not s.get("coordinated") or s.get("imported_design") or s.get("plan_ref")
+                        or rules.get("status") == "frozen" or not s["stages"].get("architecture", {}).get("confirmed")):
+                    raise HTTPException(409, "仅在架构已确认、详细设计阻塞或待规划时可修订")
                 if not body.note.strip():
                     raise HTTPException(422, "请说明详细设计需要修订的内容")
                 epoch = s.get("planning_epoch", 1) + 1
                 s["answers"].append(dict(stage_id="detailed_design", text=body.note.strip(),
                                          action=action, epoch=epoch, timestamp=db.now()))
-                s.pop("detailed_design")
+                s.pop("detailed_design", None)
+                clear_generated_rules(s)
                 s.update(stage="detailed_design", status="running", planning_epoch=epoch,
                          step_remaining=None, pause_requested=False, error=None)
                 launch = True
@@ -902,14 +947,8 @@ def studio_router(store, workflow, delivery):
                 for name in affected:
                     old = s["stages"].get(name, {})
                     s["stages"][name] = dict(epoch=old.get("epoch", 1)+1, confirmed=False)
-                    if name == target == "architecture" and s.get("detailed_design"):
-                        # Repeated edits before confirmation still refer to the original blueprint.
-                        baseline = old.get("blueprint_spec_digest")
-                        if old.get("confirmed"):
-                            baseline = content_digest(old["draft"]["spec"])
-                        s["stages"][name]["blueprint_spec_digest"] = baseline or content_digest(
-                            s["stages"].get("product", {}).get("draft", {}).get("spec", s["spec"])
-                        )
+                    if name == target == "architecture" and old.get("draft"):
+                        s["stages"][name]["previous_architecture"] = old["draft"].get("architecture")
                     if name == target and target == stage and previous.get("discussion"):
                         s["stages"][name].update(human_draft=body.spec or previous.get("draft", {}).get("spec"), human_edit=body.spec is not None)
                         if not (s.get("roundtable") and target in ("requirements", "product")):
@@ -922,15 +961,19 @@ def studio_router(store, workflow, delivery):
                     if artifact["stage_id"] in affected:
                         artifact["superseded"] = True
                 feedback = dict(scope="internal" if target == stage else "cross_stage", source_stage=stage,
-                                target_stage=target, stage_id=target, source_node="confirm" if status in ("needs_input", "needs_resolution", "awaiting_confirmation") else next((item["node_id"] for item in reversed(s["executions"]) if item["stage_id"]==stage and item["node_id"]!="artifact"), None), target_node="generate" if s["stages"][target].get("seed_discussion") else "collaborate", trigger=action, epoch=s["stages"][target]["epoch"], resolved=False, timestamp=db.now(), reason=body.note, affected_stages=affected+["planning", "confirmation"])
+                                target_stage=target, stage_id=target, source_node="confirm" if status in ("needs_input", "needs_resolution", "awaiting_confirmation") else next((item["node_id"] for item in reversed(s["executions"]) if item["stage_id"]==stage and item["node_id"]!="artifact"), None), target_node="generate" if s["stages"][target].get("seed_discussion") else "collaborate", trigger=action, epoch=s["stages"][target]["epoch"], resolved=False, timestamp=db.now(), reason=body.note, affected_stages=affected+(["detailed_design"] if s.get("coordinated") else [])+["planning", "confirmation"])
                 if coordinated:
                     s["stages"][target]["distributed_repairs"] = previous.get("internal_repairs", [])
                     s["stages"][target]["pending_distribution"] = dict(
                         stage=target, requests=requests, choices=choices, text=body.note, index=len(s["answers"])-1)
                 s["feedback"].append(feedback)
                 s.update(stage=target, status="running", error=None, pause_requested=False, plan_ref=None, step_remaining=None)
-                if target in ("requirements", "product"):
+                if not s.get("imported_design"):
                     s.pop("detailed_design", None)
+                    s.pop("design_blockers", None)
+                    s.pop("blocked_parts", None)
+                    if rules.get("rule_source") == "auto":
+                        clear_generated_rules(s)
                 s.pop("execution", None)
                 s.pop("validation", None)
                 s["planning_epoch"] = s.get("planning_epoch", 1)+1

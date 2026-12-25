@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+from collections import Counter
 from pathlib import Path
 
 from . import chat_models
@@ -25,7 +26,7 @@ def test_name(ac):
 def instructions(doc):
     return {
         "contract": doc,
-        "mandatory": "逐条满足所有规则和验收条件，包括 warning。架构在 spec.design_items 明确具体实现与异常路径，"
+        "mandatory": "逐条满足所有规则和验收条件，包括 warning。架构明确模块边界与技术约束，详细设计定义具体接口和异常路径，"
                      "任务按 owned_files 唯一分配且写明验收行为。禁止将规则原文或编号当成实现证据。"
                      "测试负责方须按 required_tests 为每个条件编写独立 pytest 测试，真实调用并断言。"
                      "界面使用真实浏览器，冷启动使用真实进程和 HTTP，静态扫描实际运行两种模式并断言退出码。"
@@ -36,7 +37,7 @@ def instructions(doc):
 
 def artifact(stage, value):
     if stage == "architecture":
-        return {k: value.get(k) for k in ("spec", "summary", "decisions")}
+        return {k: value.get(k) for k in ("spec", "summary", "decisions", "architecture")}
     if stage == "planning":
         return {k: value.get(k) for k in ("tasks", "workstreams")}
     return value
@@ -92,6 +93,8 @@ def audit(doc, stage, value, *, provider=None, subset=None):
         "coding 检查所属实现，tests 检查每个指定测试的有效断言、真实浏览器/真实进程/静态扫描等方法，"
         "acceptance 检查最终代码、测试和实测结果是否共同证明满足，缺证或冲突一律判失败。"
     )
+    if stage == "architecture" and subset:
+        system += "上轮引用无效。仅从 target 复制证据，禁止复制 checks 中的规则描述。找不到依据请报告具体缺失。"
     payload = dict(stage=stage, target=data, checks=[
         dict(rule=r["id"], requirement=r["requirement"], workstream=r["workstream"],
              criterion=a, test=test_name(a["ac_id"])) for r, a in pairs])
@@ -115,12 +118,12 @@ def audit(doc, stage, value, *, provider=None, subset=None):
             pass
         verdicts = {}
         messages.append(dict(role="user", content="格式不正确，严格返回含 rows 数组的对象，完整覆盖：" + ",".join(sorted(ids))))
-    from collections import Counter
     repeated = Counter(cited_text(data, note) for ok, note in verdicts.values() if ok)
     text = json.dumps(data, ensure_ascii=False).replace("\\n", "\n")
     for r, a in pairs:
         key = a["ac_id"]
         ok, note = verdicts.get(key, (False, "审计缺少有效结论，请重新审查"))
+        invalid_review = key not in verdicts or ok
         if ok:
             note = cited_text(data, note)
         if ok and repeated[note] > 4:
@@ -129,6 +132,8 @@ def audit(doc, stage, value, *, provider=None, subset=None):
             ok, note = False, "无法定位审计引用：" + note
         matrix["rows"].append(dict(rule_id=r["id"], ac_id=key, workstream=r["workstream"],
                                    method=a["verify_method"], passed=ok, evidence=note[:500]))
+        if not ok and invalid_review:
+            matrix["rows"][-1]["audit_error"] = True
     return matrix
 
 
@@ -259,3 +264,39 @@ def verified(doc, report):
             and matrix.get("commit") == report.get("commit_sha")
             and [(x["rule_id"], x["ac_id"]) for x in rows] == expected
             and all(row.get("passed") is True and row.get("evidence") for row in rows))
+
+
+def architecture_review(state, draft, previous=None):
+    """Distinguish traceability of derived scenarios from runtime verification."""
+    from .architecture import inherited_flows
+    doc = state["project_rules"]["structured"]
+    if inherited_flows(state):
+        return dict(version=VERSION, stage="architecture", contract=fingerprint(doc),
+                    artifact=fingerprint(artifact("architecture", draft)),
+                    design=fingerprint(state["detailed_design"]), rows=[],
+                    deferred_to_tests=[a["ac_id"] for _, a in criteria(doc)])
+    if valid(previous, doc, "architecture", draft):
+        return previous
+    result = audit(doc, "architecture", draft)
+    bad = {row["ac_id"] for row in result["rows"] if row.get("audit_error")}
+    if bad:
+        subset = [(r, a) for r, a in criteria(doc) if a["ac_id"] in bad]
+        retry = audit(doc, "architecture", draft, subset=subset)
+        corrected = {row["ac_id"]: row for row in retry["rows"]}
+        result["rows"] = [corrected.get(row["ac_id"], row) for row in result["rows"]]
+        # Partial retries must not bypass the global limit on reused quotes.
+        counts = Counter(row["evidence"] for row in result["rows"] if row["passed"])
+        for row in result["rows"]:
+            if row["passed"] and counts[row["evidence"]] > 4:
+                row.update(passed=False, audit_error=True, evidence="审查重复使用同一引文，缺少针对性证据")
+    return result
+
+
+def architecture_valid(state):
+    doc = (state.get("project_rules") or {}).get("structured")
+    review = (state.get("contract_reviews") or {}).get("architecture") or {}
+    draft = state["stages"].get("architecture", {}).get("draft") or {}
+    if "deferred_to_tests" in review:
+        from .architecture import inherited_flows
+        return bool(draft and inherited_flows(state) and review == architecture_review(state, draft))
+    return valid(review, doc, "architecture", draft)

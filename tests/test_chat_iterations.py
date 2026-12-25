@@ -352,15 +352,15 @@ def test_rewind_to_design_end_and_execution_start(tmp_path):
             c1 = r1.json()
             assert c1['version'] == 1
             assert c1['project_id'] == rid
-            assert c1['stage'] == 'architecture'
+            assert c1['stage'] == 'planning'
             assert c1['status'] == 'ready'
             assert c1['plan_ref'] is None
             assert c1['execution'] is None
             assert c1['rewind_from'] == rid
             assert c1['rewind_target'] == 'design_end'
-            assert 'architecture' not in c1['stages']
+            assert c1['stages']['architecture']['confirmed']
             assert 'requirements' in c1['stages'] and 'product' in c1['stages']
-            assert [a['stage_id'] for a in c1['artifacts']] == ['requirements', 'product']
+            assert [a['stage_id'] for a in c1['artifacts']] == ['requirements', 'product', 'architecture']
             assert c1['detailed_design'] == design
             assert 'project_rules' not in c1
             assert c1['project_template']['status'] == 'draft'

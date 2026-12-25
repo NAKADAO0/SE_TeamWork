@@ -17,7 +17,7 @@ from .execution_core import ExecutionCore
 from .sandbox import verification_command, PreviewManager
 from .documents import _load_plan_bundle
 from .release import approved_commit, candidate_archive
-from . import storage, chat_models, chat_guard
+from . import storage, chat_models, chat_guard, output_limits
 
 _init_lock = threading.Lock()
 
@@ -131,7 +131,14 @@ class Milestone(BaseModel):
     checks: list[str]
 
 
+class OutputDecision(BaseModel):
+    request_id: str
+    expand: bool
+    note: str = Field(default="", max_length=12000)
+
+
 class ExecuteBody(BaseModel):
+    output_decision: OutputDecision | None = Field(default=None, exclude=True)
     milestones: list[Milestone] | None = None
     run_budget: dict[str,int] | None = None
     flow_digest: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
@@ -182,11 +189,12 @@ def sandbox_options(state, plan, options):
     return options
 
 
-def _diagnose(store, rid, *args, **kwargs):
+def _diagnose(store, rid, *args, request=None, **kwargs):
     from . import preflight_repair
     with chat_models.scope(store, rid):
         try:
-            return preflight_repair.diagnose_and_repair(*args, **kwargs)
+            with output_limits.interactive(store, rid, "preflight", "计划预检修复", request):
+                return preflight_repair.diagnose_and_repair(*args, **kwargs)
         except chat_models.Blocked as exc:
             raise HTTPException(409, str(exc.args[0])) from exc
 
@@ -251,7 +259,7 @@ def execution_router(store):
         return updated_state, new_doc
 
     @router.get('/workflow')
-    def flow(rid: str):
+    def flow(rid: str, request: Request):
         engine = core(rid)
         state = storage.read(store,rid)
         saved = engine.read(rid)
@@ -293,7 +301,7 @@ def execution_router(store):
                         repaired_plan, repairs = _diagnose(store, rid,
                             state.get('detailed_design', {}),
                             plan,
-                            validator=engine.validate,
+                            validator=engine.validate, request=request,
                             provider=None,
                             on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
                         )
@@ -328,8 +336,18 @@ def execution_router(store):
                                      lambda s:s.update(flow_config=cfg),state['sequence'])
             return dict(**compiled,locked=False,sequence=updated['sequence'])
 
-    def launch(rid, body):
+    def launch(rid, body, request):
         engine = core(rid)
+        retry = None
+        stop = (engine.read(rid) or {}).get("budget_stop") or {}
+        decision = body.output_decision
+        if stop.get("reason") == "output_truncated" or decision:
+            if not decision or stop.get("request_id") != decision.request_id:
+                raise HTTPException(409, "请刷新并确认当前截断节点的输出额度")
+            try:
+                retry = output_limits.approve(stop, decision.expand, decision.note)
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
         state = storage.read(store, rid)
         plan = _load_plan_bundle(state, store)['plan']
         if not plan:
@@ -338,8 +356,7 @@ def execution_router(store):
         doc = (state.get("project_rules") or {}).get("structured")
         reviews = state.get("contract_reviews", {})
         if doc:
-            arch = state.get("stages", {}).get("architecture", {}).get("draft") or {}
-            if (not cg.valid(reviews.get("architecture"), doc, "architecture", arch)
+            if (not cg.architecture_valid(state)
                     or not cg.valid(reviews.get("planning"), doc, "planning", plan)
                     or cg.ownership_errors(doc, plan)):
                 raise HTTPException(409, "缺少当前架构或任务的完整规则审查，请修订后重新确认")
@@ -355,7 +372,7 @@ def execution_router(store):
         repaired_plan, repairs = _diagnose(store, rid,
             design,
             plan,
-            validator=engine.validate,
+            validator=engine.validate, request=request,
             provider=engine.provider,
             on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
             on_usage=lambda usage: engine.emit(rid, 'model.usage', dict(node='plan_repair_agent', usage=usage)),
@@ -367,7 +384,7 @@ def execution_router(store):
                 detail_msg += f"（已尝试 {len(repairs)} 次自动修复仍未完全收敛）"
             raise HTTPException(422, detail_msg)
         if repairs and doc:
-            with chat_models.scope(store, rid):
+            with chat_models.scope(store, rid), output_limits.interactive(store, rid, "preflight_review", "修复后复审", request):
                 matrix = cg.audit(doc, "planning", repaired_plan)
             gaps = cg.failures(matrix) + cg.ownership_errors(doc, repaired_plan)
             if gaps:
@@ -442,16 +459,22 @@ def execution_router(store):
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         def work():
+            token = output_limits.execution_retry.set(retry)
             try:
                 result = engine.execute(rid, state['detailed_design'], plan, options)
                 if result.get('status') == 'complete' and body.submit_review:
                     submit_review(rid)
             except Exception as exc:
                 engine.emit(rid, 'execution.error', dict(error=str(exc)))
+            finally:
+                output_limits.execution_retry.reset(token)
         with _init_lock:
             thread = store._execution_threads.get(rid)
             if thread and thread.is_alive():
                 raise HTTPException(409,'执行已启动')
+            latest = (engine.read(rid) or {}).get("budget_stop") or {}
+            if latest.get("request_id") != stop.get("request_id"):
+                raise HTTPException(409, "执行状态已变化，请刷新后重试")
             if storage.read(store,rid)['sequence'] != state['sequence']:
                 raise HTTPException(409,'配置已变化，请重新执行')
             if chat_models.ledger.load(store, rid):
@@ -462,8 +485,8 @@ def execution_router(store):
         return dict(status='running', thread_id=f'execution:{rid}')
 
     @router.post('/orchestration-execute', status_code=202)
-    def execute(rid: str, body: ExecuteBody = ExecuteBody()):
-        return launch(rid, body)
+    def execute(rid: str, request: Request, body: ExecuteBody = ExecuteBody()):
+        return launch(rid, body, request)
 
     @router.post('/orchestration-pause', status_code=202)
     def pause(rid: str, body: PauseBody = PauseBody()):
@@ -735,7 +758,7 @@ def execution_router(store):
         return dict(review=approved, release_digest=release_digest, manifest_digest=manifest_digest, commit_sha=body.commit_sha)
 
     @router.post('/execution-review')
-    def submit_review(rid: str):
+    def submit_review(rid: str, request: Request = None):
         engine = core(rid)
         result = engine.read(rid)
         if result.get('status') != 'complete':
@@ -767,7 +790,7 @@ def execution_router(store):
                   previous_sha=(current or {}).get('commit_sha'), author='Execution Core', change_ref=rid, mode='live', diff=diff))
         from . import chat_models
         try:
-            with chat_models.scope(store, rid):
+            with chat_models.scope(store, rid), output_limits.interactive(store, rid, "code_review", "代码审查", request):
                 return routes[('/plans/{pid}/review/ai', 'POST')](
                     ref['plan_id'], Snapshot(revision=ref['revision'], commit_sha=report['commit_sha']))
         except chat_models.Blocked as exc:

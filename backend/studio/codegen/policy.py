@@ -611,6 +611,7 @@ def compute_policy_digest(doc: dict) -> str:
     """Compute a deterministic SHA-256 fingerprint for the project's canonical rules."""
     payload = {
         **({"structured": doc["structured"]} if doc.get("structured") else {}),
+        **({"design_constraints": doc["design_constraints"]} if doc.get("design_constraints") else {}),
         "contract_digest": doc.get("contract_digest"),
         "standard": doc.get("standard"),
         "web_search": doc.get("web_search"),
@@ -740,7 +741,8 @@ def project_policy(design, plan=None, overrides=None):
         "REVIEW": "区分缺陷与缺上下文。阻断须给出条款、文件位置、预期与实际、修复建议和复验方法。",
     }
     detailed_rules = _build_detailed_rules(ctx)
-    domain_invariants = _synthesize_domain_invariants(ctx)
+    candidates = _synthesize_domain_invariants(ctx)
+    domain_invariants = [] if design.get("design_version") == 3 or "capabilities" in design else candidates
     test_matrix = _build_test_matrix(ctx)
     acceptance_policies = suggest_lane_acceptance_policies(design, plan)
 
@@ -820,6 +822,8 @@ def project_policy(design, plan=None, overrides=None):
         doc["detailed_rules"] = [x for x in doc["detailed_rules"] if x["rule_id"] not in ids] + entries
         doc["structured"] = saved["structured"]
         doc["rule_source"] = saved["rule_source"]
+    if design.get("design_version") == 3 or "capabilities" in design:
+        doc["candidate_invariants"] = candidates
     doc["digest"] = compute_policy_digest(doc)
     return doc
 
@@ -854,6 +858,9 @@ def resolve_project_rules(state: dict, plan: dict | None = None) -> dict:
     else:
         design, tpl_invariants = apply_template_to_policy_design(state, design)
 
+    arch = (state.get("stages", {}).get("architecture", {}).get("draft") or {}).get("architecture")
+    if arch:
+        design["target_stack"] = arch["target_stack"]
     saved = dict(state.get("project_rules") or {})
     if tpl_invariants:
         existing_invs = list(saved.get("domain_invariants") or [])
@@ -879,6 +886,10 @@ def resolve_project_rules(state: dict, plan: dict | None = None) -> dict:
         saved["acceptance_policies"] = merged_pols
 
     doc = project_policy(design, plan, overrides=saved or None)
+    if state.get("coordinated") and not state.get("imported_design"):
+        from ..structured_rules import design_constraints
+        doc["design_constraints"] = design_constraints(state)
+        doc["digest"] = compute_policy_digest(doc)
     doc["revision"] = int(saved.get("revision") or 1)
     doc["status"] = "frozen" if saved.get("status") == "frozen" else "draft"
     if saved.get("frozen_by"):
@@ -890,7 +901,7 @@ def resolve_project_rules(state: dict, plan: dict | None = None) -> dict:
     return doc
 
 
-def compact_rules_for_design(rule_book: dict, stage: str = "design") -> dict:
+def compact_rules_for_design(rule_book: dict, stage: str = "design", module_id=None) -> dict:
     """Return a bounded summary of project rules for design, architecture, and PM planning stages."""
     from ..contract_gate import instructions
     if not isinstance(rule_book, dict):
@@ -898,6 +909,9 @@ def compact_rules_for_design(rule_book: dict, stage: str = "design") -> dict:
     return {
         **({"strict_contract": instructions(rule_book["structured"])} if rule_book.get("structured") else {}),
         "stage": stage,
+        "design_constraints": [r for r in rule_book.get("design_constraints", [])
+                               if stage in r["applies_to"] and
+                               (not module_id or "*" in r["scope"] or module_id in r["scope"])],
         "schema_version": rule_book.get("schema_version", "se-project-rules/2.0"),
         "revision": rule_book.get("revision", 1),
         "status": rule_book.get("status", "draft"),

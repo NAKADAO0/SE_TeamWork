@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 from ..app.planner.providers import (
     HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, OfflineProvider, ReplayProvider,
-    resolve_opencode_bin, resolve_agy_bin, chat_factory,
+    resolve_opencode_bin, resolve_agy_bin, chat_factory, output_policy,
 )
 from ..app.planner.models import ProviderError
 from ..workflow import transaction
@@ -221,6 +221,30 @@ def provider(node, injected=None, *, selector='', factory=None, repair=False):
     return Metered(context, node, selector, injected, factory, repair)
 
 
+def _explicit_limit(route):
+    # Explicit model limits are hard caps. Only the implicit default can grow.
+    if route["profile"] == "environment":
+        explicit = os.getenv("PM_MAX_TOKENS")
+    else:
+        explicit = _catalog().get(route["profile"], {}).get("max_tokens")
+    return bool(explicit)
+
+
+def output_ceiling(route):
+    return route["max_tokens"] if _explicit_limit(route) else 32768
+
+
+def design_output_limit(provider):
+    """Apply the design default only to this request, including its ledger reservation."""
+    if isinstance(provider, Metered):
+        route = _resolve(provider.config, provider.node, provider.selector)
+        if not _explicit_limit(route):
+            provider.design_limit = 16384
+            provider.max_tokens = provider.design_limit
+    elif isinstance(provider, HttpProvider) and not os.getenv("PM_MAX_TOKENS"):
+        provider.max_tokens = min(16384, provider.output_ceiling)
+
+
 class Metered:
     def __init__(self, context, node, selector, injected, factory, repair):
         self.store, self.rid, self.config = context
@@ -245,11 +269,16 @@ class Metered:
         priced = 'cost' in budget or budget.get('strict_cost')
         if priced and (route['executor'] != 'managed' or not {'input','output','version'} <= prices.keys()):
             raise Blocked('blocked_budget', self.node, 'unbounded_cost')
-        text = json.dumps(messages, ensure_ascii=False)
+        policy = output_policy.get() if isinstance(self.backend, HttpProvider) else None
+        text = json.dumps(policy.prompt(messages) if policy else messages, ensure_ascii=False)
         upper = len(text.encode()) + 16 * len(messages)
-        output = min(self.max_tokens, route['max_tokens'])
+        output = min(self.max_tokens, getattr(self, 'design_limit', route['max_tokens']))
         timeout = route['timeout']
         if isinstance(self.backend, HttpProvider):
+            ceiling = output_ceiling(route)
+            self.backend.output_ceiling = ceiling
+            if policy:
+                output = policy.limit(output, ceiling)
             self.backend.max_tokens = output
             kwargs.setdefault('json_object', True)
         elif isinstance(self.backend, (OpenCodeProvider, AgyProvider, ClaudeCodeProvider)):

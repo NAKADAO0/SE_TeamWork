@@ -59,7 +59,6 @@ def proposal_html(state, artifact):
     if stage == "product":
         keywords = artifact.get("product_keywords") or spec.get("product_keywords") or []
         section("产品方案关键词", keywords)
-        section("模块职责", [f"{m.get('id', '')} · {m.get('responsibility', '')}" for m in spec.get("modules", [])])
         section("产品设计", [f"{item.get('id', '')} · {item.get('description', '')}" for item in spec.get("design_items", [])])
         checks = artifact.get("ui_acceptance", [])
         draft = state.get("stages", {}).get("product", {}).get("draft") or {}
@@ -93,6 +92,10 @@ def proposal_html(state, artifact):
 def detailed_design_html(state):
     doc = state["detailed_design"]
     product = (state.get("spec") or {}).get("product") or "系统"
+    if doc.get("design_version") == 3:
+        from .documents import detail_markdown
+        content = escape("\n\n".join(detail_markdown(doc).values()))
+        return '<!doctype html><meta charset="utf-8"><pre style="white-space:pre-wrap">' + content + '</pre>'
     if doc.get("introduction"):
         title = escape(doc.get("title") or f"{product} 详细设计说明书")
         intro = doc["introduction"]
@@ -182,6 +185,10 @@ def detailed_design_html(state):
                 "<th>操作方法</th><th>预期结果</th><th>关联需求</th></tr></thead>"
                 f"<tbody>{body_rows}</tbody></table>"
             )
+
+        if "capabilities" in doc:
+            from .documents import _contract_lines
+            sections.append("<pre style='white-space:pre-wrap'>" + escape("\n".join(_contract_lines(doc))) + "</pre>")
 
         return (
             '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'

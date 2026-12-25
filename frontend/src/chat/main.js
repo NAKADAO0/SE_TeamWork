@@ -213,6 +213,16 @@ async function api(path, body, optional = false, plain = false, method = "POST",
   if (!res.ok) {
     if (optional && res.status === 404) return null;
     const detail = (await res.json().catch(() => ({}))).detail;
+    if (res.status === 409 && detail?.reason === "output_truncated") {
+      const expand = detail.next_limit && window.confirm(
+        `${detail.label}输出已达 ${detail.current} Token。仅本节点扩容至 ${detail.next_limit} 并重试？可能增加费用。`,
+      );
+      if (!expand && !window.confirm(`${detail.label}已暂停。按原额度 ${detail.current} Token 精简重试？取消则保持暂停。`))
+        throw Error("已暂停，重新发起该操作时可继续确认。");
+      return api(path, body, optional, plain, method, {
+        ...extraHeaders, "X-Output-Request": detail.request_id, "X-Output-Action": expand ? "expand" : "retry",
+      });
+    }
     throw Error(
       Array.isArray(detail)
         ? detail.map((i) => i.msg).join(" · ")
@@ -976,7 +986,35 @@ function pickRules() {
   picker.click();
 }
 
+function retryOutput(expand, note = "") {
+  const stop = data.execution?.budget_stop;
+  if (stop?.reason === "output_truncated" && !Object.keys(data.run.output_stops || {}).length) {
+    if (active?.dirty) throw Error("请先保存或放弃 Agent 编排草稿");
+    runningUntil = Date.now() + 15000;
+    return api(data.path + "/orchestration-execute", {
+      submit_review: false, flow_digest: active?.digest,
+      output_decision: { request_id: stop.request_id, expand, note },
+    });
+  }
+  return command(expand ? "expand_output" : "retry_output", { note });
+}
+
+async function reviseUpstream(target_stage) {
+  const note = input.value.trim() || data.run.design_blockers.map(item => item.message).join("；");
+  await command("replan", { target_stage, note });
+  input.value = "";
+  dismiss();
+}
 const commands = {
+  reviseArchitecture: () => reviseUpstream("architecture"),
+  reviseProduct: () => reviseUpstream("product"),
+  reviseRequirements: () => reviseUpstream("requirements"),
+  expandOutput: () => retryOutput(true),
+  retryOutput: () => retryOutput(false),
+  guideOutput: () => {
+    const note = window.prompt("请填写精简建议。确认后将按当前额度重新生成，取消则保持暂停。");
+    if (note?.trim()) return retryOutput(false, note.trim());
+  },
   generateRules: () => saveRules(data.run, data.path, "auto"),
   downloadRules: () => {
     const link = document.createElement("a");
@@ -1006,6 +1044,7 @@ const commands = {
       throw Error("有尚未发送的详细设计意见，请先发送或清空。");
     return command("start");
   },
+  reassess: () => command("reassess"),
   repair: async () => {
     if (input.value.trim()) throw Error("有尚未发送的修改意见，请先发送或清空。");
     const info = data.run.stages[data.run.stage];

@@ -72,7 +72,7 @@ export function architectureTaskBoard(run) {
       <dl><dt>负责</dt><dd>${h(agentName(topic.roles[0], roles.get(topic.roles[0])))}</dd>
       <dt>复核</dt><dd>${h(agentName(topic.roles[1], roles.get(topic.roles[1])))}</dd>
       <dt>前置议题</dt><dd>${h(topic.depends_on.map(id => titles.get(id) ?? id).join("、") || "可独立分析")}</dd>
-      <dt>预期证据</dt><dd>${h(topic.evidence ?? "详细设计中的相关条款、备选方案取舍与待验证项")}</dd></dl>
+      <dt>预期证据</dt><dd>${h(topic.evidence ?? "需求与产品设计中的相关条款、备选方案取舍与待验证项")}</dd></dl>
       ${topicButton(topic.id)}</article>`).join("")}
     ${unassigned.map(request => `<article class="arch-task-card"><span class="arch-state">待你决定</span>
       <h3>${h(request.question)}</h3><p>${h(request.impact)}</p>
@@ -87,11 +87,16 @@ export function architectureFinalMarkup(run) {
   const turns = new Map((stage.discussion ?? []).map(item => [item.id, item]));
   const decisions = draft.decisions ?? stage.draft?.decisions ?? [];
   return `<div class="arch-workbench arch-final">
-    <div class="arch-final-head"><strong>${stage.confirmed ? "已确认 · 可交接 PM" : "待确认 · 架构草案"}${artifact ? " · v" + h(artifact.version) : ""}</strong>
+    <div class="arch-final-head"><strong>${stage.confirmed ? "已确认 · 供详细设计使用" : "待确认 · 架构草案"}${artifact ? " · v" + h(artifact.version) : ""}</strong>
     <p>${h(draft.summary)}</p></div>
     ${blockers.length ? '<div class="arch-human-question"><strong>还有 ' + blockers.length +
       ' 项待决事项</strong> <button type="button" data-open-confirm>处理待确认问题</button></div>' : ''}
-    <section><h3>架构规格</h3>${specMarkup(draft.spec, "architecture")}</section>
+    <section><h3>架构规格</h3>${draft.architecture
+      ? `<p>${h(draft.architecture.layers)} · ${h(draft.architecture.communication)}</p>
+          <p>${h(draft.architecture.infrastructure)}</p><p>${h(draft.architecture.consistency)}</p>
+          <ul>${draft.architecture.boundaries.map(b => `<li>${h(b.module_id)} · ${h(b.directory)} · ${h(b.responsibility)} · ${h((b.requirement_ids ?? []).join("、"))}</li>`).join("")}</ul>
+          <details><summary>技术栈、数据归属、共享文件与决策</summary><pre>${h(JSON.stringify(draft.architecture, null, 2))}</pre></details>`
+      : specMarkup(draft.spec, "architecture")}</section>
     ${decisions.length ? `<details class="arch-decisions-collapse"${decisions.length <= 4 ? " open" : ""}><summary>决策与依据（${decisions.length} 条）</summary><ul class="arch-decision-list">` + decisions.map(item => {
       const role = turns.get(item.proposal_id)?.role;
       const topic = topics.find(candidate => candidate.id === role?.topic_id);
@@ -201,7 +206,7 @@ export function architectureMarkup(run, { topicId, step, writable = false, busy 
   return `<div class="arch-workbench">
     <div class="arch-topbar-strip">
       <div class="arch-topbar-meta">
-        <span>依据详细设计：<strong>${h(design?.title ?? "待生成")}</strong></span>
+        <span>产品基线：<strong>${h(run.spec?.product ?? "待确认")}</strong></span>
         <span class="arch-meta-pill">${h(stateLabel)}${artifact ? " · Proposal v" + h(artifact.version) : ""}</span>
       </div>
       <div class="arch-topbar-links">

@@ -1,4 +1,5 @@
 """Strict, bounded public outputs from new collaboration calls."""
+import json
 from typing import Any, Literal
 from pydantic import BaseModel, Field, field_validator, model_validator
 from .blueprint import Engineering, compile_engineering
@@ -198,6 +199,14 @@ class ApiContract(BaseModel):
     error_codes: list[str] = Field(default_factory=list)
 
 
+def interface_view(contract):
+    """Render the compatibility view used by existing design readers."""
+    return dict(name=contract["name"], path=f"{contract['method']} {contract['path']}",
+                input_params=[json.dumps(contract.get("request_schema", {}), ensure_ascii=False)],
+                output_result=json.dumps(contract.get("response_schema", {}), ensure_ascii=False),
+                error_codes=contract.get("error_codes", []))
+
+
 class DbTableDdl(BaseModel):
     table: str = Field(min_length=1)
     sql: str = Field(min_length=1)
@@ -235,6 +244,18 @@ class DetailedDesign(BaseModel):
 
     @model_validator(mode="before")
     @classmethod
+    def derive_interface_view(cls, data):
+        # Keep imported legacy documents intact, including non-HTTP interfaces.
+        if not isinstance(data, dict) or data.get("interfaces") or not data.get("api_contracts"):
+            return data
+        contracts = [ApiContract.model_validate(item) for item in data["api_contracts"]]
+        endpoints = {(c.method, c.path) for c in contracts}
+        if len(endpoints) != len(contracts):
+            raise ValueError("同一 HTTP 方法和路径只能定义一次")
+        return {**data, "interfaces": [interface_view(c.model_dump()) for c in contracts]}
+
+    @model_validator(mode="before")
+    @classmethod
     def select_stack(cls, data):
         if isinstance(data, dict) and data.get("engineering_v2") is not None:
             return {**data, "target_stack": dict(backend="multi-component", language="",
@@ -251,15 +272,4 @@ class DetailedDesign(BaseModel):
         return self
 
 
-class ArchitectureTopic(BaseModel):
-    id: str = Field(pattern=r"^A[1-4]$")
-    question: str = Field(min_length=1, max_length=160)
-    roles: list[Literal["architect", "data", "security", "delivery", "product"]] = Field(min_length=2, max_length=2)
-    depends_on: list[str] = Field(default_factory=list, max_length=3)
-
-
-class ArchitectureAgenda(BaseModel):
-    topics: list[ArchitectureTopic] = Field(min_length=2, max_length=4)
-
-
-OUTPUTS = {"architecture_agenda": ArchitectureAgenda, "detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}
+OUTPUTS = {"detailed_design": DetailedDesign, "ballot": Ballot, "specialists": Specialists, "proposal": Proposal, "synthesis": Synthesis, "review": Review}

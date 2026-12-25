@@ -2,7 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from contextlib import nullcontext
-from . import chat_models
+from . import chat_models, output_limits, design_steps
 import copy
 import difflib
 import json
@@ -21,7 +21,7 @@ from . import storage as db
 from .adapter import pm_handoff
 from . import contract_gate as cg
 from .codegen.policy import compact_rules_for_design, resolve_project_rules
-from . import coordination
+from . import architecture, coordination
 from .models import OUTPUTS
 from .convergence import budget, remaining_requests, auto_records, topic_key
 from .prompts import STAGES, ROLES, VERSION, messages
@@ -76,22 +76,30 @@ def operation(store, rid, key, node, invoke, role=None):
     db.change(store, rid, "node.started", {"node_id": node, "node_execution_id": execution_id, "role": role}, started)
     started = time.monotonic()
     try:
-        with chat_models.scope(store, rid) if chat_enabled() else nullcontext():
-            output = invoke()
+        with output_limits.operation(key, state.get("output_retries", {}).get(key), (role or {}).get("name")):
+            with chat_models.scope(store, rid) if chat_enabled() else nullcontext():
+                output = invoke()
         if chat_enabled() and output in (None, {}, [], ""):
             raise ValueError("节点未产生有效结果")
     except (Exception, chat_models.Blocked) as exc:
         def fail(s):
             item = next(x for x in s["executions"] if x["id"] == execution_id)
+            if isinstance(exc, output_limits.Truncated):
+                item.update(status="paused", error=str(exc), ended_at=db.now())
+                s.setdefault("output_stops", {})[key] = exc.args[0]
+                s.get("output_retries", {}).pop(key, None)
+                return
             item.update(status="failed", error=str(exc), ended_at=db.now())
             if chat_enabled():
                 from .recovery import classify
                 category,owner=classify(str(exc))
                 item["route"]=dict(category=category,owner=owner)
-        db.change(store, rid, "node.failed", {"node_id": node, "node_execution_id": execution_id, "reason": str(exc)}, fail)
+        event = "node.paused" if isinstance(exc, output_limits.Truncated) else "node.failed"
+        db.change(store, rid, event, {"node_id": node, "node_execution_id": execution_id, "reason": str(exc)}, fail)
         raise
     def finish(s):
         item = next(x for x in s["executions"] if x["id"] == execution_id)
+        s.get("output_retries", {}).pop(key, None)
         item.update(status="succeeded", output=output, ended_at=db.now(), latency_ms=round((time.monotonic()-started)*1000))
         if chat_enabled():
             from .recovery import digest
@@ -171,9 +179,17 @@ def call_model(kind, context, role=None):
     # Provider and credentials are the same as the existing PM; no secrets enter traces.
     selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
     node = kind if kind in ("review", "detailed_design", "input_brief") else "discussion." + kind
+    if kind in (*design_steps.STEPS, *design_steps.GROUPS, "design_repair"):
+        node = "detailed_design"
+    elif kind == "design_check":
+        node = "review"
     provider = chat_models.provider(node, selector=selector.lower(), factory=HttpProvider.from_env)
     if not isinstance(provider, chat_models.Metered):
         provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
+    if node == "detailed_design" or kind == "design_check":
+        chat_models.design_output_limit(provider)
+        if kind in design_steps.GROUPS and design_steps.should_split(kind, context, getattr(provider, "max_tokens", None)):
+            return {"split": True, "summary": "预计超过单次输出上限，拆分生成"}
     scoped_revision = (kind == "detailed_design" and context.get("previous_design")
                        and not context["previous_design"].get("engineering_v2")
                        and context.get("revision_note", "").startswith("仅修订执行契约")
@@ -189,7 +205,7 @@ def call_model(kind, context, role=None):
             "material_id 必须照抄对应材料 id。不要使用范围。每段选择最多 6 条最关键证据。"
             "单段预处理只需总结本段核心契约、约束、测试和未决问题，clarification 为 null。")
     else:
-        conversation = messages(kind, context, role)
+        conversation = design_steps.prompt(kind, context) if kind in design_steps.SCHEMAS else messages(kind, context, role)
     if kind == "detailed_design" and chat_enabled():
         conversation[0]["content"] += (
             "如为 Windows 单 EXE，明确声明实际 database，test_command 为 studio-windows verify。"
@@ -220,6 +236,9 @@ def call_model(kind, context, role=None):
         conversation[0]["content"] += ("\n主持决策 decisions 必须对以下实际提案每条恰好写一次，"
             "proposal_id 原样完整复制，不得缩写、编造或省略，包含之前轮次："
             + json.dumps(proposal_ids, ensure_ascii=False))
+    if kind == "detailed_design":
+        conversation[0]["content"] += ("用简洁的工程条款表达，同一事实完整定义一次，其他位置按编号或名称引用。"
+                                       "保留所有必要字段、需求关联、接口、权限、异常分支和验收条件。只返回完整 JSON。")
     max_attempts = 3 if kind == "detailed_design" else 2
     for attempt in range(max_attempts):
         try:
@@ -229,23 +248,29 @@ def call_model(kind, context, role=None):
                 raw = provider.complete(conversation)
         except ProviderError as exc:
             message = str(exc)
-            # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
-            if "截断" in message and attempt < max_attempts - 1:
-                provider.max_tokens = min(max(provider.max_tokens, 4096) * 2, 32768)
-                conversation += [
-                    {"role": "user", "content": "上次输出因长度上限被截断。请把内容压缩到约 6000 字以内，确保返回完整、合法的 JSON。"}
-                ]
-                continue
             # 读超时通常来自长上下文或服务端排队，重试一次即可；PM_TIMEOUT 可调大。
             if attempt < max_attempts - 1 and ("timed out" in message or "超时" in message):
                 continue
             raise
         try:
-            schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else (coordination.SCHEMAS.get(kind) or OUTPUTS[kind])
+            schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else (coordination.SCHEMAS.get(kind) or design_steps.SCHEMAS.get(kind) or OUTPUTS[kind])
             if scoped_revision:
                 value = revise_execution_contract(previous, json.loads(extract_json(raw)))
             else:
                 value = schema.model_validate_json(extract_json(raw)).model_dump(by_alias=True)
+            if kind in ("architecture_initial", "architecture_final"):
+                design_steps.check_architecture(value, context["baseline"])
+                if kind == "architecture_final":
+                    validate_decisions({"decisions": value["responses"]}, context["proposals"])
+            if kind == "design_check":
+                if not design_steps.valid_evidence(value, context):
+                    raise ValueError("证据无法定位，请仅重新审核，逐字引用设计原文")
+                if context.get("findings"):
+                    allowed_steps = {f["step"] for f in context["findings"]}
+                    if len(value["blockers"]) > len(context["findings"]) or any(
+                        b["step"] not in allowed_steps for b in value["blockers"]
+                    ):
+                        raise ValueError("复核只能核对 findings 中上一轮遗留问题，不得新增阻塞项")
             if kind == "detailed_design" and chat_enabled():
                 from .recovery import check_design
                 check_design(context["design_spec"],value)
@@ -254,8 +279,6 @@ def call_model(kind, context, role=None):
             if kind == "proposal":
                 normalize_proposal(value, context)
                 validate_proposal(value, context)
-            if kind == "architecture_agenda":
-                validate_architecture_agenda(value)
             if kind == "ballot":
                 validate_ballot(value, context)
             if kind == "synthesis":
@@ -307,13 +330,13 @@ def baseline_issues(state, candidate):
     stage = state["stage"]
     protected = ["product", "scope", "requirements"] if stage != "requirements" else []
     if stage == "architecture":
-        protected.append("modules")
+        protected.append("design_items")
     # Imported explicit requirements and scope remain authoritative even in stage one.
     if state["input_mode"] == "spec":
         protected += [key for key in ("product", "scope", "requirements") if baseline.get(key)]
     if state["stages"].get(stage, {}).get("human_edit"):
         protected += {"requirements": ["product", "scope", "requirements", "constraints"],
-                      "product": ["modules", "design_items", "constraints"],
+                      "product": ["design_items", "constraints"],
                       "architecture": ["design_items", "constraints"]}[stage]
     for key in set(protected):
         if baseline.get(key) != candidate.get(key):
@@ -336,6 +359,7 @@ def save_artifact(store, rid, synthesis, round_no):
                                       fromfile=f"v{version-1}", tofile=f"v{version}", lineterm=""))
         s["artifacts"].append(dict(id="ART-"+uuid4().hex[:10], stage_id=s["stage"], version=version, round=round_no,
                                    spec=synthesis["spec"], summary=synthesis["summary"],
+                                   **({"architecture": synthesis["architecture"]} if synthesis.get("architecture") else {}),
                                    requirement_keywords=synthesis.get("requirement_keywords", []),
                                    product_keywords=synthesis.get("product_keywords", []),
                                    ui_acceptance=synthesis.get("ui_acceptance", []),
@@ -382,6 +406,9 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
         validate_proposal(value, context)
     elif kind == "synthesis":
         validate_decisions(value, context["proposals"])
+        if context["stage"] in ("requirements", "product"):
+            # Never let an upstream draft allocate software modules. Preserve supplied constraints.
+            value["spec"] = dict(value["spec"], modules=context.get("baseline", {}).get("modules", []))
         if context["stage"] == "product":
             value["ui_acceptance"] = design_checks(context["proposals"], value["decisions"])
         if context.get("vote_results"):
@@ -423,7 +450,7 @@ def plan_discussion(store, rid, key, context):
         agenda = operation(store, rid, key + ":agenda", "collaborate", lambda: {
             "summary": "产品与交互设计 Agent 并行设计。初稿交给设计 QA Agent 检查，再由产品 Agent 回应并定稿，评审 Agent 独立把关。",
             "batches": [[
-                {"role": "product", "task": "把已确认需求映射到用户任务、页面流转和模块边界，负责最终设计文档"},
+                {"role": "product", "task": "把已确认需求映射到用户任务、页面流转、界面状态和视觉规范，负责最终设计文档"},
                 {"role": "interaction", "task": member("interaction")["focus"]},
             ], [{"role": "design_qa", "task": member("design_qa")["focus"]}]],
         }, chair)
@@ -444,27 +471,28 @@ def publish_batch(store, rid, jobs, kind):
     db.change(store, rid, "roundtable.thinking", {"roles": roles}, thinking)
     try:
         with ThreadPoolExecutor(max_workers=min(len(jobs), 6)) as pool:
+            def generate(job_key, context, role):
+                with output_limits.operation(job_key, state.get("output_retries", {}).get(job_key), role["name"]):
+                    return model_turn(store, rid, kind, context, role, state)
             futures = {}
             for key, role, context in jobs:
                 if key not in cached and (state.get("step_remaining") is None or not futures):
-                    futures[key] = pool.submit(copy_context().run, model_turn, store, rid, kind, context, role, state)
+                    futures[key] = pool.submit(copy_context().run, generate, key, context, role)
             results = []
+            stopped = None
             for key, role, context in jobs:
-                value = operation(store, rid, key, "collaborate", lambda: futures[key].result(), role)
+                try:
+                    value = operation(store, rid, key, "collaborate", lambda: futures[key].result(), role)
+                except output_limits.Truncated as exc:
+                    stopped = exc
+                    continue
                 results.append(dict(id=key, role=role, **value))
+            if stopped:
+                raise stopped
             return results
     finally:
         db.change(store, rid, "roundtable.batch_closed",
                   mutate=lambda s: s["stages"][stage].update(thinking=[]))
-
-
-def validate_architecture_agenda(value):
-    seen = set()
-    for topic in value["topics"]:
-        if (topic["id"] in seen or len(set(topic["roles"])) != 2
-                or not set(topic["depends_on"]) <= seen):
-            raise ValueError("架构议题 ID 须唯一，每题必须有两名不同成员，依赖只能指向前置议题")
-        seen.add(topic["id"])
 
 
 ARCHITECTURE_ROLES = {
@@ -474,30 +502,6 @@ ARCHITECTURE_ROLES = {
     "delivery": ("交付 Agent", "构建、外部依赖与可验证验收"),
     "product": ("产品 Agent", "一期范围与用户验收"),
 }
-
-
-def architecture_turns(store, rid, key, topics, context, discussion):
-    round_no = context["discussion_round"]
-    completed = set()
-    collected = []
-    while len(completed) < len(topics):
-        batch = [topic for topic in topics if topic["id"] not in completed
-                 and (round_no or set(topic["depends_on"]) <= completed)]
-        jobs = []
-        for topic in batch:
-            own = [post for post in discussion if post["role"].get("topic_id") == topic["id"]]
-            upstream = [post for post in [*discussion, *collected]
-                        if post["role"].get("topic_id") in topic["depends_on"]]
-            for role_id in topic["roles"]:
-                name, focus = ARCHITECTURE_ROLES[role_id]
-                role = dict(id=role_id, name=name, focus=focus, topic_id=topic["id"])
-                scoped = dict(context, architecture_topic=topic,
-                              previous_discussion=own, upstream_topic_proposals=upstream,
-                              reply_targets=[post for post in own if post["role"]["id"] != role_id] if round_no else [])
-                jobs.append((f'{key}:topic:{topic["id"]}:{role_id}', role, scoped))
-        collected.extend(publish_batch(store, rid, jobs, "proposal"))
-        completed.update(topic["id"] for topic in batch)
-    return collected
 
 
 def validate_ballot(value, context):
@@ -639,6 +643,117 @@ def input_work(store, rid):
             continue
 
 
+def lead_architecture(store, rid, state, context, prefix):
+    """The lead owns both drafts. Specialists can only submit proposals."""
+    chair = member("architect")
+    from .templates import template_prompt_context
+    previous = state["stages"].get("architecture", {})
+    context = dict(context, template_directives=template_prompt_context(state, "architecture"),
+                   previous=previous.get("previous_architecture") or previous.get("human_draft"),
+                   review_feedback=previous.get("repair_review"))
+    initial = operation(store, rid, prefix+":initial", "architecture_initial",
+                        lambda: model_turn(store, rid, "architecture_initial", context, chair), chair)
+    roles = [dict(id=k, name=ARCHITECTURE_ROLES[k][0], focus=ARCHITECTURE_ROLES[k][1])
+             for k in initial["reviewers"]]
+    db.change(store, rid, "collaboration.started", {"roles": [chair, *roles]},
+              lambda s: s["stages"].setdefault("architecture", {}).update(roles=[chair, *roles]))
+    jobs = [(prefix+":expert:"+r["id"], r, dict(context, draft=initial, discussion_round=0,
+             previous_discussion=[], task="仅从专长审查总体方案。技术选型给出建议，后续验证列入风险。仅范围、验收或硬约束冲突可建议向用户提问。"))
+            for r in roles]
+    discussion = publish_batch(store, rid, jobs, "proposal")
+    result = operation(store, rid, prefix+":synthesis", "generate",
+                       lambda: model_turn(store, rid, "architecture_final",
+                                          dict(context, initial=initial, proposals=discussion), chair), chair)
+    draft = design_steps.synthesis(result, state["spec"])
+    # Ask only for outstanding human decisions. Evidence and engineering work stay in the document.
+    pending = remaining_requests(state, "architecture", draft)
+    questions = [r["question"] for r in pending]
+    draft["questions"] = questions
+    draft["decision_requests"] = [{k: v for k, v in r.items() if k != "key"} for r in pending]
+    operation(store, rid, prefix+":artifact", "artifact", lambda: _artifact(store, rid, draft, 1))
+    review = dict(passed=not questions, issues=[], summary="专业审查完成，主架构师已汇总意见")
+    matrix = None
+    if (state.get("project_rules") or {}).get("structured"):
+        matrix = operation(store, rid, prefix+":contract", "review", lambda: cg.architecture_review(state, draft))
+        review["issues"] = [dict(id="AC-"+r["ac_id"], severity="blocking", message=r["evidence"], requires_user=False)
+                            for r in matrix["rows"] if not r["passed"]]
+        review["passed"] = not (questions or review["issues"])
+    def publish(s):
+        s["stages"]["architecture"].update(draft=draft, discussion=discussion, review=review,
+            questions=questions, round=1, confirmed=False, budget=budget(state, "architecture"))
+        if matrix:
+            s.setdefault("contract_reviews", {})["architecture"] = matrix
+        s.update(status="needs_input" if questions else "needs_resolution" if review["issues"] else "awaiting_confirmation")
+    db.change(store, rid, "interaction.requested", {"reason": "请核对总体架构"}, publish)
+
+
+def design_parts(store, rid, state, context, epoch):
+    arch = state["stages"]["architecture"]["draft"]["architecture"]
+    prefix = f"detailed_design:{epoch}"
+    designer = dict(id="architect", name="详细设计 Agent", focus="业务与接口设计")
+    parts = {}
+
+    def request(kind, key, findings=()):
+        payload = design_steps.generation_context(kind, context, arch, copy.deepcopy(parts), findings)
+        def invoke():
+            try:
+                return model_turn(store, rid, kind, payload, designer)
+            except output_limits.Truncated:
+                if kind not in design_steps.GROUPS:
+                    raise
+            except ProviderError as exc:
+                if kind not in design_steps.GROUPS or "finish_reason=length" not in str(exc):
+                    raise
+            # Persist the split decision so a resume cannot repeat the oversized request.
+            return {"split": True}
+        return operation(store, rid, f"{prefix}:{key}", kind, invoke, designer)
+
+    def revise(key, findings):
+        edits = request("design_repair", key, findings)
+        for step in design_steps.STEPS:
+            if edits.get(step) is not None:
+                parts[step] = edits[step]
+
+    previous = context.get("previous_design") or {}
+    blocked = state.get("blocked_parts") or {}
+    previous_findings = []
+    if context.get("revision_note") and blocked and "capabilities" not in blocked:
+        parts.update(copy.deepcopy(blocked))
+        previous_findings = state.get("design_blockers", [])
+        revise("manual", previous_findings)
+    elif context.get("revision_note") and previous.get("design_version") == 3:
+        for step, (schema, _) in design_steps.STEPS.items():
+            parts[step] = schema.model_validate(previous).model_dump()
+        revise("manual", [])
+    else:
+        for group, steps in design_steps.GROUPS.items():
+            result = request(group, group)
+            for step in steps:
+                source = request(step, "split:" + step) if result.get("split") else result
+                parts[step] = design_steps.STEPS[step][0].model_validate(source).model_dump()
+
+    for attempt in range(3):
+        issues = design_steps.inspect(parts, state["spec"], arch)
+        if not issues:
+            payload = design_steps.generation_context("design_check", context, arch, copy.deepcopy(parts), previous_findings)
+            def audit():
+                result = model_turn(store, rid, "design_check", payload, member("reviewer"))
+                if not design_steps.valid_evidence(result, payload):
+                    raise ValueError("评审引用错误，请重新审核")
+                return result
+            report = operation(store, rid, f"{prefix}:audit:{attempt}", "design_check", audit, member("reviewer"))
+            issues = report["blockers"]
+        if not issues:
+            return design_steps.assemble(parts, state["spec"], arch)
+        if attempt == 2 or any(i["step"] == "upstream" for i in issues):
+            break
+        previous_findings = issues
+        revise(f"repair:{attempt}" if attempt else "repair", issues)
+    db.change(store, rid, "design.blocked", {"issues": issues},
+              lambda s: s.update(blocked_parts=parts, design_blockers=issues, status="paused", error="；".join(i["message"] for i in issues)))
+    raise Paused()
+
+
 def stage_work(store, rid):
     state = checkpoint(store, rid)
     stage = state["stage"]
@@ -682,37 +797,24 @@ def stage_work(store, rid):
         context["previous_requirements_handoff"] = previous
     if state.get("roundtable") and stage in ("requirements", "product"):
         context["roundtable"] = True
-    if state.get("architecture") is not None and stage == "architecture" and state.get("detailed_design"):
-        context["detailed_design"] = state["detailed_design"]
-    elif stage == "architecture" and state.get("detailed_design"):
+    if stage == "architecture" and state.get("detailed_design"):
         context["detailed_design"] = state["detailed_design"]
     context["project_rules"] = compact_rules_for_design(resolve_project_rules(state), stage)
+    if stage == "architecture":
+        context["architecture_basis"] = architecture.baseline(state)
+        if architecture.inherited_flows(state):
+            # The flows already appear in detailed_design. Keep all later gates intact.
+            context["project_rules"].pop("strict_contract", None)
+    if stage == "architecture" and (state.get("coordinated") or state.get("imported_design")):
+        return lead_architecture(store, rid, state, context, prefix)
     seed = [] if context.get("roundtable") else (stage_state.get("seed_discussion") or [])
     batches = None
-    topics = []
     targeted = bool(stage == "architecture" and seed and stage_state.get("repair_review"))
     if targeted:
         context["review_feedback"] = stage_state["repair_review"]
         context["repair_scope"] = ("沿用已完成的圆桌结论，按最新用户决定修订。保留基线设计数字、交互及异常分支，"
                                    "逐条解决阻断项，不得擅自精简已确认的页面规格。")
-    topic_mode = not targeted and stage == "architecture" and (state.get("coordinated") or state.get("imported_design"))
-    legacy_started = any(item["key"].startswith(prefix + ":") for item in state["executions"])
-    if topic_mode and (stage_state.get("architecture_topics") or not legacy_started
-                       or any(item["key"] == prefix + ":topic-agenda" for item in state["executions"])):
-        agenda = operation(store, rid, prefix + ":topic-agenda", "collaborate",
-                           lambda: model_turn(store, rid, "architecture_agenda", context, member("coordinator")),
-                           member("coordinator"))
-        topics = agenda["topics"]
-        validate_architecture_agenda(agenda)
-        context["architecture_topics"] = topics
-        context["prior_architecture_findings"] = [
-            {"role": item["role"]["name"], "summary": item["summary"]} for item in seed[-12:]
-        ]
-        seed = []
-        role_ids = dict.fromkeys(role_id for topic in topics for role_id in topic["roles"])
-        roles = [dict(id=role_id, name=ARCHITECTURE_ROLES[role_id][0], focus=ARCHITECTURE_ROLES[role_id][1])
-                 for role_id in role_ids]
-    elif state.get("coordinated") and context.get("roundtable"):
+    if state.get("coordinated") and context.get("roundtable"):
         agenda, batches = plan_discussion(store, rid, prefix, context)
         roles = [role for batch in batches for role in batch]
     elif stage == "requirements":
@@ -728,12 +830,12 @@ def stage_work(store, rid):
                 roles.append(role)
     db.change(store, rid, "collaboration.started", {"roles": roles},
               lambda s: s["stages"].setdefault(stage, {}).update(roles=roles,
-                  **({"architecture_topics": topics} if topics else {}),
                   **({"agenda": agenda} if batches else {})))
     discussion = copy.deepcopy(seed)
     seeded = bool(discussion)
     context["human_draft"] = stage_state.get("human_draft")
     draft = None
+    prior_matrix = state.get("contract_reviews", {}).get("architecture")
     for revision in range(3):
         if revision:
             draft = operation(store, rid, f"{prefix}:v{revision}:repair", "generate",
@@ -754,16 +856,7 @@ def stage_work(store, rid):
                 unresolved_roles = {p["role"]["id"] for p in discussion if p["id"] in unresolved_ids}
                 if unresolved_roles:
                     participants = [role for role in roles if role["id"] in unresolved_roles]
-            if topics:
-                active_topics = topics
-                if discussion_round > 1 and draft:
-                    by_proposal = {post["id"]: post["role"].get("topic_id") for post in discussion}
-                    unresolved = {by_proposal.get(decision["proposal_id"]) for decision in draft["decisions"]
-                                  if decision["disposition"] == "needs_evidence"}
-                    active_topics = [topic for topic in topics if topic["id"] in unresolved] or topics
-                discussion.extend(architecture_turns(store, rid, round_key, active_topics, shared, discussion))
-            else:
-                discussion.extend(coordinated_turns(store, rid, round_key, batches, shared, discussion, participants) if batches else
+            discussion.extend(coordinated_turns(store, rid, round_key, batches, shared, discussion, participants) if batches else
                                   collect_proposals(store, rid, round_key, participants, shared, discussion))
             if batches and discussion_round:
                 context["vote_results"] = vote_on_options(store, rid, round_key, batches, context, discussion)
@@ -815,8 +908,9 @@ def stage_work(store, rid):
         doc = (state.get("project_rules") or {}).get("structured") if stage == "architecture" else None
         matrix = None
         if doc:
-            key = f"{prefix}:v{revision}:contract:{cg.fingerprint([doc, draft])}"
-            matrix = operation(store, rid, key, "review", lambda: cg.audit(doc, stage, draft))
+            key = f"{prefix}:v{revision}:architecture-review:{cg.fingerprint([doc, draft, state.get('detailed_design')])}"
+            matrix = operation(store, rid, key, "review", lambda: cg.architecture_review(state, draft, prior_matrix))
+            prior_matrix = matrix
             review["issues"].extend(dict(id="AC-"+row["ac_id"], severity="blocking", requires_user=False,
                                          message=row["ac_id"]+" "+row["evidence"])
                                     for row in matrix["rows"] if not row["passed"])
@@ -857,6 +951,8 @@ def stage_work(store, rid):
         final_provisional = (autonomous or ordinary_only) and not hard and (not passed or bool(records))
         questions = [] if autonomous else [request["question"] for request in requests]
         gaps_ac = matrix and cg.failures(matrix)
+        audit_only = bool(gaps_ac and all(row.get("audit_error") for row in matrix["rows"] if not row["passed"])
+                          and all(issue["id"].startswith("AC-") for issue in blocked))
         if gaps_ac and revision < 2:
             questions, user_issues = [], []
         def reviewed(s):
@@ -889,6 +985,10 @@ def stage_work(store, rid):
         if passed or final_provisional:
             db.change(store,rid,"interaction.requested",{"reason":"AI 已形成暂定方案，请核对影响并最终确认" if final_provisional else "审查通过，等待人工确认"},lambda s:s.update(status="awaiting_confirmation"))
             return
+        if audit_only:
+            db.change(store, rid, "interaction.requested", {"reason": "审计引用重试后仍无效，保留当前架构，需重新审计"},
+                      lambda s: s.update(status="needs_resolution"))
+            return
         if gaps_ac and revision < 2:
             context["review_feedback"] = review
             continue
@@ -908,6 +1008,31 @@ def stage_work(store, rid):
 def reassess_stage(state):
     """Reapply the gate to an unchanged, previously reviewed artifact; no model call."""
     stage = state["stage"]
+    if stage == "architecture" and state["status"] == "needs_resolution":
+        info = state["stages"][stage]
+        draft = info["draft"]
+        matrix = state.get("contract_reviews", {}).get(stage) or {}
+        review = info["review"]
+        issues = review["issues"]
+        failed = {"AC-" + r["ac_id"] for r in matrix.get("rows", []) if not r["passed"]}
+        blocked = {i["id"] for i in issues if i["severity"] == "blocking"}
+        if (not failed or blocked != failed or not review.get("reported_passed")
+                or info.get("questions") or any(i["requires_user"] for i in issues)
+                or not architecture.inherited_flows(state)
+                or matrix.get("artifact") != cg.fingerprint(cg.artifact(stage, draft))
+                or matrix.get("contract") != cg.fingerprint(state["project_rules"]["structured"])
+                or baseline_issues(state, draft["spec"])
+                or gap_check_spec(draft["spec"], normalize_spec_dict(draft["spec"]))["errors"]
+                or remaining_requests(state, stage, draft)):
+            raise HTTPException(409, "存在设计问题或规则已变化，请修订后重新评审")
+        if any(not r["passed"] and not (r.get("audit_error") or r["evidence"].startswith("无法定位审计引用："))
+               for r in matrix["rows"]):
+            raise HTTPException(409, "存在实质缺失，请修订架构")
+        state["contract_reviews"][stage] = cg.architecture_review(state, draft)
+        review.update(passed=True, issues=[i for i in issues if i["id"] not in failed])
+        info.update(hard_conflicts=[], provisional=False)
+        state.update(status="awaiting_confirmation", error=None)
+        return
     if state["status"] != "needs_input" or stage not in STAGES:
         raise HTTPException(409, "仅能重新检查停在人工答疑的阶段")
     info = state["stages"][stage]
@@ -982,23 +1107,29 @@ def detailed_design_work(store, rid):
     epoch = state.get("planning_epoch", 1)
     from .templates import template_prompt_context
     tpl_directives = template_prompt_context(state, "detailed_design")
-    context = dict(
-        design_spec=state["spec"],
-        approved_proposals=pm_handoff(state),
-        project_rules=compact_rules_for_design(resolve_project_rules(state), "detailed_design"),
-    )
+    # The PM handoff repeats the whole spec, architecture and rules in several snapshots.
+    rules = compact_rules_for_design(resolve_project_rules(state), "detailed_design")
+    for key in ("design_constraints", "test_matrix", "acceptance_policies"):
+        rules.pop(key, None)  # Original requirements and architecture are already included.
+    context = dict(design_spec=state["spec"], project_rules=rules,
+                   ui_acceptance=state["stages"].get("product", {}).get("draft", {}).get("ui_acceptance", []))
     if tpl_directives:
         context["template_directives"] = tpl_directives
     revision = next((a for a in reversed(state["answers"]) if a.get("action") == "revise_design"
                      and a.get("epoch") == epoch), None)
     if revision:
-        context.update(revision_note=revision["text"], previous_design=next(
+        context.update(revision_note=revision["text"], previous_design=None if state.get("blocked_parts") else next(
             (e["output"] for e in reversed(state["executions"])
              if e["node_id"] == "write_design" and e["status"] == "succeeded"), None))
 
+    document = design_parts(store, rid, state, context, epoch)
+    if chat_enabled():
+        from .recovery import check_design
+        check_design(state["spec"], document)
+
     def write_design():
-        doc = call_model("detailed_design", context, member("architect"))
-        checks = (context["approved_proposals"] or {}).get("ui_acceptance")
+        doc = document
+        checks = context["ui_acceptance"]
         if checks:
             doc["ui_acceptance"] = checks
         return doc
@@ -1011,13 +1142,20 @@ def detailed_design_work(store, rid):
     )
 
     def _save_design(s):
+        s.pop("blocked_parts", None)
         s.update(
             detailed_design=document,
-            stage="planning" if s["stages"].get("architecture", {}).get("confirmed") else "architecture",
+            stage="planning", design_blockers=[], error=None,
             status="ready",
         )
         if rules_doc is not None and (s.get("project_rules") or {}).get("status") != "frozen":
             s["project_rules"] = rules_doc
+            if rules_doc.get("rule_source") != "upload":
+                from .structured_rules import generate
+                rules_doc.update(rule_source="auto", structured=generate(s).model_dump())
+                s["project_rules"] = resolve_project_rules(s)
+                draft = s["stages"]["architecture"]["draft"]
+                s.setdefault("contract_reviews", {})["architecture"] = cg.architecture_review(s, draft)
 
     db.change(store, rid, "detailed_design.created", mutate=_save_design)
 
@@ -1028,10 +1166,14 @@ def planning_work(store, rid, adapter):
     spec_ref = operation(store, rid, prefix+":spec", "spec_adapter", lambda: adapter.create_spec(state["spec"]))
     doc = (state.get("project_rules") or {}).get("structured")
     handoff = pm_handoff(state)
-    architecture = state["stages"].get("architecture", {})
-    if doc and not cg.valid(state.get("contract_reviews", {}).get("architecture"), doc,
-                            "architecture", architecture.get("draft") or {}):
-        raise ValueError("项目规则或架构已变更，请重新审查架构")
+    if doc and not cg.architecture_valid(state):
+        draft = state["stages"]["architecture"]["draft"]
+        matrix = operation(store, rid, prefix+":rules:"+cg.fingerprint([draft, doc]), "review",
+                           lambda: cg.architecture_review(state, draft))
+        state = db.change(store, rid, "rules.reviewed", mutate=lambda s:
+                          s.setdefault("contract_reviews", {}).update(architecture=matrix))
+        if not cg.architecture_valid(state):
+            raise ValueError("项目规则或架构已变更，请重新审查架构")
     for attempt in range(3):
         key = prefix+":plan" + (f":{cg.fingerprint(doc)}:{attempt}" if doc else "")
         ref = operation(store, rid, key, "plan", lambda: adapter.plan(spec_ref, handoff))
@@ -1088,6 +1230,9 @@ def work(store, rid, adapter):
             planning_work(store, rid, adapter)
     except Paused:
         pass
+    except output_limits.Truncated as exc:
+        db.change(store, rid, "run.output_truncated", exc.args[0],
+                  lambda s: s.update(status="paused", error=None, pause_requested=False))
     except chat_models.Blocked as exc:
         db.change(store, rid, "run.blocked", exc.args[0],
                   lambda s: s.update(status="paused", error=exc.code, pause_requested=False))

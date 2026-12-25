@@ -1,4 +1,4 @@
-"""Generate and export the six standard Markdown engineering specifications and review deliverables."""
+"""Generate and export the standard Markdown engineering specifications and review deliverables."""
 from __future__ import annotations
 
 from contextlib import closing
@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from ..chat_mode import chat_enabled
 from .prompts import LABELS
+from .models import interface_view
 
 
 def _md_cell(value: Any) -> str:
@@ -202,7 +203,6 @@ def _overview_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         or spec.get("product_keywords")
         or []
     )
-    modules = spec.get("modules") or []
     design_items = spec.get("design_items") or spec.get("design_refs") or []
     ready = bool(artifact or draft.get("spec"))
 
@@ -221,49 +221,24 @@ def _overview_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         lines.append("- 待产品设计阶段收束关键词。")
     lines.append("")
 
-    lines.append("## 2. 系统总体模块划分")
-    if modules:
-        lines.extend([
-            "| 模块编号 | 核心职责 | 关联需求 |",
-            "| :--- | :--- | :--- |",
-        ])
-        for mod in modules:
-            rids = ", ".join(str(r) for r in _as_list(mod.get("requirement_ids"))) or "-"
-            lines.append(
-                f"| `{_md_cell(mod.get('id'))}` | {_md_cell(mod.get('responsibility') or mod.get('name'))} | {_md_cell(rids)} |"
-            )
-    else:
-        lines.append("暂无模块划分记录。")
-    lines.append("")
-
-    lines.append("## 3. 核心页面与产品设计条目")
+    lines.append("## 2. 核心页面与产品设计条目")
     if design_items:
         lines.extend([
-            "| 条目编号 | 类型 | 设计说明与交互边界 |",
-            "| :--- | :--- | :--- |",
+            "| 条目编号 | 类型 | 设计说明与交互边界 | 关联需求 |",
+            "| :--- | :--- | :--- | :--- |",
         ])
         for item in design_items:
             lines.append(
-                f"| `{_md_cell(item.get('id'))}` | {_md_cell(item.get('kind') or item.get('type') or 'page')} | {_md_cell(item.get('description') or item.get('name'))} |"
+                f"| `{_md_cell(item.get('id'))}` | {_md_cell(item.get('kind') or item.get('type') or 'page')} | {_md_cell(item.get('description') or item.get('name'))} | {_md_cell('、'.join(item.get('requirement_ids', [])))} |"
             )
     else:
         lines.append("暂无交互条目记录。")
     lines.append("")
 
     lines.extend(_ui_checks(draft))
-    arch_art = _latest_artifact(state, "architecture")
-    lines.append("## 4. 架构演进与技术约束")
-    if arch_art:
-        lines.append(f"- **系统架构收敛**：{arch_art.get('summary', '')}")
-    for con in spec.get("constraints") or []:
-        detail = con.get("detail") if isinstance(con, dict) else con
-        if detail:
-            lines.append(f"- {detail}")
-    lines.append("")
-
     decision_lines = _decisions_lines(state, artifact, stage_info)
     if decision_lines:
-        lines.append("## 5. 产品圆桌讨论与取舍")
+        lines.append("## 3. 产品圆桌讨论与取舍")
         lines.extend(decision_lines)
         lines.append("")
 
@@ -401,7 +376,7 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         md = "\n".join([
             f"# {product} · 详细设计说明书",
             "",
-            "> 产品设计确认后自动生成《详细设计说明书》。",
+            "> 总体架构确认后自动生成《详细设计说明书》。",
         ])
         return md, False, []
 
@@ -439,6 +414,10 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         lines.append("## 3. 数据结构设计")
         for idx, entity in enumerate(doc.get("entities") or [], 1):
             lines.append(f"### 3.{idx} {entity.get('name', '数据实体')}")
+            if entity.get("owner"):
+                lines.append("数据所有者 · " + entity["owner"])
+                lines.extend("- " + c for c in entity["constraints"])
+                lines.extend("- 关联实体 · " + r for r in entity["references"])
             if entity.get("description"):
                 lines.append(entity["description"])
                 lines.append("")
@@ -454,7 +433,11 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
             lines.append("")
 
         lines.append("## 4. 接口设计")
+        views = [interface_view(api) for api in doc.get("api_contracts", [])]
         for iface in doc.get("interfaces") or []:
+            if iface in views:
+                lines.append(f"- {iface['name']} · `{iface['path']}`（参数、响应及错误码见第 7 节）")
+                continue
             lines.append(f"### {iface.get('name', '接口定义')}")
             lines.append(f"- **接口名称 / 路径**：`{iface.get('path', '')}`")
             if iface.get("input_params"):
@@ -471,6 +454,8 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
         lines.append("## 5. 处理流程与核心逻辑")
         for flow in doc.get("flows") or []:
             lines.append(f"### {flow.get('name', '核心流程')}")
+            if flow.get("contract_ids"):
+                lines.append("关联契约 · " + "、".join(flow["contract_ids"]))
             for idx, step in enumerate(flow.get("steps") or [], 1):
                 lines.append(f"{idx}. {step}")
             if flow.get("exception_branches"):
@@ -529,6 +514,8 @@ def _detailed_design_md(state: dict[str, Any]) -> tuple[str, bool, list[str]]:
                     lines.append(para)
                 lines.append("")
 
+    if "capabilities" in doc:
+        lines.extend(_contract_lines(doc))
     lines.extend(_ui_checks(doc))
     return "\n".join(lines), True, []
 
@@ -795,17 +782,129 @@ def _experiment_review_md(state: dict[str, Any], bundle: dict[str, Any]) -> tupl
     return "\n".join(lines), ready, []
 
 
+def _architecture_md(plan):
+    lines = ["# 总体架构设计说明书", "", plan["summary"], "", "## 技术选型与运行方式"]
+    lines.extend(f"- {k} · `{v}`" for k, v in plan["target_stack"].items())
+    for name, key in [("系统分层", "layers"), ("模块通信", "communication"),
+                      ("公共基础设施", "infrastructure"), ("事务与数据一致性", "consistency")]:
+        lines.extend(["", "## " + name, plan[key]])
+    lines.extend(["", "## 模块边界与依赖"])
+    nodes = {r["module_id"]: f"M{i}" for i, r in enumerate(plan["boundaries"])}
+    graph = ["```mermaid", "flowchart LR"]
+    for row in plan["boundaries"]:
+        mid = row["module_id"]
+        lines.extend(["", f"### {mid} · `{row['directory']}`", row["responsibility"],
+                      "- 关联需求 · " + ("、".join(row.get("requirement_ids", [])) or "无"),
+                      "- 数据归属 · " + ("、".join(row["owns"]) or "无"),
+                      "- 依赖模块 · " + ("、".join(row["depends_on"]) or "无")])
+        graph.append(f'  {nodes[mid]}["{_md_cell(mid)}"]')
+        graph.extend(f"  {nodes[mid]} --> {nodes[dep]}" for dep in row["depends_on"])
+    lines.extend(["", *graph, "```", "", "## 工程入口与共享文件"])
+    lines.extend(f"- `{f['path']}` · {f['owner_module']} · {f['responsibility']}" for f in plan["repo_layout"])
+    lines.extend(["", "## 关键决策与约束", *["- " + d for d in plan["decisions"] + plan["constraints"]]])
+    if plan.get("follow_ups"):
+        lines.extend(["", "## 后续工作（无需答复）", *["- " + item for item in plan["follow_ups"]]])
+    return "\n".join(lines), True, []
+
+
+def _contract_lines(doc):
+    lines = ["", "## 模块能力"]
+    for cap in doc["capabilities"]:
+        lines.append(f"- {cap['module_id']}（{'、'.join(cap['requirement_ids'])}） · {'、'.join(cap['abilities'])}")
+    for title, field in [("公共类型", "shared_types"), ("枚举", "enums")]:
+        if doc[field]:
+            lines.extend(["", "## " + title])
+            for name, value in doc[field].items():
+                lines.append(f"- {name} · " + ("、".join(value) if isinstance(value, list) else value))
+    lines.extend(_state_lines(doc))
+    for c in doc["internal_contracts"]:
+        lines.extend(["", f"## {c['id']} · {c['kind']}", f"提供方 {c['provider']}，调用方 {'、'.join(c['consumers'])}",
+                      "", f"`{c['signature']}`", c["behavior"], "异常 · " + ("、".join(c["errors"]) or "无")])
+    return lines
+
+
+def _state_lines(doc):
+    lines = []
+    for machine in doc["state_machines"]:
+        lines.extend(["", "## 状态机 · " + machine["entity"], machine["conflicts"], "", "```mermaid", "stateDiagram-v2"])
+        names = {state: f"S{i}" for i, state in enumerate(doc["enums"][machine["enum"]])}
+        lines.extend(f'    state "{s}" as {key}' for s, key in names.items())
+        for t in machine["transitions"]:
+            lines.append(f"    {names[t['source']]} --> {names[t['target']]}: {t['event']}")
+        lines.extend(["```", ""])
+        for t in machine["transitions"]:
+            lines.append(f"- {t['source']} · {t['event']} · {t['condition']} · {t['target']} · {t['effect']}")
+            if "actor" in t:
+                lines.append(f"  - 操作者 · {t['actor']}，幂等 · {t['idempotency']}")
+    if doc["invariants"]:
+        lines.extend(["", "## 业务不变量", *["- " + v for v in doc["invariants"]]])
+    return lines
+
+
+DETAIL_FILES = (("data_model", "逻辑数据模型"), ("states", "状态机"),
+                ("contracts", "公共接口契约"), ("flows", "核心业务流程"))
+
+
+def detail_markdown(doc):
+    """Render the four authoritative views without another model call."""
+    def names(values):
+        return "、".join(values) or "无"
+
+    data = []
+    for title, field in (("公共类型", "shared_types"), ("枚举", "enums")):
+        if doc[field]:
+            data.extend(["", "## " + title])
+            for key, value in doc[field].items():
+                data.append(f"- {key} · {names(value) if isinstance(value, list) else value}")
+    for e in doc["entities"]:
+        data.extend(["", f"## {e['name']} · {e['owner']}", e.get("description", ""),
+                     "", "| 字段 | 类型 | 必填 | 说明 |", "| --- | --- | --- | --- |"])
+        for f in e["fields"]:
+            row = (f["name"], f["type"], "是" if f["required"] else "否", f["description"])
+            data.append("| " + " | ".join(map(_md_cell, row)) + " |")
+        data.extend(["", "关联实体 · " + names(e["references"]), *["- " + c for c in e["constraints"]]])
+    api = []
+    for c in doc["api_contracts"]:
+        api.extend(["", f"## {c['id']} · {c['name']}", f"`{c['method']} {c['path']}`", "",
+                    "- 所属模块 · " + c["owner"], "- 需要认证 · " + ("是" if c["auth_required"] else "否"),
+                    "- 权限 · " + c["permission"], "- 幂等 · " + c["idempotency"],
+                    "- 错误 · " + names(c["error_codes"])])
+        for title, field in (("请求", "request_schema"), (f"响应 {c['success_status']}", "response_schema")):
+            api.extend(["", "### " + title, "```json", json.dumps(c[field], ensure_ascii=False, indent=2), "```"])
+    flows = []
+    for f in doc["flows"]:
+        flows.extend(["", "## " + f["name"], ""])
+        for label, key in (("需求", "requirement_ids"), ("模块", "module_ids"),
+                           ("接口", "contract_ids"), ("状态转换", "transitions")):
+            flows.append(f"- {label} · {names(f[key])}")
+        flows.extend(["", *[f"{i}. {step}" for i, step in enumerate(f["steps"], 1)],
+                      "", "异常处理 · " + names(f["exception_branches"])])
+    rows = dict(data_model=data, states=_state_lines(doc), contracts=api, flows=flows)
+    return {key: "\n".join(["# " + title, "", *(rows[key] or ["本项目无适用条目。"])])
+            for key, title in DETAIL_FILES}
+
+
 def list_documents(state: dict[str, Any], store: Any = None) -> list[dict[str, Any]]:
-    """Build all six Markdown engineering documents for a Studio run."""
+    """Build Markdown engineering documents for a Studio run."""
     bundle = _load_plan_bundle(state, store)
     specs = [
         ("requirements_spec", "design_spec", "需求规格说明书", "requirements-spec.md", "requirements", _requirements_spec_md(state)),
         ("overview_design", "design_spec", "概要设计说明书", "overview-design.md", "product", _overview_design_md(state)),
-        ("detailed_design", "design_spec", "详细设计说明书", "detailed-design.md", "detailed_design", _detailed_design_md(state)),
         ("completion_report", "delivery", "项目完成情况说明书", "project-completion-report.md", "delivery", _completion_report_md(state, bundle)),
         ("requirements_review", "delivery", "需求评审文档", "requirements-review.md", "delivery", _requirements_review_md(state, bundle)),
         ("experiment_review", "delivery", "基础实验评审表", "experiment-review-table.md", "delivery", _experiment_review_md(state, bundle)),
     ]
+    design = state.get("detailed_design") or {}
+    if design.get("design_version") == 3:
+        pages = detail_markdown(design)
+        specs[2:2] = [(key, "design_spec", title, f"{i:02d}-{title}.md", "detailed_design",
+                       (pages[key], True, [])) for i, (key, title) in enumerate(DETAIL_FILES, 1)]
+    else:
+        specs.insert(2, ("detailed_design", "design_spec", "详细设计说明书", "detailed-design.md",
+                         "detailed_design", _detailed_design_md(state)))
+    arch = state.get("stages", {}).get("architecture", {}).get("draft", {}).get("architecture")
+    if arch:
+        specs.insert(2, ("architecture", "design_spec", "总体架构", "architecture.md", "architecture", _architecture_md(arch)))
     docs: list[dict[str, Any]] = []
     for doc_id, group, title, filename, stage_id, (markdown, ready, keywords) in specs:
         docs.append({

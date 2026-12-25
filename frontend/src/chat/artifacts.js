@@ -74,7 +74,7 @@ export function reportText(doc, { run, plan, execution, review, release }) {
       bullet(b.open_questions),
     ].join("\n\n");
   }
-  if (doc.id === "architecture") return architecture(run.stages.architecture);
+  if (doc.id === "architecture" && !run.stages.architecture.draft?.architecture) return architecture(run.stages.architecture);
   if (doc.id === "tasks") return ["# 任务计划", ...plan.tasks.map(taskText)].join("\n\n");
   if (doc.id === "lanes")
     return [

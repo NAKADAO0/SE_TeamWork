@@ -21,6 +21,7 @@ from . import fields as F
 from .models import ProviderError
 
 
+output_policy = ContextVar("output_policy", default=None)
 chat_factory = ContextVar('chat_provider_factory', default=None)
 
 
@@ -98,6 +99,7 @@ class HttpProvider:
         self._usage_local = threading.local()
         # 显式声明输出上限：不传时由服务端默认值决定，长 JSON 容易被静默截断。
         self.max_tokens = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", 8192)
+        self.output_ceiling = self.max_tokens if max_tokens is not None or os.getenv("PM_MAX_TOKENS") else 32768
 
     @classmethod
     def from_env(cls) -> "Provider":
@@ -120,14 +122,19 @@ class HttpProvider:
 
     def complete(self, messages: list[dict], *, json_object: bool = False) -> str:
         self._usage_local.value = None
+        policy = output_policy.get()
+        limit = self.max_tokens
+        if policy:
+            limit = policy.limit(limit, self.output_ceiling)
+            messages = policy.prompt(messages)
         payload = {"model": self.model, "messages": messages, "temperature": 0.2}
         host = urllib.parse.urlsplit(self.base_url).hostname
         if host in {"api.deepseek.com", "api.xiaomimimo.com"}:
             payload["thinking"] = {"type": "disabled"}
             if json_object:
                 payload["response_format"] = {"type": "json_object"}
-        if self.max_tokens:
-            payload["max_tokens"] = self.max_tokens
+        if limit:
+            payload["max_tokens"] = limit
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             f"{self.base_url}/chat/completions",
@@ -162,6 +169,8 @@ class HttpProvider:
         except (KeyError, IndexError, TypeError) as e:
             raise ProviderError("模型响应缺少 choices[0]") from e
         if choice.get("finish_reason") == "length":
+            if policy:
+                policy.stop(limit, self.output_ceiling)
             # 被截断的 JSON 无法解析；必须报“截断”，不能含糊成“格式无效”。
             raise ProviderError(
                 "模型输出被截断（finish_reason=length）：请提高 PM_MAX_TOKENS 或缩短单次产出"
