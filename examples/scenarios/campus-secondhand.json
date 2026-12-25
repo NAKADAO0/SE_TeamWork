@@ -1,0 +1,165 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "SCENARIO-CAMPUS-BOOK",
+  "version": 1,
+  "title": "校园二手书交易平台",
+  "project_type": "greenfield",
+  "background": {
+    "summary": "面向在校学生的二手教材与图书交易平台。学生可以发布闲置书籍、按课程/ISBN/校区查找，并通过平台完成下单；管理员负责审核发布内容。",
+    "goals": [
+      "让学生快速发布和查找二手书",
+      "支持按课程、ISBN、校区筛选",
+      "交易过程可追溯，重复下单不会产生脏数据"
+    ],
+    "stakeholders": ["学生买家", "学生卖家", "平台管理员"],
+    "glossary": [
+      {"term": "一口价", "definition": "书籍以固定价格直接购买，不支持竞价。"},
+      {"term": "求购", "definition": "买家发布希望购买的书籍信息，等待卖家响应。"}
+    ]
+  },
+  "business_logic": "卖家填写书籍信息并提交审核 → 管理员审核 → 审核通过的书籍进入可购买列表 → 买家按校区/课程/ISBN 筛选 → 买家下单时按业务规则占用书籍并生成订单 → 已售书籍不可再次下单；重复下单按幂等规则返回 409。",
+  "business_rules": [
+    {
+      "id": "BR-BOOK-01",
+      "title": "发布审核后才能展示",
+      "statement": "卖家发布书籍后进入待审核状态；只有审核通过的书籍才能被搜索和下单；已售出的书籍不能再被下单。",
+      "acceptance": "待审核或已售出书籍不会出现在可购买列表中；管理员审核通过后立即对买家可见。",
+      "priority": "P0",
+      "category": "workflow",
+      "rationale": "校园二手书需要管理员审核，避免违规内容进入交易。",
+      "requirement_ids": ["R1", "R2"]
+    },
+    {
+      "id": "BR-BOOK-02",
+      "title": "同一买家对同一本书只能成功下单一次",
+      "statement": "同一买家对同一本书的重复下单请求必须幂等：第一次成功后返回成功订单，后续请求返回 409，不得产生重复订单。",
+      "acceptance": "连续两次提交同一 buyer + book 的下单请求，订单表只有一条记录，第二次响应状态码为 409。",
+      "priority": "P0",
+      "category": "invariant",
+      "rationale": "避免重复扣款/重复占用库存。",
+      "requirement_ids": ["R2"]
+    },
+    {
+      "id": "BR-BOOK-03",
+      "title": "买方只能浏览本校区及邻近校区的在售书籍",
+      "statement": "买家按校区筛选时，结果只能包含本校区和配置的邻近校区的在售书籍；不得返回其他校区或已售出书籍。",
+      "acceptance": "使用校区筛选接口返回集合满足校区白名单且全部为在售状态。",
+      "priority": "P1",
+      "category": "validation",
+      "requirement_ids": ["R3"]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "title": "发布二手书",
+      "goal": "卖家可以填写书名、ISBN、价格、成色和校区并提交审核。",
+      "acceptance": "提交后生成待审核记录；管理员能在待审核列表看到该书籍。",
+      "category": "functional",
+      "priority": "P0",
+      "business_rule_ids": ["BR-BOOK-01"]
+    },
+    {
+      "id": "R2",
+      "title": "阶梯式下单购买",
+      "goal": "买家可以对审核通过的在售书籍发起下单购买。",
+      "acceptance": "下单成功后书籍状态变为已售出；重复下单返回 409；买家与卖家查询到同一订单。",
+      "category": "functional",
+      "priority": "P0",
+      "business_rule_ids": ["BR-BOOK-01", "BR-BOOK-02"]
+    },
+    {
+      "id": "R3",
+      "title": "按校区与课程筛选",
+      "goal": "买家可以按校区、课程和关键词筛选二手书。",
+      "acceptance": "多个筛选条件同时生效；结果不含已售出书籍，且符合校区范围规则。",
+      "category": "functional",
+      "priority": "P1",
+      "business_rule_ids": ["BR-BOOK-03"]
+    },
+    {
+      "id": "R4",
+      "title": "查询延迟与越权保护",
+      "goal": "列表查询在常规数据量下保持可接受延迟；用户只能修改自己发布的书籍。",
+      "acceptance": "列表接口 P95 小于 500ms；修改他人书籍返回 403 且数据不变。",
+      "category": "non_functional",
+      "priority": "P1",
+      "business_rule_ids": []
+    }
+  ],
+  "constraints": [
+    {"id": "C1", "category": "stack", "detail": "单仓库 Python 3.12 + FastAPI + SQLite + 原生 HTML/JS 前端", "status": "specified"},
+    {"id": "C2", "category": "security", "detail": "用户密码使用哈希存储；下单和修改操作必须校验当前用户身份", "status": "specified"},
+    {"id": "C3", "category": "delivery", "detail": "首期只支持单校区部署，不接入支付网关", "status": "specified"}
+  ],
+  "target_stack": {
+    "language": "Python 3.12",
+    "platform": "web",
+    "backend": "FastAPI",
+    "frontend": "原生 HTML/JS",
+    "database": "SQLite",
+    "deployment": "本地/实验环境"
+  },
+  "coding_standards": {
+    "language": "Python",
+    "style_guide": "PEP 8",
+    "rules": [
+      {
+        "id": "CS-PY-01",
+        "category": "style",
+        "level": "must",
+        "requirement": "统一使用 4 空格缩进，单行长度不超过 100 字符。",
+        "applies_to": ["**/*.py"],
+        "correct_example": "if ready:\n    return result",
+        "wrong_example": "if ready:\n\treturn result",
+        "forbidden_patterns": ["^\\t+"]
+      },
+      {
+        "id": "CS-PY-02",
+        "category": "error_handling",
+        "level": "must",
+        "requirement": "禁止裸 except:，必须捕获具体异常并返回明确错误码或 4xx/5xx 响应。",
+        "applies_to": ["app/**/*.py"],
+        "correct_example": "except ValueError as exc:\n    raise HTTPException(422, detail=str(exc))",
+        "wrong_example": "try:\n    ...\nexcept:\n    return None",
+        "forbidden_patterns": ["^\\s*except\\s*:"]
+      },
+      {
+        "id": "CS-PY-03",
+        "category": "testing",
+        "level": "must",
+        "requirement": "每条业务规则至少有一个自动化测试或冒烟步骤覆盖，测试必须断言业务状态变化。",
+        "applies_to": ["tests/**/*.py"],
+        "forbidden_patterns": []
+      },
+      {
+        "id": "CS-PY-04",
+        "category": "structure",
+        "level": "must",
+        "requirement": "路由层只负责参数解析与响应；业务规则放在 service 层；数据访问统一通过 db 层，不在路由直接拼接 SQL。",
+        "applies_to": ["app/**/*.py"],
+        "forbidden_patterns": []
+      }
+    ]
+  },
+  "delivery": {
+    "artifacts": ["可运行源码", "README", "API 文档", "自动化测试报告"],
+    "test_strategy": "pytest 单元测试 + API 冒烟测试 + 每条业务规则的验收用例",
+    "quality_gates": ["pytest 全部通过", "需求与业务规则覆盖率 100%", "不存在裸 except"],
+    "ci_requirements": ["安装 backend/requirements.txt", "执行 pytest", "执行前端 npm test"],
+    "review_requirements": ["人工确认需求与业务规则", "代码审查通过"]
+  },
+  "assumptions": [
+    {"id": "A1", "statement": "初期只支持单校区部署，邻近校区名单由配置提供。", "status": "assumed"},
+    {"id": "A2", "statement": "支付与物流不在首期范围内。", "status": "confirmed"}
+  ],
+  "open_questions": [
+    {"id": "Q1", "question": "是否需要在首期支持跨校区物流信息？", "blocking": false},
+    {"id": "Q2", "question": "审核不通过时是否允许卖家直接编辑重提？", "blocking": false}
+  ],
+  "out_of_scope": ["在线支付", "实时聊天", "个性化推荐算法"],
+  "source_documents": [
+    {"id": "DOC-1", "title": "校园二手书平台需求说明", "kind": "requirements", "location": "docs/product-requirements.md"},
+    {"id": "DOC-2", "title": "团队 Python 编码规范", "kind": "coding_standard", "location": "docs/coding-standards.md"}
+  ]
+}
