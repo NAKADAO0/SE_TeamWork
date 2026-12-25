@@ -123,7 +123,11 @@ def kill_tree(proc):
 
 def clean_env():
     keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'COMSPEC', 'PATHEXT', 'LANG')
+    browsers = os.getenv('PLAYWRIGHT_BROWSERS_PATH')
+    if not browsers and os.name == 'nt' and os.getenv('LOCALAPPDATA'):
+        browsers = str(Path(os.environ['LOCALAPPDATA']) / 'ms-playwright')
     return {**{k: os.environ[k] for k in keys if k in os.environ},
+            **({'PLAYWRIGHT_BROWSERS_PATH': browsers} if browsers else {}),
             'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
             'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'GIT_TERMINAL_PROMPT': '0'}
 

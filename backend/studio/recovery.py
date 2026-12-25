@@ -197,20 +197,7 @@ def review(core,state,changes,tests):
         )
         record(core, run, lane, 'review', revision, evidence)
         return revision
-    review_key = digest([revision, shared, 'review-v4'])
-    prior_reviews = [e for e in all_history if e['lane'] == lane and e['kind'] == 'review' and e.get('outcome') == 'rejected'][-2:]
-    if prior_reviews:
-        shared['prior_review_summary'] = [
-            dict(
-                files=e.get('files', []),
-                issues=[
-                    dict(owner=r.get('owner'), file=r.get('file'), rule_ids=r.get('rule_ids') or [],
-                         reason=str(r.get('reason') or '')[:300])
-                    for r in (e.get('reviews') or []) if not r.get('passed')
-                ][:5],
-            )
-            for e in prior_reviews
-        ]
+    review_key = digest([revision, shared, 'review-v5'])
     prior = next((e for e in reversed(all_history)
                   if e['lane'] == lane and e['kind'] == 'review'
                   and e.get('review_key') == review_key), None)
@@ -224,8 +211,9 @@ def review(core,state,changes,tests):
                 '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。'
                 '通用约束：(1) 退回必须引用 contract.policy 中真实存在的条款编号（填入 rule_ids 数组）及具体代码位置；'
                 '(2) 若 shared.readonly_files 存在冻结验收场景，交互元素 ID、操作顺序与断言文案以冻结场景为唯一事实依据，'
-                '禁止提出与冻结场景冲突或与 shared.prior_review_summary 自相矛盾的要求；'
-                '(3) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
+                '禁止提出与冻结场景冲突的要求；'
+                '(3) 只能依据当前分片 change.code 中实际存在的代码证据作出阻断，严禁仅凭推测或历史问题退回；'
+                '(4) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
                 '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
                 dict(contract=spec,change=chunk,planned_tests=spec['tests'],shared=shared),
                 lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))

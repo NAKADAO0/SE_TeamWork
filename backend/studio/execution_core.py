@@ -627,6 +627,22 @@ class ExecutionCore:
                 self.emit(rid, 'budget.stop', exc.args[0])
             except Exception as exc:
                 self.emit(rid, 'node.status', dict(status='failed', error=str(exc)))
+                try:
+                    from . import debug_agent
+                    if debug_agent.enabled() and debug_agent.rounds_used(self, rid, 'runtime') < debug_agent.max_rounds():
+                        ws_root = self.workspace(rid).root
+                        if ws_root and ws_root.is_dir():
+                            debug_agent.run_debug_agent(
+                                core=self,
+                                run_id=rid,
+                                workdir=ws_root,
+                                stage='execute_exception',
+                                lane_id='runtime',
+                                error_detail=f"工作流执行抛出未捕获异常：{type(exc).__name__}: {exc}",
+                                dry_run=True,
+                            )
+                except Exception:
+                    pass
                 raise
             return self.read(rid)
         finally:
@@ -724,6 +740,7 @@ class ExecutionCore:
         rid, design = s['run_id'], s['design']
         root = self.workspace(rid)
         root.initialize(create_ignore=not s['options'].get('iteration'))
+        deferred_ui = {}
         marker = root.root / '.git' / 'execution-base.json'
         iteration = s['options'].get('iteration')
         digest = hashlib.sha256(json.dumps(design, sort_keys=True).encode()).hexdigest()
@@ -735,6 +752,7 @@ class ExecutionCore:
             if meta['design_digest'] != digest:
                 raise ValueError('基座与蓝图版本不一致')
             commit = meta['base_commit']
+            deferred_ui = meta.get('deferred_ui', {})
         elif iteration:
             commit = iteration['baseline']
             parent = self.workspace(iteration['parent'])
@@ -757,40 +775,59 @@ class ExecutionCore:
                 if errors:
                     raise ValueError('; '.join(errors))
                 self.emit(rid, 'qa.frozen', dict(digest=s['options']['acceptance_digest'], cases=meta['cases']))
-            elif allowed:
-                result = long_runs.checkpoint(self,rid,'base:'+digest,
-                    lambda: contract_synthesizer.synthesize(
-                        design,
-                        self.provider,
-                        lambda usage:self.emit(rid,'model.usage',dict(node='BP-CONTRACT',usage=usage)),
-                        allowed=allowed,
-                        policy=s['options'].get('project_policy'),
-                        on_retry=lambda reason: self.emit(
-                            rid,
-                            'flow.step',
-                            dict(node='contract', status='running', digest=(s['options'].get('flow') or {}).get('digest', ''), lane=None, note=reason),
-                        ),
-                    ))
-                root.write_files(result['files'], allowed)
-            if (design['target_stack'].get('backend') == 'fastapi' or uses_maven(design) or design.get('engineering_v2')) and not s['options']['baseline']['files']:
-                tests = qa_checks.prepare_tests(
-                    self.provider, design, s['plan'], s['options']['project_policy'],
-                    lambda usage: self.emit(rid, 'model.usage', dict(node='independent_qa', usage=usage)),
-                    registry=Registry(multi,root.root) if multi else None,
-                    checkpoint=lambda key,fn:long_runs.checkpoint(self,rid,key,fn),
-                    workspace_root=root.root,
-                    on_retry=lambda reason: self.emit(
-                        rid,
-                        'flow.step',
-                        dict(node='contract', status='running', digest=(s['options'].get('flow') or {}).get('digest', ''), lane=None, note=reason),
-                    ))
+            else:
+                policy = s['options'].get('project_policy')
+                def report(note):
+                    self._step(s, 'contract', 'running', note)
+
+                def scaffold():
+                    if not allowed:
+                        return
+                    report("工程骨架正在生成或恢复")
+                    result = long_runs.checkpoint(self, rid, 'base:' + digest,
+                        lambda: contract_synthesizer.synthesize(
+                            design, self.provider,
+                            lambda usage: self.emit(rid, 'model.usage', dict(node='BP-CONTRACT', usage=usage)),
+                            allowed=allowed, policy=policy, on_retry=report), persist=True)
+                    pending = []
+                    for item in result['files']:
+                        path = resolve_file(root.root, item['path'])
+                        if path.is_file() and path.suffix not in ('.png', '.ico'):
+                            if path.read_text(encoding='utf8') == item['content'].replace('\r\n', '\n'):
+                                continue
+                        pending.append(item)
+                    if pending:
+                        root.write_files(pending, allowed)
+                    report(f"工程骨架已就绪，共 {len(allowed)} 个文件，复用 {len(allowed) - len(pending)} 个")
+
+                def independent(ready):
+                    prior_failure = next((step["note"] for step in reversed(self.read(rid).get("trace", []))
+                                          if step.get("node") == "contract" and step.get("status") == "failed"
+                                          and str(step.get("note", "")).startswith("独立测试未通过")), "")
+                    return qa_checks.prepare_tests(
+                        self.provider, design, s['plan'], policy,
+                        lambda usage: self.emit(rid, 'model.usage', dict(node='independent_qa', usage=usage)),
+                        registry=Registry(multi, root.root) if multi else None,
+                        checkpoint=lambda key, fn: long_runs.checkpoint(self, rid, "qa:" + key, fn, persist=True),
+                        workspace_root=root.root, debug_core=self, debug_run_id=rid, prior_failure=prior_failure,
+                        on_retry=report, scaffold_ready=ready, defer=deferred_ui if ready else None)
+
+                tests = []
+                if design['target_stack'].get('backend') == 'fastapi' and not multi and allowed:
+                    tests = qa_checks.parallel_base(scaffold, independent)
+                else:
+                    scaffold()
+                    if uses_maven(design) or multi or design['target_stack'].get('backend') == 'fastapi':
+                        tests = independent(None)
                 if tests:
                     root.write_files(tests, [f['path'] for f in tests])
             if design.get('target_stack', {}).get('backend') == 'android-native':
                 root.gradle_wrapper(allowed)
             commit = root.commit('Create declared application contracts and scaffold')
-            marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit)))
+            marker.write_text(json.dumps(dict(design_digest=digest, base_commit=commit, deferred_ui=deferred_ui)))
         options = copy.deepcopy(s['options'])
+        if deferred_ui:
+            options['deferred_ui'] = deferred_ui
         if (design['target_stack'].get('backend') == 'fastapi' or uses_maven(design) or design.get('engineering_v2')) and not options['baseline']['files']:
             by_id = {task['id']: task for task in s['plan']['tasks']}
             downstream_writable = {
@@ -872,9 +909,11 @@ class ExecutionCore:
 
     def _deps(self,s):
         flow=s['options'].get('flow')
-        if flow:
-            return {k:set(v) for k,v in flow['deps'].items()}
-        return self.validate(s['design'], s['plan'])
+        deps = {k:set(v) for k,v in flow['deps'].items()} if flow else self.validate(s['design'], s['plan'])
+        if deferred := s['options'].get('deferred_ui') or s['options'].get('browser_checks'):
+            from . import qa_incremental
+            qa_incremental.dependencies(s['plan'], deps, deferred)
+        return deps
 
     def _ready(self, s):
         deps = self._deps(s)
@@ -1080,6 +1119,10 @@ class ExecutionCore:
             context['frozen_contract'] = s['options']['baseline']['contract']
         if 'project_policy' in s['options']:
             context['project_policy'] = compact_policy_for_prompt(s['options']['project_policy'], allowed_files)
+            from .contract_gate import implementation_notes
+            notes = implementation_notes(s['options']['project_policy'].get('structured'))
+            if notes:
+                context['implementation_contract'] = notes
         return dict(context=context)
 
     def _generate(self,s):
@@ -1180,12 +1223,13 @@ class ExecutionCore:
                         pending -= paths
                         continue
                     partial = False
-                    batches = [[p] for p in sorted(paths)] if large_windows else [sorted(paths)]
+                    split_single = large_windows or (backend == 'fastapi' and len(paths) > 1)
+                    batches = [[p] for p in sorted(paths)] if split_single else [sorted(paths)]
                     for batch in batches:
                         scoped = dict(view, allowed_files=batch)
                         ctx = self._context(dict(s, lane=dict(lane, allowed_files=batch)))['context']
                         conversation = module_coder.messages(scoped, ctx, s['constraints'], s['design'], s.get('feedback'))
-                        if large_windows:
+                        if split_single:
                             conversation[0]['content'] += (
                                 ' 本次只生成一个完整文件 ' + batch[0] +
                                 '。即使任务涉及其他文件，其他文件另行生成。严格沿用已有签名与命名空间。')
@@ -1292,7 +1336,7 @@ class ExecutionCore:
         except Exception as exc:
             return dict(error=str(exc), prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
 
-    def _gate(self, s):
+    def _gate(self, s, *, after_debug=False):
         rid, lane = s['run_id'], s['lane']
         sandbox = self.workspace(rid).worktree(lane['id'])
         callback = lambda kind, data: self.emit(rid, kind, dict(data, workstream_id=lane['id']))
@@ -1511,6 +1555,43 @@ class ExecutionCore:
                 route='retry'
             else:
                 route='takeover'
+            from . import debug_agent
+            err_text = ((result.get('stderr') or '') + '\n' + (result.get('stdout') or '')).strip()
+            is_approval_wait = ('高风险操作等待用户审批' in err_text) and not result.get('policy_violations')
+            if not is_approval_wait and int(after_debug) < debug_agent.max_rounds() and debug_agent.should_auto_invoke(self, rid, lane['id'], category, lane['allowed_files']):
+                protected = sorted(
+                    set((s['options'].get('baseline') or {}).get('files', {}).keys())
+                    | {p for t in lane.get('tasks', []) for p in (t.get('test_files') or [])}
+                )
+                dbg = debug_agent.run_debug_agent(
+                    core=self,
+                    run_id=rid,
+                    workdir=sandbox.root,
+                    stage='gate_node',
+                    lane_id=lane['id'],
+                    error_detail=err_text,
+                    allowed_files=list(lane['allowed_files']),
+                    protected_files=protected,
+                    extra_context=dict(
+                        retry_count=s['retry_count'],
+                        max_retries=s['max_retries'],
+                        category=category,
+                        owner=owner,
+                        policy_violations=result.get('policy_violations') or [],
+                    ),
+                    revision=revision or '',
+                )
+                result['debug_agent'] = dict(
+                    status=dbg.get('status'),
+                    fixed=dbg.get('fixed'),
+                    modified_files=dbg.get('modified_files', []),
+                    root_cause=dbg.get('root_cause', ''),
+                    fix_summary=dbg.get('fix_summary', ''),
+                    boundary_violation=dbg.get('boundary_violation', False),
+                )
+                if dbg.get('fixed'):
+                    # Clear stale error and immediately recheck the exact edits before any generator overwrites them.
+                    return self._gate(dict(s, error=''), after_debug=int(after_debug) + 1)
             result.update(route=route,category=category,owner=owner,
                           diagnostics=reflect(result, [], project_policy=s['options'].get('project_policy'))['diagnostics'])
             recovery.record(self,rid,lane['id'],'route',revision or '',dict(
@@ -1538,8 +1619,29 @@ class ExecutionCore:
             if lanes[key]['status'] == 'passed' and deps.get(key, set()) <= merged_keys:
                 conflicts = root.merge(key)
                 if conflicts:
-                    lanes[key].update(status='awaiting_approval', conflicts=conflicts)
-                    break
+                    from . import debug_agent
+                    if debug_agent.should_auto_invoke(self, s['run_id'], key, 'contract', list(conflicts)):
+                        protected = sorted(
+                            set((s['options'].get('baseline') or {}).get('files', {}).keys())
+                            | {p for t in s['plan'].get('tasks', []) for p in (t.get('test_files') or [])}
+                        )
+                        dbg = debug_agent.run_debug_agent(
+                            core=self,
+                            run_id=s['run_id'],
+                            workdir=root.root,
+                            stage='merge',
+                            lane_id=key,
+                            error_detail='合并冲突（Merge Conflict），请消除以下文件中的冲突标记并保留双方正确逻辑：\n'
+                                         + '\n'.join(f'- {c}' for c in conflicts),
+                            allowed_files=[c for c in conflicts if c not in set(protected)],
+                            protected_files=protected,
+                            extra_context={'conflicts': conflicts, 'lane': key},
+                        )
+                        if dbg.get('fixed'):
+                            conflicts = root.merge(key)
+                    if conflicts:
+                        lanes[key].update(status='awaiting_approval', conflicts=conflicts)
+                        break
                 lanes[key]['status'] = 'merged'
                 lanes[key]['sandbox']['merge_status'] = 'merged'
                 self._step(s,'merged','done',lane=key)
@@ -1559,6 +1661,13 @@ class ExecutionCore:
         if failed:
             self.emit(s['run_id'], 'hitl.paused', dict(reason='门禁或合并未通过'))
         extra = {}
+        if deferred := s['options'].get('deferred_ui'):
+            from . import qa_incremental
+            verify = qa_incremental.dependencies(s['plan'], deps, deferred)
+            if all(deps[k] <= merged_keys for k in verify):
+                updated = copy.deepcopy(s['options'])
+                qa_incremental.finalize_ui(self, s, root, updated)
+                extra['options'] = updated
         if s['options'].get('input_digest'):
             extra['main_commit'] = root.git('rev-parse','HEAD')
         return dict(lanes=lanes, blackboard=board, **extra, status='awaiting_approval' if failed else 'running')
@@ -1591,6 +1700,8 @@ class ExecutionCore:
         return dict(status='running', regressions=[*s.get('regressions',[]),row])
 
     def _integrate(self, s):
+        if s['options'].get('deferred_ui'):
+            raise ValueError('前端验收仍在等待，禁止交付')
         started = time.monotonic()
         root = self.workspace(s['run_id'])
         if flow := s['options'].get('flow'):
@@ -1771,8 +1882,11 @@ class ExecutionCore:
             if root.git('rev-parse', 'HEAD') != report['commit_sha'] or root.git('status','--porcelain'):
                 raise ValueError('工作区已变化，需人工审阅')
             from .iterations import propose_patch, apply_edits
+            from . import debug_agent
+            diagnosis = debug_agent.diagnose("integration", evidence, self.provider)
+            self.emit(rid, "debug_agent.done", dict(stage="integration", diagnosis=diagnosis))
             edits, note = propose_patch(self.provider, root, s['design'], allowed,
-                dict(failure=issue, previous=[q.get('summary') for q in qa], constraints=s['blackboard']['active_constraints']),
+                dict(failure=issue, debug_feedback=diagnosis, previous=[q.get('summary') for q in qa], constraints=s['blackboard']['active_constraints']),
                 lambda usage: self.emit(rid, 'model.usage', dict(node='qa_rework',usage=usage)))
             recovery.approve_patch(self,s,root,allowed,edits,[issue])
             files=apply_edits(root,allowed,edits)
@@ -1780,7 +1894,37 @@ class ExecutionCore:
             root.git('commit', '-m', 'Fix integration '+issue['id'], '--', *files)
             issue.update(files=files, summary=note, commit=root.git('rev-parse','HEAD'), status='retesting')
         except Exception as exc:
-            issue.update(status='manual', summary=str(exc)[:800])
+            from . import debug_agent
+            fixed_by_dbg = False
+            try:
+                allowed_dbg = locals().get('allowed') or []
+                protected_dbg = sorted(locals().get('protected') or set())
+                if allowed_dbg and debug_agent.should_auto_invoke(self, rid, issue.get('lane') or 'integration', 'code', allowed_dbg):
+                    dbg = debug_agent.run_debug_agent(
+                        core=self,
+                        run_id=rid,
+                        workdir=root.root,
+                        stage='qa_rework',
+                        lane_id=issue.get('lane') or 'integration',
+                        error_detail=f"集成返工失败：{exc}\n\n原始集成缺陷证据：\n{evidence}",
+                        allowed_files=allowed_dbg,
+                        protected_files=protected_dbg,
+                        extra_context={'issue_id': issue.get('id'), 'previous_error': str(exc)[:500]},
+                    )
+                    if dbg.get('fixed') and dbg.get('modified_files'):
+                        root.git('add', '--', *dbg['modified_files'])
+                        root.git('commit', '-m', 'DebugAgent fix integration ' + str(issue.get('id', '')), '--', *dbg['modified_files'])
+                        issue.update(
+                            files=dbg['modified_files'],
+                            summary=(dbg.get('fix_summary') or dbg.get('root_cause') or 'DebugAgent 自动修复')[:800],
+                            commit=root.git('rev-parse', 'HEAD'),
+                            status='retesting',
+                        )
+                        fixed_by_dbg = True
+            except Exception:
+                pass
+            if not fixed_by_dbg:
+                issue.update(status='manual', summary=str(exc)[:800])
         issue['attempts'].append(dict(baseline=report['commit_sha'],commit=issue.get('commit'),summary=issue.get('summary')))
         self.emit(rid, 'qa.rework', issue)
         return dict(qa=qa, status='running' if issue['status']=='retesting' else 'awaiting_approval')

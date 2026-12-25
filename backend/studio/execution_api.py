@@ -182,6 +182,42 @@ def sandbox_options(state, plan, options):
     return options
 
 
+def _design_with_owned_files(state):
+    """Merge strict project_rules owned_files into repo_layout for validation/execution."""
+    design = state.get('detailed_design') or {}
+    layout = list(design.get('repo_layout') or [])
+    known = {item.get('path') for item in layout if isinstance(item, dict) and isinstance(item.get('path'), str)}
+    rules = state.get('project_rules') or {}
+    ws_list = (
+        ((rules.get('structured') or {}).get('workstreams'))
+        or (((rules.get('strict_contract') or {}).get('contract') or {}).get('workstreams'))
+        or []
+    )
+    added = []
+    for ws in ws_list:
+        if not isinstance(ws, dict):
+            continue
+        for rel in (ws.get('owned_files') or []):
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            norm = rel.strip().replace('\\', '/')
+            if norm in known:
+                continue
+            known.add(norm)
+            if norm.startswith('tests/'):
+                role = 'test'
+            elif norm.startswith('static/'):
+                role = 'frontend'
+            elif norm.startswith('docs/'):
+                role = 'docs'
+            else:
+                role = 'backend'
+            added.append({'path': norm, 'role': role, 'purpose': f"Synced from project_rules {ws.get('id', '')}"})
+    if not added:
+        return design
+    return dict(design, repo_layout=layout + added)
+
+
 def _diagnose(store, rid, *args, **kwargs):
     from . import preflight_repair
     with chat_models.scope(store, rid):
@@ -203,10 +239,10 @@ def execution_router(store):
         from .codegen.policy import resolve_project_rules
         from .flow import compile_flow
         from .execution_core import android_build_plan
-        design = state['detailed_design']
+        design = _design_with_owned_files(state)
         opts = dict(options or {})
         if not opts.get('project_policy_digest'):
-            opts['project_policy_digest'] = resolve_project_rules(state, plan)['digest']
+            opts['project_policy_digest'] = resolve_project_rules(dict(state, detailed_design=design), plan)['digest']
         if isinstance(cfg, dict) and cfg.get('policies') and not chat_enabled():
             raise HTTPException(422, '分级策略需启用对话工作台')
         try:
@@ -351,7 +387,7 @@ def execution_router(store):
         from . import preflight_repair
         repairs = []
         plan_repaired = False
-        design = state.get('detailed_design', {})
+        design = _design_with_owned_files(state)
         repaired_plan, repairs = _diagnose(store, rid,
             design,
             plan,
@@ -396,7 +432,7 @@ def execution_router(store):
             if tpl_binding.get('template_id'):
                 options['template_id'] = tpl_binding['template_id']
                 options['template_digest'] = tpl_binding.get('template_digest', '')
-            resolved_rules = resolve_project_rules(state, plan)
+            resolved_rules = resolve_project_rules(dict(state, detailed_design=design), plan)
             saved_rules = state.get('project_rules') or {}
             if saved_rules.get('status') == 'frozen' and saved_rules.get('digest') != resolved_rules['digest']:
                 raise HTTPException(409, '验收基准已改变，请创建新版本并重新确认')
@@ -407,7 +443,7 @@ def execution_router(store):
             options['project_policy'] = resolved_rules
             options['project_policy_digest'] = resolved_rules['digest']
             from .acceptance import freeze
-            freeze(state['detailed_design'], plan, options)
+            freeze(design, plan, options)
             if plan_repaired:
                 options['plan_repaired'] = True
             if tpl_binding.get('template_id') and tpl_binding.get('status') != 'frozen':
@@ -443,7 +479,7 @@ def execution_router(store):
             raise HTTPException(422,str(exc)) from exc
         def work():
             try:
-                result = engine.execute(rid, state['detailed_design'], plan, options)
+                result = engine.execute(rid, design, plan, options)
                 if result.get('status') == 'complete' and body.submit_review:
                     submit_review(rid)
             except Exception as exc:
@@ -511,6 +547,59 @@ def execution_router(store):
         if body['approved']:
             background.add_task(engine.execute,rid)
         return dict(approved=body['approved'])
+
+    @router.get('/debug-agent')
+    def list_debug_agent_runs(rid: str, lane: str | None = Query(default=None)):
+        from . import debug_agent
+        engine = core(rid)
+        items = debug_agent.history(engine, rid, lane_id=lane)
+        return dict(run_id=rid, enabled=debug_agent.enabled(), max_rounds=debug_agent.max_rounds(), items=items)
+
+    @router.post('/debug-agent')
+    def trigger_debug_agent(rid: str, body: dict = {}, request: Request = None):
+        from . import debug_agent
+        from .iteration_api import require_local
+        if request is not None:
+            require_local(request)
+        engine = core(rid)
+        lane_id = str(body.get('lane') or '').strip() or None
+        dry_run = bool(body.get('dry_run', False))
+        timeout = body.get('timeout')
+        try:
+            ctx = debug_agent.collect_run_error_context(engine, rid, lane_id=lane_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        error_detail = str(body.get('error_detail') or ctx['error_detail'] or '').strip()
+        if not error_detail:
+            raise HTTPException(409, '当前运行没有可诊断的错误信息，可通过 error_detail 手动传入')
+        allowed_files = body.get('allowed_files')
+        if not isinstance(allowed_files, list):
+            allowed_files = ctx['allowed_files']
+        ws = engine.workspace(rid)
+        target_lane = ctx['lane_id']
+        workdir = ws.root
+        if target_lane and target_lane != 'integration':
+            try:
+                wt = ws.worktree(target_lane)
+                if wt and Path(wt.root).is_dir():
+                    workdir = wt.root
+            except Exception:
+                workdir = ws.root
+        result = debug_agent.run_debug_agent(
+            core=engine,
+            run_id=rid,
+            workdir=workdir,
+            stage=str(body.get('stage') or ctx['stage']),
+            lane_id=target_lane,
+            error_detail=error_detail,
+            allowed_files=allowed_files,
+            protected_files=ctx['protected_files'],
+            extra_context=ctx['extra_context'],
+            timeout=int(timeout) if timeout else None,
+            dry_run=dry_run,
+            verify_command=str(body['verify_command']) if body.get('verify_command') else None,
+        )
+        return result
 
     @router.get('/orchestration-stream')
     async def stream(rid: str, request: Request, after: int = Query(default=0, ge=0)):

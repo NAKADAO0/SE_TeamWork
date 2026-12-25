@@ -73,6 +73,9 @@ def live_llm_env_ready() -> bool:
 
         opencode_base = os.environ.get("OPENCODE_BASE_URL", "").strip()
         return bool(opencode_base or resolve_opencode_bin())
+    if provider == "codex":
+        from .app.planner.providers import resolve_codex_bin
+        return bool(resolve_codex_bin())
     if provider in ("claude", "claude-code"):
         from .app.planner.providers import resolve_claude_bin
         return bool(resolve_claude_bin())
