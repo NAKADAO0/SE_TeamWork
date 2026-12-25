@@ -1,0 +1,52 @@
+{
+  "schema_version": "se-project-template/1.0",
+  "id": "win-desktop-business",
+  "version": 1,
+  "name": "Windows 离线桌面软件 (EXE)",
+  "category": "windows-desktop",
+  "summary": "基于 .NET Framework 4.8 / C# 5 WinForms 的单机离线桌面软件，交付单文件 EXE 与无弹窗冒烟校验。",
+  "runtime_stack": {
+    "language": "csharp",
+    "backend": "windows-desktop",
+    "database": "xml-local",
+    "frontend": "winforms",
+    "package_manager": "dotnet-framework",
+    "test_command": "studio-windows verify",
+    "start_command": "StudioApp.exe",
+    "artifact_type": "windows-exe"
+  },
+  "routing_signals": {
+    "strong_keywords": ["windows", "winforms", "exe", "桌面应用", "桌面版", "单机离线", "单文件 exe", "c#"],
+    "support_keywords": ["桌面", "客户端", "离线", "本地 xml", "仓管", "签到"],
+    "negative_keywords": ["web", "网页", "浏览器", "fastapi", "android", "apk", "命令行", "cli"],
+    "base_priority": 9
+  },
+  "workflow_topology": {
+    "stages": ["implement", "verify", "integrate"],
+    "allowed_roles": ["backend", "frontend", "qa"],
+    "default_parallelism": 3,
+    "max_retries": 3,
+    "coverage_threshold": null,
+    "default_lane_tier": "deterministic",
+    "high_risk_keywords": ["删除", "导出覆盖", "迁移", "审批", "扣减"],
+    "qa_budget": 1
+  },
+  "policy_preset": {
+    "acceptance_profile": null,
+    "extra_invariants": [
+      "严格兼容 .NET Framework 4.8 / C# 5 语法，禁止字符串插值 $ 等 C# 6+ 特性",
+      "仅保留唯一 [STAThread] static int Main(string[] args) 入口",
+      "支持 --smoke-test 参数无弹窗运行核心业务断言并返回正确退出码"
+    ],
+    "extra_rule_ids": ["CS5-SYNTAX-01", "CS-SMOKE-01"]
+  },
+  "prompt_directives": {
+    "detailed_design": "目标栈固定为 Windows 单 EXE（C# 5 / WinForms / 本地 XML 持久化），test_command 为 studio-windows verify，按文件明确公开接口与共享类型。",
+    "planning": "公共契约与数据模型集中在 Layer 0，各窗体/模块互不争用同一 .cs 文件。"
+  },
+  "delivery": {
+    "smoke_mode": "windows_smoke_exe",
+    "preview_supported": false,
+    "git_delivery_supported": true
+  }
+}

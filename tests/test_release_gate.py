@@ -17,6 +17,7 @@ class ReleaseGateTests(unittest.TestCase):
 
     def test_candidate_is_reused_and_new_commit_requires_verified_worktree(self):
         workspace = Mock()
+        workspace.guard = None
         workspace.git.side_effect = lambda command, *_: "first" if command == "rev-parse" else ""
         workspace.archive.return_value = b"candidate bytes"
         report = {"commit_sha": "first", "exe": {"sha256": "exe-hash"}}

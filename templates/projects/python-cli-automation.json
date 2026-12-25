@@ -1,0 +1,51 @@
+{
+  "schema_version": "se-project-template/1.0",
+  "id": "python-cli-automation",
+  "version": 1,
+  "name": "Python CLI / 自动化脚本",
+  "category": "cli-automation",
+  "summary": "命令行工具、批处理与数据清洗脚本，强化参数校验、非零退出码语义与幂等执行。",
+  "runtime_stack": {
+    "language": "python",
+    "backend": "python-cli",
+    "database": "filesystem",
+    "frontend": "none",
+    "package_manager": "pip",
+    "test_command": "python -m pytest -q",
+    "start_command": "python -m app.cli --help",
+    "artifact_type": "cli-zip"
+  },
+  "routing_signals": {
+    "strong_keywords": ["cli", "命令行", "终端工具", "批处理", "自动化脚本", "数据清洗", "etl", "转换工具", "argparse", "typer"],
+    "support_keywords": ["脚本", "导入导出", "csv", "解析器", "批量", "定时任务", "工具包"],
+    "negative_keywords": ["网页", "前端", "页面", "winforms", "桌面应用", "exe", "android", "apk"],
+    "base_priority": 7
+  },
+  "workflow_topology": {
+    "stages": ["implement", "verify", "integrate"],
+    "allowed_roles": ["backend", "qa"],
+    "default_parallelism": 2,
+    "max_retries": 2,
+    "coverage_threshold": 70,
+    "default_lane_tier": "deterministic",
+    "high_risk_keywords": ["删除", "覆盖", "批删", "迁移"],
+    "qa_budget": 1
+  },
+  "policy_preset": {
+    "acceptance_profile": null,
+    "extra_invariants": [
+      "提供显式参数校验与清晰的非零退出码语义，严禁吞没异常假成功",
+      "重复执行相同输入须保持幂等，严禁破坏未指定的宿主目录或文件"
+    ],
+    "extra_rule_ids": ["PY-PEP8-01", "CLI-EXIT-01"]
+  },
+  "prompt_directives": {
+    "detailed_design": "目标栈为纯 Python CLI（无 Web 服务与前端页面），必须定义 app/cli.py 子命令、参数契约、标准输出格式与退出码矩阵。",
+    "planning": "仅拆分 backend 与 qa 角色任务，围绕核心处理函数、CLI 入口与退出码/边界单测组织泳道。"
+  },
+  "delivery": {
+    "smoke_mode": "cli_exit_code",
+    "preview_supported": false,
+    "git_delivery_supported": true
+  }
+}

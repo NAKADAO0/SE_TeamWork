@@ -173,10 +173,16 @@ def test_checkout_and_publish_non_main_branch(tmp_path, monkeypatch):
 def test_definition_reports_git_delivery_capability(monkeypatch):
     from backend.studio.api import definitions
 
-    monkeypatch.setenv("STUDIO_CHAT_SANDBOX", "1")
-    assert definitions()["capabilities"]["git_delivery"] is True
+    monkeypatch.delenv("STUDIO_CHAT_ENABLED", raising=False)
     monkeypatch.delenv("STUDIO_CHAT_SANDBOX", raising=False)
     assert definitions()["capabilities"]["git_delivery"] is False
+
+    monkeypatch.setenv("STUDIO_CHAT_ENABLED", "1")
+    assert definitions()["capabilities"]["git_delivery"] is True
+
+    monkeypatch.delenv("STUDIO_CHAT_ENABLED", raising=False)
+    monkeypatch.setenv("STUDIO_CHAT_SANDBOX", "1")
+    assert definitions()["capabilities"]["git_delivery"] is True
 
 
 def test_resume_blocked_job_preserves_frozen_test_and_passes(tmp_path, monkeypatch):

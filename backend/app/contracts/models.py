@@ -288,6 +288,11 @@ class Task:
     estimated_effort: Estimate = fld()
     target_files: Optional[list[str]] = fld(default=None)
     test_files: Optional[list[str]] = fld(default=None)
+    component_id: Optional[str] = fld(default=None)
+    read_files: Optional[list[str]] = fld(default=None)
+    contract_refs: Optional[list[str]] = fld(default=None)
+    delivery_checks: Optional[list[str]] = fld(default=None)
+    milestone_id: Optional[str] = fld(default=None)
 
 
 @dataclass

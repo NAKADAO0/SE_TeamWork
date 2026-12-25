@@ -6,6 +6,7 @@ public inputs once; a future service extraction only needs to replace this file.
 from fastapi import BackgroundTasks
 from ..workflow import JobRequest, SpecConfirmation
 from ..delivery import Revision, CompileRequest, Confirmation
+from .codegen.policy import compact_rules_for_design, resolve_project_rules
 
 def architecture_handoff(state):
     stage = state.get("stages", {}).get("architecture", {})
@@ -36,6 +37,11 @@ def pm_handoff(state):
                 proposals.append({key: artifact[key] for key in
                                   ("stage_id", "version", "summary", "spec", "product_keywords")
                                   if key in artifact})
+        rules_packet = (
+            {"project_rules": compact_rules_for_design(resolve_project_rules(state), "planning")}
+            if (state.get("spec") or state.get("detailed_design") or state.get("project_rules"))
+            else {}
+        )
         return {
             "run_id": state["id"],
             "project_input": state["source"],
@@ -43,6 +49,7 @@ def pm_handoff(state):
             "proposals": proposals,
             "detailed_design": state["detailed_design"],
             "imported_design": state["imported_design"],
+            **rules_packet,
             **architecture_handoff(state),
         }
     if not state.get("roundtable"):
@@ -64,6 +71,8 @@ def pm_handoff(state):
                                     "discussion": [{"id": d["id"], "role": d["role"]["name"], "summary": d["summary"]} for d in info.get("discussion", [])]})
     if state.get("detailed_design"):
         packet["detailed_design"] = state["detailed_design"]
+    if state.get("spec") or state.get("detailed_design") or state.get("project_rules"):
+        packet["project_rules"] = compact_rules_for_design(resolve_project_rules(state), "planning")
     return dict(packet, **architecture_handoff(state))
 
 

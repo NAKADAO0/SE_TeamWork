@@ -1,6 +1,10 @@
 # SE_TeamWork
 软件工程与项目实践_TeamWork
 
+## 项目规则、独立验收和 OMS 复跑
+
+在对话工作台生成计划后，打开编排画布中的「项目规则与验收」。FastAPI 项目执行前冻结接口、基座和测试，覆盖率下限为 80%。同一验收包可跨模型复跑，命令和结果字段见 [OMS 验收说明](examples/enterprise-supply-chain-oms/ACCEPTANCE.md)。
+
 ## 第二组：真实执行核心
 
 已确认的工程蓝图可通过 `POST /studio/runs/{rid}/orchestration-execute` 启动真实多文件生成、Git Worktree 门禁、自愈、持久化恢复与人工写回。原 `/orchestration-fanout` 为编排预览，真实测试证据以新执行接口为准。依赖安装和启动命令、实现边界与测试方式见 [真实执行引擎说明](docs/architecture/langgraph-execution-engine.md)，第三组对接见 [执行接口契约](docs/contracts/execution-to-ui-api.md)，本地执行限制见 [沙箱护栏](docs/security/sandbox-guardrails.md)。
@@ -163,3 +167,11 @@ python examples/campus-device-reservation/run_live.py --out ..\Lab2\output\DeepS
 ```
 
 复原时应复制快照到独立数据库，不要覆盖在用数据库。用 `PLAN_DB` 指向该副本并以空闲端口启动。随后访问 `/frontend/?plan=计划ID&revision=修订号` 重开已确认快照；加 `&stage=flow` 切到执行图谱。
+
+### 在 AGY 与 Claude Code 之间切换
+
+仓库根目录的 `.env` 用 `LLM_PROVIDER=claude` 选择本机 Claude Code，用 `LLM_PROVIDER=agy` 选择 Antigravity CLI。修改后重启后端。进程环境变量优先于 `.env`。
+
+Chat 的「运行设置 → 按节点选择模型」可为默认路由或单个节点选择 `environment`（沿用仓库配置）、`claude` 或 `agy`。本机 CLI 安装并可发现后才会列出。切换后重新保存已绑定的运行配置，避免沿用旧指纹。
+
+Claude Code 需要先完成本机登录。可选环境变量包括 `CLAUDE_BIN`、`CLAUDE_MODEL`、`CLAUDE_TIMEOUT`（秒，默认 360）、`CLAUDE_EFFORT`。模型与强度留空时遵循本机 Claude Code 设置，具体模型和服务商由该设置决定。AGY 对应使用 `AGY_BIN`、`AGY_MODEL`、`AGY_TIMEOUT` 和 `AGY_EFFORT`。调用失败时保留错误，不自动切换另一家服务。

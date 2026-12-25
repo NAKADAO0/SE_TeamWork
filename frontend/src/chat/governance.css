@@ -1,0 +1,40 @@
+#run-tools, #run-control, .run-heading, #run-dialog nav, .run-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+#run-tools { margin: 6px 0 10px; flex-wrap: wrap; font-size: 13px; }
+#run-meter { color: var(--muted); flex: 1; min-width: 120px; }
+#run-tools button, #run-dialog button {
+  color: var(--accent); background: var(--soft); border-radius: 8px;
+  padding: 7px 11px; font-size: 13px; white-space: nowrap;
+}
+#run-tools button:hover, #run-dialog button:hover { filter: brightness(.96); }
+#run-tools [data-control="stop"], #run-error { color: var(--bad-fg); background: var(--bad-bg); }
+#run-dialog {
+  width: min(660px, 94vw); max-height: 88dvh; margin: auto; padding: 22px;
+  border: none; border-radius: 18px; box-shadow: 0 16px 60px #17245033;
+  color: var(--ink); font-size: 14px; line-height: 1.6; overflow-wrap: anywhere;
+}
+#run-dialog::backdrop { background: #111d394d; }
+.run-heading { justify-content: space-between; }
+#run-dialog h2 { font-size: 19px; margin: 0; }
+#run-dialog h3 { margin: 16px 0 8px; font-size: 15px; }
+#run-dialog nav { overflow-x: auto; padding: 12px 0; border-bottom: 1px solid var(--line); }
+#run-dialog nav button { color: var(--muted); background: transparent; }
+#run-dialog nav [aria-pressed="true"] { background: var(--soft); color: var(--accent); }
+#run-dialog p { margin: 8px 0; }
+#run-dialog small { color: var(--muted); display: block; margin: 6px 0; font-size: 13px; }
+#run-dialog .run-fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(168px,100%),1fr)); gap: 10px; margin: 10px 0; }
+#run-dialog label { font-size: 13px; display: block; margin-top: 6px; }
+#run-dialog :is(input:not([type="checkbox"]), select, textarea) {
+  display: block; width: 100%; border: 1px solid #d5daeb; border-radius: 7px; margin-top: 4px;
+  padding: 8px; font: inherit; color: inherit; background: white; min-width: 0;
+}
+#run-dialog input[type=checkbox] { display: inline-block; width: auto; margin: 0 5px 0 0; accent-color: var(--accent); }
+#run-dialog .run-row, #run-error { padding: 10px 12px; border-radius: 9px; margin-top: 8px; }
+#run-dialog .run-row { background: var(--surface); }
+.run-foot { justify-content: flex-end; margin-top: 16px; }
+#run-dialog #run-save { background: var(--accent); color: white; padding: 9px 18px; }
+#run-dialog [hidden] { display: none; }
+@media(max-width:520px) { #run-dialog { padding: 14px; } #run-control:empty { display:none; } }

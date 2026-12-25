@@ -81,16 +81,16 @@ class TestOfflineGenerate(unittest.TestCase):
         self.assertEqual(provider.calls, 0)
 
 
-class TestRepairOnce(unittest.TestCase):
-    """坏输出只修一次，仍坏就报 invalid_output（对应 V03）。"""
+class TestRepairRetries(unittest.TestCase):
+    """坏输出最多修复两次，仍坏就报 invalid_output。"""
 
-    def test_bad_output_repaired_once_then_fails(self):
+    def test_bad_output_repaired_twice_then_fails(self):
         bad = (FIX / "bad_plan.json").read_text(encoding="utf-8")
         provider = ReplayProvider(bad)
         result = generate(load("spec_chat.json"), TEMPLATE, CONFIG, provider)
         self.assertEqual(result.status, "invalid_output")
-        self.assertEqual(provider.calls, 2)          # 首次 + 修复，不会第三次
-        self.assertEqual(result.trace.attempts, 2)
+        self.assertEqual(provider.calls, 3)          # 首次 + 两轮修复
+        self.assertEqual(result.trace.attempts, 3)
         self.assertTrue(result.rejected_output)      # 原文留给人工排查
         codes = {i.code for i in result.issues}
         self.assertIn("E015", codes)                 # 验收条件过短
@@ -170,7 +170,7 @@ class TestBlueprintBindings(unittest.TestCase):
                 result = self.run_plan({"detailed_design": self.design})
                 task[field] = original
                 self.assertEqual(result.status, "invalid_output")
-                self.assertEqual(result.trace.attempts, 2)
+                self.assertEqual(result.trace.attempts, 3)
                 self.assertTrue(any("unplanned.py" in i.message for i in result.issues))
 
     def test_spec_fallback_and_parallel_conflict(self):

@@ -1,0 +1,24 @@
+openapi: 3.0.3
+info: {title: Device scheduling, version: "1"}
+paths:
+  /devices:
+    get:
+      responses:
+        "200": {description: List of names}
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {name: {type: string}}}
+      responses:
+        "201": {description: Published}
+        "409": {description: Already published}
+  /bookings:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema: {type: object, properties: {name: {type: string}, slot: {type: string}}}
+      responses:
+        "201": {description: Reserved}
+        "409": {description: Unavailable}

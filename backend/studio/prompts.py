@@ -107,6 +107,32 @@ def messages(kind, context, role=None):
         instruction += "问题引用 requirement_ids（可多条，只引用规格真实编号）；明确属于全项目才标 project_level=true。保留上一版未落实的问题。"
         if kind == "review":
             instruction += "issues 中 message 保留审查依据，question 用业务语言说明待定规则，options 描述选择及取舍，impact 仅写证据支持的影响。行为已经明确、团队只需补验收例子时标 team_can_complete=true、severity=warning 且 requires_user=false。逐项对照 previous_requirements_handoff、answers 和新版 draft。人工回答确已落实到修改后的规则或验收时，返回 verified_answers=[{\"issue_id\":\"上一版问题 ID\",\"evidence\":\"回答与新版条款如何一致\"}]；仍有缺口时继续报告。"
+    if kind == "detailed_design":
+        from .blueprint import ADAPTERS, PROVIDERS, DRIVERS
+        instruction += (
+            "单栈 Maven 每条 smoke_scenarios 必须有唯一 test_id，格式为 Failsafe 完整类名::方法名。"
+            "多个独立构建组件采用 engineering_v2，执行前检查工具和适配器。Python 服务 main:app，Node 须含 build.mjs，启动还需 server.mjs。服务声明 health_path，场景 spec 必须在 repo_layout 中标为 test，迁移脚本标为 scaffold。资源可选 migration_owner、migrations、seeds，文件路径相对仓库。保留 repo_layout、flows 与说明，"
+            "可省略 target_stack，无需虚构实体、API、DDL 和 HTTP 冒烟。engineering_v2 包括 schema_version=2，"
+            "components[{id,root,adapter,build_after,requires,provides,consumes,health_path}] 各自独占目录，"
+            "resources[{id,provider}]、contracts[{id,kind,version:1,source}]、"
+            "requirements[{id,scenarios:[场景ID]}] 覆盖全部规格需求、scenarios[{id,driver,spec,targets}]，"
+            "spec 为验收文件路径，targets 为组件 ID，profiles.local.required 列出必测场景 ID。"
+            "契约 kind 可选 openapi、event、state、migration，source 为冻结文件。"
+            "在 http 场景的 contracts 中列出必须实测的接口契约 ID。external 场景必须声明 mode=mock/test/live，"
+            "模拟回调与订阅使用 mock，订阅的 Redis 资源填入场景 resources。未指定真实联调时仅使用模拟。"
+            "Spring Boot 的 jvm.maven 服务需唯一可执行 JAR 与 health_path，数据库和缓存用 WF_<资源大写ID>_URL。"
+            f"适配器 {sorted(ADAPTERS)}，资源类型 {sorted(PROVIDERS)}，驱动 {sorted(DRIVERS)}。")
+    if (context.get("project_rules") or {}).get("strict_contract"):
+        instruction += ("完整遵守 project_rules.strict_contract 的全部规则和每个 acceptance_criteria，"
+                        "不得遗漏 warning。架构汇总在 spec.design_items 写出逐项可查的设计决策、状态、"
+                        "边界、错误码和验证方案；修订时逐项处理 review_feedback 阻断项。不要只引用规则编号。")
+    if context.get("project_rules"):
+        instruction += (
+            "\n【强制阅读项目规则】输出需求、产品设计、详细设计、架构决策或审查意见前，"
+            "必须先完整阅读并严格遵守 context.project_rules 中的编码规范（coding_rules）、"
+            "项目业务不变量（domain_invariants）、测试规范矩阵（test_matrix）与泳道验收分级（acceptance_policies），"
+            "严禁产出与项目规则或编译/安全红线相冲突的接口、数据结构或验收标准。"
+        )
     if role:
         instruction += f"\n你的角色：{role['name']}。职责：{role['focus']}。"
     return [{"role": "system", "content": instruction}, {"role": "user", "content": json.dumps(context, ensure_ascii=False)}]

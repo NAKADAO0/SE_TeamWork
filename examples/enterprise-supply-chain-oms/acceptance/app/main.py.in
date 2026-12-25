@@ -1,0 +1,31 @@
+from contextlib import asynccontextmanager
+from importlib import import_module
+from importlib.util import find_spec
+from pathlib import Path
+
+from fastapi import FastAPI
+from fastapi.responses import FileResponse
+
+from app.db import init_db
+
+
+@asynccontextmanager
+async def lifespan(app):
+    init_db()
+    yield
+
+
+app = FastAPI(lifespan=lifespan)
+for module in ("auth", "catalog", "inventory", "orders", "audit"):
+    if find_spec("app." + module):
+        app.include_router(import_module("app." + module).router, prefix="/api/v1")
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+@app.get("/")
+def index():
+    return FileResponse(Path(__file__).resolve().parents[1] / "static" / "index.html")

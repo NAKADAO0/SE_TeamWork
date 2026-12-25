@@ -1,0 +1,18 @@
+{
+  "S-API": [
+    {"role":"admin","target":"service","method":"POST","path":"/devices","json":{"name":"万用表"},"status":201,"contract":"availability","extract":{"item":"name"}},
+    {"role":"member","target":"service","method":"GET","path":"/devices","status":200,"contract":"availability"},
+    {"role":"member","target":"service","method":"POST","path":"/bookings","json":{"name":"{item}","slot":"15:00"},"status":201,"contract":"availability","assert":{"name":"万用表","slot":"15:00"}}
+  ],
+  "S-EVENT": [
+    {"op":"subscribe","id":"messages","resource":"cache","channel":"notice.applied"},
+    {"op":"callback","target":"service","path":"/notices","json":{"key":"n7","revision":2,"expires":30},"repeat":2,"status":200,"extract":{"state":"state","key":"key"}},
+    {"op":"transition","contract":"states","before":"received","after":"{state}"},
+    {"op":"event","id":"messages","contract":"notice","expect":"{key}","timeout":4},
+    {"op":"callback","target":"service","path":"/notices","json":{"key":"{key}","revision":1,"expires":30},"status":200},
+    {"target":"service","path":"/notices/{key}","status":200,"expect":{"rows":1,"revision":2,"effects":1}},
+    {"op":"clock","advance":31},
+    {"op":"callback","target":"service","path":"/notices","json":{"key":"late","revision":3,"expires":30},"status":200,"assert":{"state":"expired"}},
+    {"target":"service","path":"/notices/late","status":200,"expect":{"rows":0,"revision":0,"effects":0}}
+  ]
+}

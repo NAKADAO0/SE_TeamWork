@@ -243,6 +243,306 @@ internal class Program {
         with self.assertRaisesRegex(ValueError,'第 0 层只允许基座任务'):
             core.execute('RUN-L0',design,plan)
 
+    def test_verification_may_reference_upstream_implementation_test_file(self):
+        core = self.engine(FakeModel())
+        design, plan = blueprint()
+        design['repo_layout'].append(dict(path='tests/test_static_check.py', role='test'))
+        # Upstream implementation declares tests/test_static_check.py in test_files only.
+        plan['tasks'][1]['test_files'] = ['tests/test_static_check.py']
+        # Downstream verification depends on upstream and references tests/test_static_check.py.
+        plan['tasks'][2]['kind'] = 'verification'
+        plan['tasks'][2]['target_files'] = []
+        plan['tasks'][2]['test_files'] = ['tests/test_static_check.py']
+        plan['tasks'][2]['depends_on'] = [dict(task_id='T1')]
+        deps = core.validate(design, plan)
+        self.assertIn('WP1', deps['WP2'])
+
+        # Transitive ancestor verification reference is also allowed.
+        transitive_plan = copy.deepcopy(plan)
+        transitive_plan['tasks'].append(dict(
+            id='T3', kind='implementation', target_files=[], test_files=[],
+            depends_on=[dict(task_id='T1')],
+        ))
+        transitive_plan['workstreams'].append(dict(id='WP3', layer=1, task_ids=['T3']))
+        transitive_plan['tasks'][2]['depends_on'] = [dict(task_id='T3')]
+        deps2 = core.validate(design, transitive_plan)
+        self.assertIn('WP3', deps2['WP2'])
+
+        # Two implementation tasks writing the same test_file across workstreams are still rejected.
+        dup_plan = copy.deepcopy(plan)
+        dup_plan['tasks'][2]['kind'] = 'implementation'
+        with self.assertRaisesRegex(ValueError, '工作包重复写文件：tests/test_static_check.py'):
+            core.validate(design, dup_plan)
+
+    def test_contract_synthesizer_auto_retries_missing_and_filters_extra_files(self):
+        from backend.studio.codegen.contract_synthesizer import synthesize
+
+        design, _ = blueprint()
+        allowed = ['requirements.txt', 'app/__init__.py', 'app/main.py']
+
+        class PartialProvider:
+            def __init__(self):
+                self.calls = []
+
+            def complete(self, messages):
+                payload = json.loads(messages[1]['content'])
+                self.calls.append((payload['task']['allowed_files'], payload.get('feedback')))
+                idx = len(self.calls)
+                if idx == 1:
+                    return json.dumps(dict(
+                        files=[
+                            dict(path='requirements.txt', content='fastapi\n'),
+                            dict(path='unlisted/extra.py', content='ignored\n'),
+                        ],
+                        summary='round 1 partial',
+                    ))
+                if idx == 2:
+                    return json.dumps(dict(
+                        files=[dict(path='app/__init__.py', content='')],
+                        summary='round 2 partial',
+                    ))
+                target = payload['task']['allowed_files'][0]
+                return json.dumps(dict(
+                    files=[dict(path=target, content=MAIN)],
+                    summary='round 3 single',
+                ))
+
+        retries = []
+        provider = PartialProvider()
+        result = synthesize(design, provider=provider, allowed=allowed, on_retry=retries.append)
+        self.assertEqual([f['path'] for f in result['files']], allowed)
+        self.assertEqual(len(provider.calls), 3)
+        self.assertEqual(len(retries), 1)
+        self.assertIn('app/__init__.py', retries[0])
+        self.assertIn('app/main.py', retries[0])
+        self.assertIn('unlisted/extra.py', retries[0])
+
+        class AlwaysMissingProvider:
+            def complete(self, messages):
+                return json.dumps(dict(
+                    files=[dict(path='requirements.txt', content='fastapi\n')],
+                    summary='always partial',
+                ))
+
+        with self.assertRaises(ValueError) as ctx:
+            synthesize(design, provider=AlwaysMissingProvider(), allowed=allowed)
+        msg = str(ctx.exception)
+        self.assertIn('基座输出必须完整覆盖所有 scaffold/contract 文件', msg)
+        self.assertIn('app/__init__.py', msg)
+        self.assertIn('app/main.py', msg)
+
+    def test_contract_files_written_by_downstream_workstream_remain_writable(self):
+        design = dict(
+            target_stack=dict(
+                backend='fastapi',
+                test_command='python -m pytest -q',
+                start_command='uvicorn app.main:app --host 127.0.0.1 --port {port}',
+            ),
+            repo_layout=[
+                dict(path='requirements.txt', role='scaffold'),
+                dict(path='app/main.py', role='scaffold'),
+                dict(path='app/routers/items.py', role='contract'),
+                dict(path='tests/test_items.py', role='test'),
+            ],
+            api_contracts=[dict(path='/health')],
+            db_ddl=[dict(table='items')],
+            smoke_scenarios=[],
+        )
+        plan = dict(
+            tasks=[
+                dict(id='T0', kind='implementation', target_files=['requirements.txt', 'app/main.py'], test_files=[], depends_on=[]),
+                dict(id='T1', kind='implementation', target_files=['app/routers/items.py'], test_files=[], depends_on=[dict(task_id='T0')]),
+                dict(id='T2', kind='verification', target_files=[], test_files=['tests/test_items.py'], depends_on=[dict(task_id='T1')]),
+            ],
+            workstreams=[
+                dict(id='WP0', layer=0, task_ids=['T0']),
+                dict(id='WP1', layer=1, task_ids=['T1']),
+                dict(id='WP2', layer=2, task_ids=['T2']),
+            ],
+        )
+
+        class ContractProvider:
+            def complete(self, messages):
+                payload = json.loads(messages[1]['content'])
+                task = payload['task']
+                if task['id'] == 'BP-CONTRACT':
+                    content_map = {
+                        'requirements.txt': 'fastapi\npytest\n',
+                        'app/main.py': MAIN,
+                        'app/routers/items.py': '# router contract stub\n',
+                    }
+                    return json.dumps(dict(
+                        files=[dict(path=p, content=content_map[p]) for p in task['allowed_files']],
+                        summary='contract stub',
+                    ))
+                return json.dumps(dict(
+                    files=[dict(path=p, content='def test_ok(): assert True\n') for p in task.get('allowed_files', ['tests/test_items.py'])],
+                    summary='qa test',
+                ))
+
+        core = self.engine(ContractProvider())
+        options = dict(baseline=dict(files={}), acceptance_digest='init', project_policy=dict(rules=[]))
+        state = dict(run_id='RUN-CONTRACT-WRITABLE', design=design, plan=plan, options=options)
+        with patch('backend.studio.execution_core.qa_checks.prepare_tests', return_value=[dict(path='tests/test_items.py', content='def test_ok(): assert True\n')]):
+            out = core._contract(state)
+        frozen_files = out['options']['baseline']['files']
+        self.assertIn('app/main.py', frozen_files)
+        self.assertIn('requirements.txt', frozen_files)
+        self.assertIn('tests/test_items.py', frozen_files)
+        self.assertNotIn('app/routers/items.py', frozen_files)
+
+    def test_sandbox_run_strips_cov_addopts_without_touching_frozen_pytest_ini(self):
+        from backend.studio.sandbox import _pytest_addopts_override
+        box = Sandbox(self.root / 'cov-sandbox')
+        box.initialize()
+        ini_text = (
+            '[pytest]\n'
+            'addopts = -q --strict-markers --cov=app --cov-report=term-missing --cov-fail-under=80\n'
+            'pythonpath = .\n'
+        )
+        box.write_files([
+            dict(path='pytest.ini', content=ini_text),
+            dict(path='app/__init__.py', content=''),
+            dict(path='app/demo.py', content='def add(a, b):\n    return a + b\n'),
+            dict(path='tests/test_demo.py', content='from app.demo import add\ndef test_add():\n    assert add(2, 3) == 5\n'),
+        ], ['pytest.ini', 'app/__init__.py', 'app/demo.py', 'tests/test_demo.py'])
+        self.assertEqual(_pytest_addopts_override(box.root), ['-o', 'addopts=-q --strict-markers'])
+        res = box.run('python -m pytest -q tests/test_demo.py', timeout=30, measure_coverage=True, coverage_files=['app/demo.py'])
+        self.assertEqual(res['exit_code'], 0, res)
+        self.assertEqual(res['passed'], 1)
+        self.assertEqual(res['coverage'], 100.0)
+        self.assertEqual((box.root / 'pytest.ini').read_text(encoding='utf-8'), ini_text)
+
+    def test_contract_synthesizer_sanitizes_cov_addopts_in_pytest_ini(self):
+        from backend.studio.codegen.contract_synthesizer import synthesize
+
+        design, _ = blueprint()
+
+        class CovIniProvider:
+            def complete(self, messages):
+                return json.dumps(dict(
+                    files=[
+                        dict(path='pytest.ini', content='[pytest]\naddopts = -q --strict-markers --cov=app --cov-report term-missing --cov-fail-under 80\n'),
+                        dict(path='pyproject.toml', content='[tool.pytest.ini_options]\naddopts = ["-q", "--cov=app", "--strict-markers"]\n'),
+                    ],
+                    summary='ini',
+                ))
+
+        out = synthesize(design, provider=CovIniProvider(), allowed=['pytest.ini', 'pyproject.toml'])
+        by_path = {f['path']: f['content'] for f in out['files']}
+        self.assertNotIn('--cov', by_path['pytest.ini'])
+        self.assertIn('-q --strict-markers', by_path['pytest.ini'])
+        self.assertNotIn('--cov', by_path['pyproject.toml'])
+        self.assertIn('--strict-markers', by_path['pyproject.toml'])
+
+    def test_generator_fills_missing_batch_files_within_same_attempt(self):
+        class PartialBatchProvider:
+            def __init__(self):
+                self.calls = []
+
+            def complete(self, messages):
+                payload = json.loads(messages[1]['content'])
+                allowed = payload['task']['allowed_files']
+                self.calls.append(list(allowed))
+                if len(self.calls) == 1:
+                    return json.dumps(dict(files=[dict(path='app/routers/auth.py', content='# auth router\n')], summary='1/3'))
+                if len(self.calls) == 2:
+                    return json.dumps(dict(files=[dict(path='app/auth.py', content='# auth\n')], summary='2/3'))
+                target = allowed[0]
+                return json.dumps(dict(files=[dict(path=target, content='# audit\n')], summary='3/3'))
+
+        provider = PartialBatchProvider()
+        core = self.engine(provider)
+        box = core.workspace('RUN-FILL-MISSING')
+        box.initialize()
+        box.commit('base')
+        paths = ['app/audit.py', 'app/auth.py', 'app/routers/auth.py']
+        design = dict(
+            target_stack=dict(backend='fastapi', test_command='python -m pytest -q'),
+            repo_layout=[dict(path=p, role='backend') for p in paths],
+            api_contracts=[],
+            db_ddl=[],
+            smoke_scenarios=[],
+        )
+        state = dict(
+            run_id='RUN-FILL-MISSING',
+            design=design,
+            options=dict(recovery=True, qa_budget=3, baseline=dict(files={})),
+            constraints=[],
+            context={},
+            feedback=None,
+            retry_count=0,
+            lane=dict(
+                id='WP1_IMPL',
+                tasks=[dict(id='T-MSG-I2', title='鉴权', target_files=paths, test_files=[])],
+                task_ids=['T-MSG-I2'],
+                allowed_files=paths,
+                gate_tests=[],
+            ),
+        )
+        out = core._generate_files(state)
+        self.assertEqual(out['error'], '')
+        self.assertEqual(len(provider.calls), 3)
+        wt = box.worktree('WP1_IMPL').root
+        for p in paths:
+            self.assertTrue((wt / p).is_file(), f'missing {p}')
+
+    def test_ordered_integration_may_update_base_entry_while_parallel_duplicate_blocked(self):
+        core = self.engine(FakeModel())
+        design, plan = blueprint()
+        # Parallel duplicate writes to app/main.py must still be rejected.
+        parallel_plan = copy.deepcopy(plan)
+        parallel_plan['tasks'].append(dict(
+            id='T3', kind='implementation', target_files=['app/main.py'], test_files=[], depends_on=[],
+        ))
+        parallel_plan['workstreams'].append(dict(id='WP3', layer=1, task_ids=['T3']))
+        with self.assertRaisesRegex(ValueError, '工作包重复写文件：app/main.py'):
+            core.validate(design, parallel_plan)
+
+        # Ordered L0 -> L1 -> L2 integration relay on app/main.py is allowed and keeps allowed_files.
+        ordered_plan = copy.deepcopy(plan)
+        ordered_plan['tasks'].append(dict(
+            id='T3', kind='integration', target_files=['app/main.py'], test_files=[],
+            depends_on=[dict(task_id='T1')],
+        ))
+        ordered_plan['workstreams'][2]['task_ids'].append('T3')
+        deps = core.validate(design, ordered_plan)
+        self.assertIn('WP1', deps['WP2'])
+        self.assertIn('WP0', deps['WP1'])
+
+        captured = {}
+        orig_invoke = core.worker.invoke
+        def spy_invoke(worker_input, cfg):
+            if worker_input and worker_input['lane']['id'] == 'WP2':
+                captured['allowed_files'] = list(worker_input['lane']['allowed_files'])
+            return dict(
+                run_id=worker_input['run_id'],
+                lane=worker_input['lane'],
+                status='passed',
+                files_diff=[],
+                test_summary=dict(exit_code=0, passed=1, failed=0, coverage=None, stdout='ok', stderr=''),
+                constraints=[],
+                retry_count=0,
+                max_retries=0,
+            )
+        core.worker.invoke = spy_invoke
+        try:
+            root = core.workspace('RUN-INT-RELAY')
+            root.initialize()
+            root.write_files([dict(path='app/main.py', content=MAIN)], ['app/main.py'])
+            root.commit('base')
+            core._lane(dict(
+                run_id='RUN-INT-RELAY',
+                design=design,
+                plan=ordered_plan,
+                options=dict(qa_budget=1, max_retries=0, timeout=30),
+                lane=ordered_plan['workstreams'][2],
+                constraints=[],
+            ))
+        finally:
+            core.worker.invoke = orig_invoke
+        self.assertIn('app/main.py', captured.get('allowed_files', []))
+
     def test_reflection_freezes_gate_tests(self):
         class CheatModel(FakeModel):
             def __init__(self):

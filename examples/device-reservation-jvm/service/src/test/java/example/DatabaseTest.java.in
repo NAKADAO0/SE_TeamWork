@@ -1,0 +1,26 @@
+package example;
+
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.*;
+
+class DatabaseTest {
+    @Test
+    void seedAndUniqueConstraint() throws Exception {
+        try (var db = ReservationApp.database()) {
+            db.setAutoCommit(false);
+            try (var query = db.prepareStatement("SELECT id FROM device WHERE name=?");
+                 var insert = db.prepareStatement("INSERT INTO booking(device_id,slot) VALUES (?,?)")) {
+                query.setString(1,"示波器");
+                try (var rows=query.executeQuery()) {
+                    assertTrue(rows.next());
+                    insert.setInt(1,rows.getInt(1));
+                }
+                insert.setString(2,"09:00");
+                assertEquals(1,insert.executeUpdate());
+                assertThrows(java.sql.SQLIntegrityConstraintViolationException.class,insert::executeUpdate);
+            } finally {
+                db.rollback();
+            }
+        }
+    }
+}

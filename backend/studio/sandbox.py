@@ -12,6 +12,7 @@ import shlex
 import signal
 import socket
 import subprocess
+import secrets
 import sys
 import tempfile
 import threading
@@ -20,10 +21,77 @@ import urllib.request
 import zipfile
 
 
+# Preview servers bind 127.0.0.1; proxy settings (HTTP(S)_PROXY/NO_PROXY) must
+# never be applied to these local health checks.
+_PREVIEW_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def safe_name(value):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", value):
         raise ValueError("非法运行或工作包编号")
     return value
+
+
+_COV_VALUE_FLAGS = {'--cov', '--cov-report', '--cov-fail-under', '--cov-config', '--cov-context'}
+
+
+def _strip_cov_tokens(tokens: list[str]) -> list[str]:
+    kept: list[str] = []
+    skip_next = False
+    for tok in tokens:
+        if skip_next:
+            skip_next = False
+            if not tok.startswith('-'):
+                continue
+        if tok == '--no-cov' or tok.startswith('--cov='):
+            continue
+        if tok in _COV_VALUE_FLAGS:
+            skip_next = True
+            continue
+        if tok.startswith('--cov-'):
+            if '=' not in tok:
+                skip_next = True
+            continue
+        kept.append(tok)
+    return kept
+
+
+def _pytest_addopts_override(root: Path) -> list[str]:
+    """Return -o addopts=... override when a config enables pytest-cov flags, without modifying disk files."""
+    for name in ('pytest.ini', 'pyproject.toml', 'setup.cfg', 'tox.ini'):
+        cfg = root / name
+        if not cfg.is_file():
+            continue
+        try:
+            text = cfg.read_text(encoding='utf-8', errors='replace')
+        except OSError:
+            continue
+        if '--cov' not in text and '--no-cov' not in text:
+            continue
+        raw_tokens: list[str] | None = None
+        if name == 'pyproject.toml':
+            m_str = re.search(r'(?m)^\s*addopts\s*=\s*(?:"([^"]*)"|\'([^\']*)\')', text)
+            m_list = re.search(r'(?ms)^\s*addopts\s*=\s*\[(.*?)\]', text)
+            if m_str:
+                try:
+                    raw_tokens = shlex.split(m_str.group(1) if m_str.group(1) is not None else m_str.group(2))
+                except ValueError:
+                    return ['-o', 'addopts=']
+            elif m_list:
+                raw_tokens = [val for _, val in re.findall(r"""(['"])([^'"]*)\1""", m_list.group(1))]
+        else:
+            m_ini = re.search(r'(?m)^\s*addopts\s*=\s*(.*)$', text)
+            if m_ini:
+                try:
+                    raw_tokens = shlex.split(m_ini.group(1))
+                except ValueError:
+                    return ['-o', 'addopts=']
+        if raw_tokens is None:
+            continue
+        kept = _strip_cov_tokens(raw_tokens)
+        if kept != raw_tokens:
+            return ['-o', 'addopts=' + ' '.join(kept)]
+    return []
 
 
 def resolve_file(root, raw):
@@ -66,6 +134,30 @@ def clean_env():
 
 
 MAVEN_COMMANDS = {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd", "./mvnw"}
+
+
+def read_junit(paths, root, started):
+    from xml.etree import ElementTree
+
+    passed_cases = []
+    skipped = failed = 0
+    for report in paths:
+        path = resolve_file(root, report.relative_to(root).as_posix())
+        if path.stat().st_mtime_ns < started:
+            continue
+        try:
+            cases = ElementTree.parse(path).iter("testcase")
+        except ElementTree.ParseError:
+            failed += 1
+            continue
+        for case in cases:
+            if case.find("failure") is not None or case.find("error") is not None:
+                failed += 1
+            elif case.find("skipped") is not None:
+                skipped += 1
+            else:
+                passed_cases.append(case.get("classname", "") + "::" + case.get("name", ""))
+    return dict(passed=len(passed_cases), failed=failed, skipped=skipped, passed_cases=passed_cases)
 
 
 def uses_maven(design):
@@ -143,14 +235,53 @@ _worktree_lock = threading.Lock()
 
 
 class Sandbox:
-    def __init__(self, root):
+    def __init__(self, root, guard=None):
+        self.guard = guard
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
 
+    def run_process(self, *args, **kwargs):
+        return (self.guard.run if self.guard else subprocess.run)(*args, **kwargs)
+
+    def spawn(self, *args, **kwargs):
+        return (self.guard.spawn if self.guard else subprocess.Popen)(*args, **kwargs)
+
     def git(self, *args, cwd=None, check=True, strip=True):
+        if self.guard:
+            if args[0] not in {'init','add','commit','merge','checkout','fetch','worktree','branch','remote',
+                               'diff','rev-parse','status','ls-files','ls-tree','log','show','hash-object',
+                               'merge-base','rev-list','symbolic-ref','cat-file','diff-tree','describe'}:
+                self.guard.authorize('git', False)
+            if args[0] == 'fetch':
+                self.guard.authorize('fetch', len(args) == 4 and args[1] == '--no-tags'
+                                     and Path(args[2]).is_absolute() and Path(args[2]).is_dir()
+                                     and bool(re.fullmatch('[a-f0-9]{40}', args[3])))
+            if args[0] in {'commit', 'checkout', 'init', 'merge'} and '--abort' not in args:
+                op = self.guard.begin(self, args)
+                if op is None:
+                    return ''
+                try:
+                    result = self._git(*args, cwd=cwd, check=check, strip=strip)
+                except RuntimeError:
+                    if args[0] == 'merge' and self._git('diff', '--name-only', '--diff-filter=U'):
+                        self._merge_op = op
+                    else:
+                        self.guard.finish(self, op)
+                    raise
+                self.guard.finish(self, op)
+                return result
+            if args[:2] == ('merge', '--abort') and getattr(self, '_merge_op', None):
+                result = self._git(*args, cwd=cwd, check=check, strip=strip)
+                self.guard.finish(self, self._merge_op)
+                self._merge_op = None
+                return result
+        return self._git(*args, cwd=cwd, check=check, strip=strip)
+
+    def _git(self, *args, cwd=None, check=True, strip=True):
         cwd = Path(cwd or self.root).resolve()
         cwd.relative_to(self.root)
-        result = subprocess.run(['git', '-c', 'user.name=SE Execution', '-c', 'user.email=execution@localhost',
+        run = self.run_process if args[0] in {'commit','checkout','init','merge','fetch','worktree','add'} else subprocess.run
+        result = run(['git', '-c', 'user.name=SE Execution', '-c', 'user.email=execution@localhost',
                                  '-c', 'core.hooksPath=' + os.devnull, *args], cwd=cwd,
                                 env=clean_env(), capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=30)
         if check and result.returncode:
@@ -183,7 +314,7 @@ class Sandbox:
             (build / "settings.gradle").write_text("rootProject.name='wrapper'", encoding="utf8")
             env = clean_env()
             env.update({k: os.environ[k] for k in ("JAVA_HOME", "GRADLE_USER_HOME", "USERPROFILE", "HOME") if k in os.environ})
-            subprocess.run([gradle, "--offline", "wrapper"], cwd=build, env=env,
+            self.run_process([gradle, "--offline", "wrapper"], cwd=build, env=env,
                            capture_output=True, check=True, timeout=120)
             for name in required:
                 dest = resolve_file(self.root, name)
@@ -196,6 +327,8 @@ class Sandbox:
         prepared, seen = [], set()
         for item in files:
             name, content = item['path'], item['content']
+            if self.guard:
+                self.guard.check_path(self.root, name, allowed)
             if name not in allowed or name in seen or not isinstance(content, str) or len(content.encode('utf8')) > 200000:
                 raise ValueError(f"文件不在任务允许范围、重复或过大：{name}")
             prepared.append((resolve_file(self.root, name), content))
@@ -219,7 +352,9 @@ class Sandbox:
         with _worktree_lock:
             if not target.exists():
                 self.git('worktree', 'add', '-b', f'feat/{lane}', str(target), 'main')
-        return Sandbox(target)
+        if self.guard and (target.is_symlink() or target.is_junction() or target.resolve() != target):
+            self.guard.authorize('worktree', False)
+        return Sandbox(target, guard=self.guard)
 
     def remove_worktree(self, lane):
         target = (self.root / '.worktrees' / safe_name(lane)).resolve()
@@ -254,7 +389,14 @@ class Sandbox:
         return result
 
     def run(self, command, timeout=60, emit=lambda *_: None, measure_coverage=False, coverage_files=None):
-        args = command_args(command)
+        try:
+            args = command_args(command)
+        except ValueError:
+            if self.guard:
+                self.guard.authorize('verify', False)
+            raise
+        if self.guard:
+            self.guard.authorize('verify', True)
         if args == ["studio-windows", "verify"]:
             return self.verify_windows(timeout, emit)
         android = args[1:3] == ["--no-daemon", "--rerun-tasks"]
@@ -270,11 +412,13 @@ class Sandbox:
                 env["JAVA_HOME"] = java_home
             report_start = time.time_ns()
         if android:
+            report_start = time.time_ns()
             measure_coverage = False
             for key in ("ANDROID_HOME", "ANDROID_USER_HOME", "ANDROID_SERIAL", "JAVA_HOME", "GRADLE_USER_HOME", "USERPROFILE", "HOME"):
                 if key in os.environ:
                     env[key] = os.environ[key]
         metrics = self.root / '.execution-metrics'
+        pytest_override = _pytest_addopts_override(self.root) if args[1:3] == ['-m', 'pytest'] else []
         if measure_coverage:
             if args[1:3] != ['-m','pytest']:
                 raise ValueError('覆盖率门禁只支持 python -m pytest')
@@ -283,92 +427,116 @@ class Sandbox:
                 raise ValueError('指标目录不能是符号链接')
             for name in coverage_files or []:
                 resolve_file(self.root, name)
+            env.update(APP_SECRET_KEY=secrets.token_hex(32), DATABASE_PATH=str(metrics / (secrets.token_hex(12)+'.db')))
+            junit = metrics / (secrets.token_hex(12) + '.xml')
             args = [args[0], '-m','coverage','run','--rcfile='+os.devnull,'--branch',
                     '--data-file='+str(metrics/'coverage'),
-                    '--include='+','.join(coverage_files or ['app/*']), '-m','pytest', *args[3:], '-rA']
-        proc = subprocess.Popen(args, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    ('--include='+','.join(coverage_files) if coverage_files else '--source=app'),
+                    '-m','pytest', *pytest_override, *args[3:], '-rA', '--junitxml='+str(junit)]
+        elif pytest_override:
+            args = [*args, *pytest_override]
+        proc = self.spawn(args, cwd=self.root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 start_new_session=os.name != 'nt', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0)
-        chunks = queue.Queue()
-        def reader(stream, label):
-            for chunk in iter(lambda: stream.read1(4096), b''):
-                chunks.put((label, chunk.decode('utf8', errors='replace')))
-            stream.close()
-        readers = [threading.Thread(target=reader, args=(stream, label), daemon=True) for stream, label in ((proc.stdout, 'stdout'), (proc.stderr, 'stderr'))]
-        for thread in readers:
-            thread.start()
-        started, output, size, timed_out = time.monotonic(), {'stdout': '', 'stderr': ''}, 0, False
-        while proc.poll() is None or any(t.is_alive() for t in readers) or not chunks.empty():
-            if time.monotonic() - started > timeout:
-                timed_out = True
-                kill_tree(proc)
-                break
-            try:
-                label, text = chunks.get(timeout=.05)
-            except queue.Empty:
-                continue
-            if size < 500000:
+        try:
+            chunks = queue.Queue()
+            def reader(stream, label):
+                for chunk in iter(lambda: stream.read1(4096), b''):
+                    chunks.put((label, chunk.decode('utf8', errors='replace')))
+                stream.close()
+            readers = [threading.Thread(target=reader, args=(stream, label), daemon=True) for stream, label in ((proc.stdout, 'stdout'), (proc.stderr, 'stderr'))]
+            for thread in readers:
+                thread.start()
+            started, output, size, timed_out = time.monotonic(), {'stdout': '', 'stderr': ''}, 0, False
+            while proc.poll() is None or any(t.is_alive() for t in readers) or not chunks.empty():
+                if time.monotonic() - started > timeout:
+                    timed_out = True
+                    kill_tree(proc)
+                    break
+                try:
+                    label, text = chunks.get(timeout=.05)
+                except queue.Empty:
+                    continue
+                if size < 500000:
+                    text = text[:500000-size]
+                    size += len(text)
+                    output[label] += text
+                    emit('terminal.chunk', dict(stream=label, text=text))
+            proc.wait(timeout=10)
+            for thread in readers:
+                thread.join(timeout=1)
+            while not chunks.empty() and size < 500000:
+                label, text = chunks.get_nowait()
                 text = text[:500000-size]
                 size += len(text)
                 output[label] += text
                 emit('terminal.chunk', dict(stream=label, text=text))
-        proc.wait(timeout=10)
-        for thread in readers:
-            thread.join(timeout=1)
-        while not chunks.empty() and size < 500000:
-            label, text = chunks.get_nowait()
-            text = text[:500000-size]
-            size += len(text)
-            output[label] += text
-            emit('terminal.chunk', dict(stream=label, text=text))
+        finally:
+            if self.guard:
+                if proc.poll() is None:
+                    kill_tree(proc)
+                self.guard.done(proc)
         text = re.sub(r'\x1b\[[0-9;]*m', '', output['stdout'] + output['stderr'])
         def count(word):
             matches = re.findall(r'(\d+) ' + word, text)
             return int(matches[-1]) if matches else 0
         cov = re.search(r'TOTAL\s+.*?([\d.]+)%', text)
-        coverage_value = float(cov[1]) if cov else None
+        coverage_value = float(cov[1]) if cov and not measure_coverage else None
         coverage_error = None
+        missing_lines = {}
         if measure_coverage and not timed_out:
-            report = subprocess.run([sys.executable,'-m','coverage','json','--rcfile='+os.devnull,
+            report = self.run_process([sys.executable,'-m','coverage','json','--rcfile='+os.devnull,
                                      '--data-file='+str(metrics/'coverage'),'-o',str(metrics/'coverage.json')],
                                     cwd=self.root, env=clean_env(), capture_output=True, timeout=15)
             if report.returncode == 0:
                 data=json.loads((metrics/'coverage.json').read_text(encoding='utf8'))
                 coverage_value = data['totals']['percent_covered']
+                missing_lines = {name.replace('\\', '/'): item['missing_lines'][:50]
+                                 for name, item in data['files'].items() if item.get('missing_lines')}
             else:
                 coverage_error = report.stderr.decode('utf8', errors='replace')[-2000:]
         passed, failed = count("passed"), count("failed")
-        if android and proc.returncode == 0 and args[-1] != "assembleDebug":
+        skipped, passed_cases = 0, []
+        code = proc.returncode
+        if android and not code and args[-1] != "assembleDebug":
+            pattern = ("*/build/test-results/testDebugUnitTest/TEST-*.xml" if args[-1] == "testDebugUnitTest"
+                       else "*/build/outputs/androidTest-results/connected/debug/**/TEST-*.xml")
+            tests = read_junit(self.root.glob(pattern), self.root, report_start)
+            passed, failed = tests["passed"], tests["failed"]
+            skipped, passed_cases = tests["skipped"], tests["passed_cases"]
+            if failed or skipped or not passed:
+                code = 1
+        if measure_coverage and not timed_out:
             from xml.etree import ElementTree
-            passed = failed = 0
-            pattern = "*/build/test-results/testDebugUnitTest/TEST-*.xml" if args[-1] == "testDebugUnitTest" else "*/build/outputs/androidTest-results/connected/debug/**/TEST-*.xml"
-            for report in self.root.glob(pattern):
-                for case in ElementTree.parse(report).iter("testcase"):
-                    if case.find("failure") is not None or case.find("error") is not None:
-                        failed += 1
-                    elif case.find("skipped") is None:
-                        passed += 1
+            try:
+                cases = list(ElementTree.parse(junit).iter("testcase"))
+                skipped = sum(case.find("skipped") is not None for case in cases)
+                passed_cases = [case.get("classname", "") + "::" + case.get("name", "") for case in cases
+                                if all(case.find(k) is None for k in ("skipped", "error", "failure"))]
+                passed = len(passed_cases)
+                failed = len(cases) - skipped - passed
+                if skipped or failed or not passed:
+                    code = code or 1
+                    output["stderr"] += f"\n测试未全部通过，失败 {failed}，跳过 {skipped}，通过 {passed}"
+            except (OSError, ElementTree.ParseError):
+                code = code or 1
+                output["stderr"] += "\n缺少有效 pytest JUnit 报告"
         unit = integration = None
         if maven:
-            from xml.etree import ElementTree
-
             def reports(folder):
-                totals = dict(passed=0, failed=0)
-                for report in self.root.glob("**/target/" + folder + "/TEST-*.xml"):
-                    path = resolve_file(self.root, report.relative_to(self.root).as_posix())
-                    if path.stat().st_mtime_ns < report_start:
-                        continue
-                    for case in ElementTree.parse(path).iter("testcase"):
-                        if case.find("failure") is not None or case.find("error") is not None:
-                            totals["failed"] += 1
-                        elif case.find("skipped") is None:
-                            totals["passed"] += 1
-                return totals
+                return read_junit(self.root.glob("**/target/" + folder + "/TEST-*.xml"),
+                                  self.root, report_start)
 
             unit = reports("surefire-reports")
             integration = reports("failsafe-reports")
-            passed = unit["passed"] + integration["passed"]
+            passed_cases = unit["passed_cases"] + integration["passed_cases"]
+            passed = len(passed_cases)
             failed = unit["failed"] + integration["failed"]
-        return dict(**output, exit_code=proc.returncode, timed_out=timed_out, passed=passed, failed=failed,
+            skipped = unit["skipped"] + integration["skipped"]
+            if failed or skipped or not passed:
+                code = code or 1
+                output["stderr"] += f" Maven 通过 {passed}，失败 {failed}，跳过 {skipped}"
+        return dict(**output, exit_code=code, timed_out=timed_out, passed=passed, failed=failed,
+                    skipped=skipped, passed_cases=passed_cases, missing_lines=missing_lines,
                     coverage=coverage_value, coverage_error=coverage_error,
                     **(dict(unit_tests=unit, integration_tests=integration) if maven else {}),
                     coverage_source='coverage.py' if measure_coverage and coverage_value is not None else None)
@@ -385,7 +553,7 @@ class Sandbox:
                    '/reference:System.Runtime.Serialization.dll', '/target:library',
                    '/out:' + str(Path(folder) / 'check.dll'), *map(str, sources)]
             try:
-                result = subprocess.run(cmd, cwd=self.root, env=clean_env(), capture_output=True,
+                result = self.run_process(cmd, cwd=self.root, env=clean_env(), capture_output=True,
                                         timeout=timeout, text=True, encoding='utf8', errors='replace')
             except (OSError, subprocess.TimeoutExpired) as exc:
                 return dict(**evidence, exit_code=1, failed=1, stdout='', stderr=str(exc))
@@ -415,7 +583,7 @@ class Sandbox:
             for index, command in enumerate(commands):
                 gates = dict(build_passed=index == 1, smoke_passed=False if index == 1 else None)
                 try:
-                    result = subprocess.run(command, cwd=self.root, env=env, capture_output=True, timeout=timeout)
+                    result = self.run_process(command, cwd=self.root, env=env, capture_output=True, timeout=timeout)
                 except subprocess.TimeoutExpired:
                     return dict(exit_code=1, passed=0, failed=1, coverage=None, **gates, **{**logs, "stderr": logs["stderr"] + "Windows 验证超时"})
                 for stream in logs:
@@ -469,7 +637,8 @@ class PreviewManager:
             if '--port' not in args or args[args.index('--port')+1] != str(port):
                 raise ValueError("预览启动命令必须使用 {port} 占位符")
             log = open(sandbox.root / '.preview.log', 'ab')
-            proc = subprocess.Popen(args, cwd=sandbox.root, env=clean_env(), stdout=log, stderr=log,
+            proc = subprocess.Popen(args, cwd=sandbox.root, env=dict(clean_env(), APP_SECRET_KEY=secrets.token_hex(32)),
+                                    stdout=log, stderr=log,
                                     start_new_session=os.name != 'nt', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if os.name == 'nt' else 0)
             log.close()
             self.processes[run_id] = proc
@@ -478,7 +647,7 @@ class PreviewManager:
                 if proc.poll() is not None:
                     break
                 try:
-                    with urllib.request.urlopen(url+'/health', timeout=.3) as response:
+                    with _PREVIEW_HTTP.open(url+'/health', timeout=.3) as response:
                         if response.status == 200:
                             return dict(url=url, port=port, status='running', health_ok=True)
                 except (OSError, TimeoutError):

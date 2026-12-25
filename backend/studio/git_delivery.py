@@ -15,13 +15,22 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from .codegen.policy import (
+    check_files_against_policy,
+    compact_policy_for_prompt,
+    project_policy,
+)
 from .iteration_api import require_local
 from .iterations import ask, apply_edits
 from .sandbox import Sandbox, clean_env, resolve_file
 from .workspace_git import validate_branch_name
 
 ROOT = Path(__file__).resolve().parents[2]
-DATA = ROOT / '.local/chat-sandbox/git-delivery'
+DATA = (
+    ROOT / '.local/chat-sandbox/git-delivery'
+    if os.getenv('STUDIO_CHAT_SANDBOX') == '1'
+    else ROOT / '.local/git-delivery'
+)
 LOCK = threading.Lock()
 MAX_CONCURRENT_JOBS = max(1, int(os.getenv('STUDIO_GIT_MAX_CONCURRENT', '2')))
 _STATE_LOCK = threading.Lock()
@@ -248,7 +257,8 @@ def record(job,action,reason,**evidence):
 
 def verify(job,box,node,stage,tests):
     code,log=command(box.root,sys.executable,'-m','pytest','-q','-rA',*tests,test=True)
-    ok=code==0 and bool(re.search(r'\b[1-9]\d* passed',log))
+    ok=(code==0 and bool(re.search(r'\b[1-9]\d* passed',log))
+        and not re.search(r'\b[1-9]\d* (?:skipped|xfailed|xpassed|deselected)\b',log))
     if stage=='red':
         ok=code==1 and 'FAILED ' in log and ('AssertionError' in log or 'DID NOT RAISE' in log or 'E       assert' in log)
     record(job,stage,node['id'],passed=ok,exit_code=code,tests=tests,log=log[-5500:],
@@ -276,6 +286,8 @@ def commit(box,paths,title):
 def execute_feature(job,box,n,*,human_note='',max_attempts=3):
     src,test=n['source'],n['test']
     read=lambda f: resolve_file(box.root,f).read_text(encoding='utf8')
+    git_policy=project_policy({'target_stack':{'backend':'fastapi'},'name':job.get('title') or 'SE Studio Git Delivery'})
+    prompt_policy=compact_policy_for_prompt(git_policy,[src,test])
     frozen_test = bool(n.get('test_commit') and _is_ancestor(box, n['test_commit']))
     note_prefix = f'人工指导：{human_note.strip()}' if human_note and human_note.strip() else ''
 
@@ -290,8 +302,8 @@ def execute_feature(job,box,n,*,human_note='',max_attempts=3):
         for attempt in range(max_attempts):
             _check_cancelled(job)
             record(job,'Router',n['id']+' 校验新测试，兼容性用例必须在旧版通过',attempt=attempt+1)
-            result=model(job,n,'QA Agent','仅输出 JSON {"code":"..."}。为 pytest 追加两个独立函数 def test_compat_existing() 和 def test_new_behavior()。前者验证兼容性，必须在旧版通过；后者覆盖全部新增要求，在旧版必须因断言或 DID NOT RAISE 失败。使用最小独立样例，避免无关的跨泳道依赖。只输出这两个函数，复用已有辅助函数，不执行外部命令。收到反馈时修正测试。',
-                         dict(source=read(src),tests=original,feedback=feedback))
+            result=model(job,n,'QA Agent','仅输出 JSON {"code":"..."}。严格遵守 project_policy 中的测试规范与正反例，为 pytest 追加两个独立函数 def test_compat_existing() 和 def test_new_behavior()。前者验证兼容性，必须在旧版通过；后者覆盖全部新增要求，在旧版必须因断言或 DID NOT RAISE 失败。使用最小独立样例，避免无关的跨泳道依赖。只输出这两个函数，复用已有辅助函数，不执行外部命令。收到反馈时修正测试。',
+                         dict(source=read(src),tests=original,feedback=feedback,project_policy=prompt_policy))
             code=result['code'].strip()
             if not code.startswith('def test_') or len(code)>5000:
                 feedback='请仅返回两个函数'
@@ -328,12 +340,23 @@ def execute_feature(job,box,n,*,human_note='',max_attempts=3):
     for attempt in range(max_attempts):
         _check_cancelled(job)
         record(job,'Router',n['id']+' '+('旧版失败已复现，冻结测试并分派实现' if not attempt and not frozen_test else '继续/重试当前功能，保留测试与前序提交'),attempt=attempt+1)
-        result=model(job,n,'DEV Agent','仅修改指定 source 文件，按失败测试做最小实现，不改测试、禁止绕过校验、保留所有无关逻辑，正则简洁且不重复判断。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。片段尽量短，不包含无关代码。',
-                     dict(path=src,source=read(src),tests=read(test),failure=feedback))
+        result=model(job,n,'DEV Agent','仅修改指定 source 文件，严格遵守 project_policy 中的安全、不变量与编码规范（禁止 NotImplementedError、SQL 拼接或跳过鉴权），按失败测试做最小实现，不改测试、禁止绕过校验、保留所有无关逻辑。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。片段尽量短，不包含无关代码。',
+                     dict(path=src,source=read(src),tests=read(test),failure=feedback,project_policy=prompt_policy))
         try:
             apply_edits(box,[src],result['edits'])
         except ValueError as exc:
             feedback=str(exc)
+            continue
+        policy_errors = [
+            v for v in check_files_against_policy(box.root, [src], git_policy)
+            if v.get('severity', 'error') == 'error'
+        ]
+        if policy_errors:
+            feedback = '\n'.join(
+                f"{v['path']}:{v['line']}: {v['reason']} | 错误原因：{v['detailed_error_reason']} | 正确示例：{v['correct_example']} | 修改建议：{v['suggestion']}"
+                for v in policy_errors[:4]
+            )
+            record(job, 'policy_gate', n['id'], passed=False, violations=policy_errors[:4], log=feedback[-2400:])
             continue
         ok,feedback=verify(job,box,n,'green',[test])
         if ok:
@@ -494,6 +517,8 @@ def fix_ci_run(job, note: str = '', max_attempts: int = 3):
 
         allowed = sorted({n['source'] for n in job['nodes']})
         tests = _regression_tests(job)
+        git_policy = project_policy({'target_stack': {'backend': 'fastapi'}, 'name': job.get('title') or 'SE Studio Git Delivery'})
+        prompt_policy = compact_policy_for_prompt(git_policy, allowed)
         read = lambda f: resolve_file(box.root, f).read_text(encoding='utf8')
         feedback = '\n\n'.join(filter(None, [f'人工补充说明：{note.strip()}' if note and note.strip() else '', ci_log]))
 
@@ -506,13 +531,24 @@ def fix_ci_run(job, note: str = '', max_attempts: int = 3):
                 job,
                 dict(id='CI修复', goal=job['title']),
                 'DEV Agent',
-                '仅修改 allowed 中已有的实现文件，针对 GitHub CI 失败日志做最小定向修复，严禁修改测试或绕过校验。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。',
-                dict(allowed=allowed, sources=sources, tests=test_contents, failure=feedback),
+                '仅修改 allowed 中已有的实现文件，严格遵守 project_policy 中的安全与编码规范，针对 GitHub CI 失败日志做最小定向修复，严禁修改测试或绕过校验。输出 JSON {"edits":[{"path":"指定路径","before":"精确唯一的原文片段","after":"替换文本"}]}。',
+                dict(allowed=allowed, sources=sources, tests=test_contents, failure=feedback, project_policy=prompt_policy),
             )
             try:
                 apply_edits(box, allowed, result['edits'])
             except ValueError as exc:
                 feedback = str(exc)
+                continue
+            policy_errors = [
+                v for v in check_files_against_policy(box.root, allowed, git_policy)
+                if v.get('severity', 'error') == 'error'
+            ]
+            if policy_errors:
+                feedback = '\n'.join(
+                    f"{v['path']}:{v['line']}: {v['reason']} | 修改建议：{v['suggestion']}"
+                    for v in policy_errors[:4]
+                )
+                record(job, 'policy_gate', 'CI修复', passed=False, violations=policy_errors[:4], log=feedback[-2400:])
                 continue
             ok, feedback = verify(job, box, dict(id='CI修复'), 'green', tests)
             if ok:
@@ -629,7 +665,12 @@ def delivery_router():
     @router.get('')
     def index(request:Request):
         require_local(request)
-        rows=[json.loads(p.read_text(encoding='utf8')) for p in DATA.glob('*/run.json')]
+        from .observability import git_delivery_observability
+        rows=[]
+        for p in DATA.glob('*/run.json'):
+            item=json.loads(p.read_text(encoding='utf8'))
+            item['observability']=git_delivery_observability(item)
+            rows.append(item)
         default_branch, branches = list_branches()
         return dict(remote=binding(), default_branch=default_branch, branches=branches,
                     runs=sorted(rows,key=lambda j:j['created'],reverse=True)[:12])

@@ -86,12 +86,105 @@ export function reportText(doc, { run, plan, execution, review, release }) {
     ].join("\n\n");
   if (doc.id === "tests") {
     const r = execution.report;
+    const obs = execution.observability;
+    const st = obs?.stages;
+    const mt = obs?.metrics;
+    const trace = obs?.traceability || [];
+    const manifest = release?.manifest;
+    const liveLabel =
+      st?.live_integration_passed === true
+        ? "真实联调通过"
+        : st?.live_integration_passed === false
+          ? "真实联调未通过"
+          : "真实联调未配置";
+    const approvalLabel = release?.approval || st?.published
+      ? "已人工审批放行"
+      : st?.awaiting_human_approval
+        ? "等待人工审批"
+        : "未进入放行";
     return [
       "# 构建与测试报告",
       r.passed ? "集成测试通过" : "集成测试未通过",
       "**提交**　" + r.commit_sha,
+      ...(st
+        ? [
+            "## 四态验收总览",
+            bullet([
+              `构建：${st.build_passed ? "通过" : "未通过"}`,
+              `模拟/本地联调：${st.mock_integration_passed ? "通过" : "未通过"}`,
+              `真实联调：${liveLabel}`,
+              `审批状态：${approvalLabel}`,
+              ...(st.modes_covered?.length ? [`覆盖模式：${st.modes_covered.join("、")}`] : []),
+            ]),
+          ]
+        : []),
+      ...(mt
+        ? [
+            "## 可观测性指标",
+            bullet([
+              `平台失败：${mt.platform_failures} · 模型失败：${mt.model_failures}`,
+              `人工接管：${mt.human_interventions}（人工修改 ${mt.human_edits}） · 自动重试：${mt.retries}`,
+              `检查耗时：${mt.check_duration_seconds ?? 0}s${mt.total_duration_seconds != null ? ` · 总耗时：${mt.total_duration_seconds}s` : ""}`,
+              `模型调用：${mt.model_calls} · Token：${mt.total_tokens ?? mt.reported_total_tokens ?? "未知"}${mt.estimated_cost_usd != null ? ` · 估算成本：$${mt.estimated_cost_usd}` : ""}`,
+            ]),
+          ]
+        : []),
+      ...(manifest
+        ? [
+            "## 交付清单（release-manifest）",
+            bullet([
+              `交付模式：${manifest.delivery_mode || "source_only"}`,
+              `清单摘要：${manifest.manifest_digest || release?.manifest_digest || "—"}`,
+              `环境模式：${manifest.environment_mode || manifest.profile || "local"}`,
+              ...(manifest.migrations?.length
+                ? [`迁移版本：${manifest.migrations.map((m) => `${m.resource}:${m.version || m.order}`).join("、")}`]
+                : []),
+              ...(manifest.platform_packaging_required?.length
+                ? [
+                    `仍需平台侧打包：${manifest.platform_packaging_required.map((p) => `${p.component_id}（${p.adapter}）`).join("、")}`,
+                  ]
+                : ["平台侧打包：全部端均可在当前环境构建"]),
+            ]),
+          ]
+        : []),
+      ...(execution.regressions?.length ? ["## 里程碑累计回归", bullet(execution.regressions.map(m =>
+        [m.id, m.required.length + " 项", m.commit_sha].join(" · ")))] : []),
+      ...(r.route ? ["## 失败分派", [r.route.owner, ...(r.route.owners || []), r.route.check_id].filter(Boolean).join(" · ")] : []),
       "## 冒烟测试",
       bullet(r.smoke_scenarios.map((s) => (s.passed ? "通过 · " : "失败 · ") + s.name)),
+      ...(r.checks?.length ? ["## 验收证据",bullet(r.checks.map(c =>
+        [c.check_id, c.status, c.mode, c.driver, c.duration != null ? c.duration + "s" : ""].filter(Boolean).join(" · ")))] : []),
+      ...(trace.length
+        ? [
+            "## 需求下钻追溯",
+            ...trace.flatMap((req) => [
+              `### ${req.id}${req.required ? "（必选）" : ""}`,
+              ...(req.workstreams?.length
+                ? [
+                    "**工作包**",
+                    bullet(req.workstreams.map((w) => `${w.id} ${w.title} · ${w.status}（重试 ${w.retries} / 接管 ${w.interventions}）`)),
+                  ]
+                : []),
+              ...(req.scenarios?.length
+                ? [
+                    "**场景与证据**",
+                    bullet(req.scenarios.map((sc) => `${sc.check_id} · ${sc.status} · ${sc.mode || "local"}${sc.driver ? " · " + sc.driver : ""}`)),
+                  ]
+                : []),
+              ...(req.repairs?.length
+                ? [
+                    "**修复与规则记录**",
+                    bullet(
+                      req.repairs.map(
+                        (rp) =>
+                          `${rp.source} · ${rp.lane || ""}${rp.rule_ids?.length ? " [" + rp.rule_ids.join(",") + "]" : ""} · ${rp.summary || ""}`,
+                      ),
+                    ),
+                  ]
+                : []),
+            ]),
+          ]
+        : []),
       "## 构建日志",
       json(r.test_summary),
       "## QA 自动返工",
@@ -100,6 +193,7 @@ export function reportText(doc, { run, plan, execution, review, release }) {
       execution.qa?.length ? json(execution.qa) : "集成阶段无自动返工记录",
       ...(r.exe ? ["## EXE · SHA-256", r.exe.sha256] : []),
       ...(release?.candidate ? ["## ZIP · SHA-256", release.candidate.sha256] : []),
+      ...(release?.last_rebuild ? ["## 干净目录复建复验", json(release.last_rebuild)] : []),
       ...(release?.approval ? ["## 正式放行", json(release.approval)] : []),
     ].join("\n\n");
   }
@@ -180,8 +274,104 @@ export function panelBar(doc) {
     <button class="icon enlarge" data-do="wide" title="切换宽度">${icon("expand")}</button>
     <button class="icon" data-do="dismiss" title="关闭">${icon("close")}</button>`;
 }
+function renderTestsReport(doc, { run, execution, release }) {
+  const r = execution.report;
+  const obs = execution.observability;
+  const st = obs?.stages;
+  const mt = obs?.metrics;
+  const trace = obs?.traceability || [];
+  const manifest = release?.manifest;
+  const packReq = release?.platform_packaging_required || manifest?.platform_packaging_required || [];
+  const liveLabel =
+    st?.live_integration_passed === true
+      ? "真实联调通过"
+      : st?.live_integration_passed === false
+        ? "真实联调未通过"
+        : "真实联调未配置";
+  const approved = Boolean(release?.approval || st?.published);
+  const overviewHtml = `
+    <div class="report-panel" data-report-panel="overview">
+      <div class="obs-badges">
+        <span class="${r.passed ? "badge-ok" : "badge-bad"}">${r.passed ? "集成验收通过" : "集成验收未通过"}</span>
+        ${st ? `<span class="${st.build_passed ? "badge-ok" : "badge-bad"}">构建${st.build_passed ? "通过" : "未通过"}</span>` : ""}
+        ${st ? `<span class="${st.mock_integration_passed ? "badge-ok" : "badge-bad"}">模拟/本地${st.mock_integration_passed ? "通过" : "未通过"}</span>` : ""}
+        ${st ? `<span class="${st.live_integration_passed === true ? "badge-ok" : st.live_integration_passed === false ? "badge-bad" : "badge-muted"}">${liveLabel}</span>` : ""}
+        <span class="${approved ? "badge-ok" : "badge-warn"}">${approved ? "已正式放行" : "等待人工审批"}</span>
+      </div>
+      <p><small>提交 ${h((r.commit_sha || "").slice(0, 12))}${st?.modes_covered?.length ? " · 覆盖模式：" + h(st.modes_covered.join("、")) : ""}</small></p>
+      ${mt ? `<div class="kpi-grid">
+        <div class="kpi-card"><small>平台失败</small><strong>${mt.platform_failures}</strong></div>
+        <div class="kpi-card"><small>模型失败</small><strong>${mt.model_failures}</strong></div>
+        <div class="kpi-card"><small>人工接管 / 修改</small><strong>${mt.human_interventions} / ${mt.human_edits}</strong></div>
+        <div class="kpi-card"><small>自动重试</small><strong>${mt.retries}</strong></div>
+        <div class="kpi-card"><small>检查耗时</small><strong>${mt.check_duration_seconds ?? 0}s</strong></div>
+        <div class="kpi-card"><small>模型调用 / Token</small><strong>${mt.model_calls} / ${mt.total_tokens ?? mt.reported_total_tokens ?? "—"}</strong></div>
+      </div>` : ""}
+      ${r.route ? `<div class="problem">失败分派：${h([r.route.owner, ...(r.route.owners || []), r.route.check_id].filter(Boolean).join(" · "))}</div>` : ""}
+      <h3>验收证据与冒烟场景</h3>
+      <div class="report-list">
+        ${(r.checks?.length
+          ? r.checks.map((c) => `<div class="report-row"><span><b>${h(c.check_id)}</b><small>${h([c.driver, c.mode || "local", c.duration != null ? c.duration + "s" : ""].filter(Boolean).join(" · "))}</small></span><span class="obs-badges"><span class="${c.status === "passed" ? "badge-ok" : c.status === "failed" ? "badge-bad" : "badge-warn"}">${h(c.status)}</span></span></div>`)
+          : (r.smoke_scenarios || []).map((s) => `<div class="report-row"><b>${h(s.name)}</b><span class="obs-badges"><span class="${s.passed ? "badge-ok" : "badge-bad"}">${s.passed ? "通过" : "失败"}</span></span></div>`)
+        ).join("") || "<small>暂无检查条目</small>"}
+      </div>
+    </div>`;
+  const traceHtml = `
+    <div class="report-panel" data-report-panel="trace" hidden>
+      ${trace.length
+        ? trace.map((req) => `<details class="trace-card" open>
+            <summary>${h(req.id)}${req.required ? ' <span class="rule-chip">必选</span>' : ""} <small>${req.workstreams?.length || 0} 工作包 · ${req.scenarios?.length || 0} 场景 · ${req.repairs?.length || 0} 修复</small></summary>
+            ${req.workstreams?.length ? `<div class="trace-section"><b>工作包</b>${req.workstreams.map((w) => `<div class="report-row"><span>${h(w.id)} · ${h(w.title)}</span><small>${h(w.status)}（重试 ${w.retries} / 接管 ${w.interventions}）</small></div>`).join("")}</div>` : ""}
+            ${req.scenarios?.length ? `<div class="trace-section"><b>场景与证据</b>${req.scenarios.map((sc) => `<div class="report-row"><span>${h(sc.check_id)} <small>${h([sc.mode || "local", sc.driver, sc.duration != null ? sc.duration + "s" : ""].filter(Boolean).join(" · "))}</small></span><span class="obs-badges"><span class="${sc.status === "passed" ? "badge-ok" : sc.status === "failed" ? "badge-bad" : "badge-warn"}">${h(sc.status)}</span></span></div>`).join("")}</div>` : ""}
+            ${req.repairs?.length ? `<div class="trace-section"><b>修复与命中规则</b>${req.repairs.map((rp) => `<div class="rc-event-summary"><span>${h(rp.source)} · ${h(rp.lane || "")}</span>${(rp.rule_ids || []).map((rid) => `<span class="rule-chip">${h(rid)}</span>`).join("")}<span>${h(rp.summary || "")}</span></div>`).join("")}</div>` : ""}
+          </details>`).join("")
+        : "<p><small>当前运行未包含需求级下钻追溯数据。</small></p>"}
+    </div>`;
+  const manifestHtml = `
+    <div class="report-panel" data-report-panel="manifest" hidden>
+      ${packReq.length ? `<div class="problem">纯源码交付提示：以下端仍需平台侧完成打包 —— ${packReq.map((p) => `${h(p.component_id)}（${h(p.adapter)}）`).join("、")}</div>` : ""}
+      ${manifest
+        ? `<table class="manifest-table">
+            <tbody>
+              <tr><th>交付模式</th><td>${h(manifest.delivery_mode || "source_only")}</td></tr>
+              <tr><th>清单摘要</th><td><code>${h(manifest.manifest_digest || release?.manifest_digest || "—")}</code></td></tr>
+              <tr><th>环境模式</th><td>${h(manifest.environment_mode || manifest.profile || "local")}</td></tr>
+              <tr><th>构建顺序</th><td>${h((manifest.build_order || []).join(" → ") || "—")}</td></tr>
+              <tr><th>迁移版本</th><td>${h((manifest.migrations || []).map((m) => `${m.resource}:${m.version || m.order}`).join("、") || "无")}</td></tr>
+              <tr><th>启动说明</th><td>${h(manifest.startup || "—")}</td></tr>
+              <tr><th>回滚说明</th><td>${h(manifest.rollback || "—")}</td></tr>
+            </tbody>
+          </table>
+          ${(manifest.artifacts || manifest.components || []).length ? `<h3>组件制品摘要</h3><table class="manifest-table"><thead><tr><th>组件</th><th>适配器</th><th>交付方式</th><th>摘要</th></tr></thead><tbody>
+            ${(manifest.artifacts || manifest.components).map((a) => `<tr><td>${h(a.component_id || a.id)}</td><td>${h(a.adapter)}</td><td>${a.platform_packaging_required ? "需平台侧打包" : h(a.delivery_mode || a.delivery || "source_only")}</td><td><code>${h((a.artifact_sha256 || a.source_sha256 || a.sha256 || "").slice(0, 12) || "—")}</code></td></tr>`).join("")}
+          </tbody></table>` : ""}`
+        : "<p><small>当前版本尚未生成交付清单。</small></p>"}
+      ${release?.candidate ? `<p><small>候选包 SHA-256：<code>${h(release.candidate.sha256)}</code></small></p>` : ""}
+      ${release?.last_rebuild ? `<details open><summary>干净目录复建复验记录</summary><pre>${h(JSON.stringify(release.last_rebuild, null, 2))}</pre></details>` : ""}
+    </div>`;
+  const logsHtml = `
+    <div class="report-panel" data-report-panel="logs" hidden>
+      ${execution.regressions?.length ? `<h3>里程碑累计回归</h3><div class="report-list">${execution.regressions.map((m) => `<div class="report-row"><span><b>${h(m.id)}</b> · ${m.required.length} 项</span><small>${h((m.commit_sha || "").slice(0, 10))}</small></div>`).join("")}</div>` : ""}
+      ${execution.lane_failures?.length ? `<details open><summary>工作包失败记录（${execution.lane_failures.length}）</summary><pre>${h(JSON.stringify(execution.lane_failures, null, 2))}</pre></details>` : "<p><small>工作包无失败记录</small></p>"}
+      ${execution.qa?.length ? `<details><summary>集成 QA 返工记录（${execution.qa.length}）</summary><pre>${h(JSON.stringify(execution.qa, null, 2))}</pre></details>` : ""}
+      <details><summary>原始构建日志 JSON</summary><pre>${h(JSON.stringify(r.test_summary, null, 2))}</pre></details>
+      ${release?.approval ? `<details><summary>正式放行审批记录</summary><pre>${h(JSON.stringify(release.approval, null, 2))}</pre></details>` : ""}
+    </div>`;
+  return `<article class="document tests-report">
+    <small>${stages[doc.stage]}　/　${h(run?.id || "")}</small>
+    <h1>构建与测试报告</h1>
+    <div class="report-tabs" role="tablist" aria-label="测试报告标签页">
+      <button type="button" role="tab" aria-selected="true" class="active" data-report-tab="overview">总览与四态</button>
+      <button type="button" role="tab" aria-selected="false" data-report-tab="trace">需求下钻 (${trace.length})</button>
+      <button type="button" role="tab" aria-selected="false" data-report-tab="manifest">交付清单</button>
+      <button type="button" role="tab" aria-selected="false" data-report-tab="logs">缺陷与日志</button>
+    </div>
+    ${overviewHtml}${traceHtml}${manifestHtml}${logsHtml}
+  </article>`;
+}
 export function renderFile(doc, data, md) {
   if (doc.id === "dag") return graph(data.plan);
+  if (doc.id === "tests" && data?.execution?.report) return renderTestsReport(doc, data);
   const diff = doc.id === "diff" ? `<pre class="diff">${h(data.execution.report.diff)}</pre>` : "";
   return `<article class="document"><small>${stages[doc.stage]}　/　${h(data.run.id)}</small>${renderMarkdown(md)}${diff}</article>`;
 }

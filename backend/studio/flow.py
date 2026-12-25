@@ -23,8 +23,13 @@ def compile_flow(plan, design, options, config):
                 deps[owner[i]].add(src)
     original = {k:sorted(v) for k,v in deps.items()}
     delta = options.get('iteration',{}).get('delta',{})
-    web = design['target_stack']['backend']=='fastapi'
+    from .blueprint import compile_design
+    engineering = compile_design(design, plan)
+    web = design.get('target_stack', {}).get('backend') == 'fastapi'
     choices = ['diff','tests','smoke'] if web else ['diff','tests']
+
+    if engineering['schema_version'] == 2:
+        choices = ['diff']
 
     def checks(values):
         if not isinstance(values,list) or any(x not in choices for x in values) or len(set(values))!=len(values):
@@ -38,7 +43,7 @@ def compile_flow(plan, design, options, config):
     for w in groups:
         key = w['id']
         mode = ('reuse' if key in delta.get('reused',[]) else
-                'contract' if w.get('layer')==0 and design['target_stack']['backend']!='windows-desktop' else
+                'contract' if w.get('layer')==0 and design.get('target_stack', {}).get('backend')!='windows-desktop' else
                 'verify' if key in delta.get('checks',[]) else 'patch' if delta else 'work')
         ids = w['task_ids']
         if mode in ('verify','patch'):
@@ -87,7 +92,12 @@ def compile_flow(plan, design, options, config):
                   config=copy.deepcopy(config),parallelism=options.get('parallelism',4),
                   qa_budget=options.get('qa_budget',0))
     validate_contracts(compiled["routes"],deps)
-    raw=json.dumps([plan,design,compiled,options.get('iteration'),options.get('lane_config',{})],sort_keys=True,ensure_ascii=False)
+    if engineering["schema_version"] == 2:
+        compiled["engineering"] = engineering
+    digest_parts = [plan, design, compiled, options.get('iteration'), options.get('lane_config', {})]
+    if options.get('project_policy_digest'):
+        digest_parts.append(options['project_policy_digest'])
+    raw=json.dumps(digest_parts,sort_keys=True,ensure_ascii=False)
     compiled['digest']=hashlib.sha256(raw.encode()).hexdigest()
     return compiled
 

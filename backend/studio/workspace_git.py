@@ -233,6 +233,8 @@ def publish_workspace_commit(
     pr_title: str | None = None,
     note: str = "",
     publisher: str = "local",
+    release_manifest: dict | None = None,
+    release_digest: str | None = None,
 ) -> dict:
     """Push a verified HEAD commit (and optional tag / PR) to the bound origin remote."""
     cfg = state.get("git_delivery") or {}
@@ -268,11 +270,24 @@ def publish_workspace_commit(
     if target_tag:
         _run_git(workspace.root, "push", "origin", f"{commit_sha}:refs/tags/{target_tag}", network=True)
 
+    manifest_digest = (release_manifest or {}).get("manifest_digest")
+    delivery_mode = (release_manifest or {}).get("delivery_mode")
+    packaging_required = list((release_manifest or {}).get("platform_packaging_required") or [])
+
     pr_url = None
     if create_pr:
         product = (state.get("spec") or {}).get("product") or state["id"]
         title = (pr_title or "").strip() or f"{product} v{state.get('version', 1)} ({target_branch})"
         body_lines = [f"由 SE Studio 从已验证提交 `{commit_sha[:10]}` 发布。"]
+        if release_digest:
+            body_lines.append(f"候选包 SHA-256：`{release_digest}`")
+        if manifest_digest:
+            body_lines.append(f"交付清单摘要：`{manifest_digest}`")
+        if delivery_mode:
+            body_lines.append(f"交付模式：`{delivery_mode}`")
+        if packaging_required:
+            items = "、".join(p.get("component_id", "?") for p in packaging_required)
+            body_lines.append(f"仍需平台侧打包的组件：{items}")
         if note and note.strip():
             body_lines.append(f"发布说明：{note.strip()}")
         out = _run_command(
@@ -304,4 +319,8 @@ def publish_workspace_commit(
         published_at=datetime.now(timezone.utc).isoformat(),
         publisher=(publisher or "local").strip() or "local",
         note=(note or "").strip(),
+        delivery_mode=delivery_mode,
+        release_digest=release_digest,
+        manifest_digest=manifest_digest,
+        platform_packaging_required=packaging_required,
     )

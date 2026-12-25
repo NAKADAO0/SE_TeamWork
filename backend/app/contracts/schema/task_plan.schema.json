@@ -218,6 +218,24 @@
           "minItems": 1,
           "type": "array"
         },
+        "component_id": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "contract_refs": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "delivery_checks": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
         "depends_on": {
           "items": {
             "$ref": "#/$defs/Dependency"
@@ -260,6 +278,10 @@
           "minLength": 1,
           "type": "string"
         },
+        "milestone_id": {
+          "minLength": 1,
+          "type": "string"
+        },
         "module_ids": {
           "items": {
             "minLength": 1,
@@ -279,6 +301,13 @@
           "description": "非负整数，越小越优先",
           "minimum": 0,
           "type": "integer"
+        },
+        "read_files": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
         },
         "requirement_ids": {
           "items": {
