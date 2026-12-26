@@ -131,7 +131,17 @@ class Milestone(BaseModel):
     checks: list[str]
 
 
+class ExecutionLimits(BaseModel):
+    model_config = {'extra': 'forbid'}
+    calls: int = Field(default=200, ge=1, le=10000)
+    task_calls: int = Field(default=15, ge=1, le=1000)
+    generations: int = Field(default=3, ge=1, le=20)
+    debug: int = Field(default=3, ge=1, le=30)
+    identical: int = Field(default=2, ge=1, le=10)
+
+
 class ExecuteBody(BaseModel):
+    execution_limits: ExecutionLimits | None = None
     lane_config: dict[str, dict] = Field(default_factory=dict)
 
     @field_validator("lane_config")
@@ -202,6 +212,10 @@ def sandbox_options(state, plan, options):
 def _design_with_owned_files(state):
     """Merge strict project_rules owned_files into repo_layout for validation/execution."""
     design = state.get('detailed_design') or {}
+    # Already persisted designs predate the target stack validator.
+    stack = design.get('target_stack') or {}
+    if str(stack.get('backend')).strip().casefold() == 'fastapi':
+        design = dict(design, target_stack=dict(stack, backend='fastapi'))
     layout = list(design.get('repo_layout') or [])
     known = {item.get('path') for item in layout if isinstance(item, dict) and isinstance(item.get('path'), str)}
     rules = state.get('project_rules') or {}
@@ -478,6 +492,7 @@ def execution_router(store):
             if chat_enabled():
                 sandbox_options(state, plan, options)
                 options['recovery'] = True
+                options['turbo'] = bool(state.get('turbo'))
                 options['flow'] = compile_canvas(state,plan,options,state.get('flow_config',{}))
                 if not plan_repaired and body.flow_digest and body.flow_digest != options['flow']['digest']:
                     raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')
@@ -520,6 +535,8 @@ def execution_router(store):
             store._execution_threads[rid] = thread
             thread.start()
         return dict(status='running', thread_id=f'execution:{rid}')
+
+    store.supervised_launch = launch
 
     @router.post('/orchestration-execute', status_code=202)
     def execute(rid: str, body: ExecuteBody = ExecuteBody()):
@@ -568,6 +585,22 @@ def execution_router(store):
             background.add_task(engine.execute,rid)
         return outcome
 
+    @router.get('/file-provenance')
+    def file_provenance(rid: str):
+        from . import provenance
+        engine = core(rid)
+        state = engine.graph.get_state(engine.config(rid)).values
+        if not state:
+            raise HTTPException(404, '尚未启动执行')
+        writes = provenance.history(engine, rid)
+        if not writes:
+            return dict(run_id=rid, available=False, files=[], writes=[])
+        box = engine.workspace(rid)
+        return dict(run_id=rid, available=True, writes=writes,
+                    verified_commit=(state.get('report') or {}).get('commit_sha'),
+                    dirty=bool(box.git('status','--porcelain')),
+                    **provenance.snapshot(engine,rid,box))
+
     @router.post('/recovery-decision')
     def decide(rid:str, body:dict, request:Request, background:BackgroundTasks):
         import sqlite3
@@ -582,7 +615,17 @@ def execution_router(store):
         if not body.get('checkpoint') or body['checkpoint']!=engine.read(rid).get('checkpoint_id'):
             raise HTTPException(409,'检查点已变化')
         try:
-            recovery.decide(engine,rid,str(body.get('lane')),str(body.get('revision')),body['approved'])
+            items = body.get('items', [body])
+            if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+                raise ValueError('审批列表无效')
+            pairs = [(str(i.get('lane')), str(i.get('revision'))) for i in items]
+            if len({lane for lane, _ in pairs}) != len(pairs):
+                raise ValueError('重复泳道')
+            if len(pairs) > 1:
+                for lane, revision in pairs:
+                    recovery.validate_decision(engine, rid, lane, revision)
+            for lane, revision in pairs:
+                recovery.decide(engine, rid, lane, revision, body['approved'])
         except (ValueError,sqlite3.IntegrityError) as exc:
             raise HTTPException(409,'审批无效或已处理：'+str(exc)) from exc
         if body['approved']:

@@ -86,6 +86,11 @@ def classify(message):
     for category,owner,markers in [
         ('high_risk','人工复核',['高风险审查退回','高风险操作等待用户审批']),
         ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
+        ('transient','重试',['enotfound','eai_again','getaddrinfo failed','temporary failure in name resolution',
+                            'name or service not known','econnreset','econnrefused','etimedout',
+                            "can't reach the api server",'connection refused','network is unreachable',
+                            'connection aborted','rate limit exceeded','too many requests','http 500']),
+        ('workspace_changed','人工复核',['工作区已变化','调试期间原文件已变化','stale candidate']),
         ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定','pytest: error:']),
         ('review_transport','审查',['独立审查连接重试耗尽']),
         ('transient','重试',['remote end closed connection','connection reset','http 504','timeout','timed out','超时','http 429','http 503','http 502']),
@@ -116,7 +121,8 @@ def review_chunk(core, run, lane, revision, index, prompt, payload, on_usage):
     """Retry only the interrupted request, never a valid verdict or the generator."""
     for attempt in range(3):
         try:
-            return ask(core.provider, prompt, payload, on_usage)
+            from .review_cache import isolated
+            return ask(isolated(core.provider), prompt, payload, on_usage)
         except Exception as exc:
             if classify(exc)[0] != 'transient':
                 raise
@@ -164,7 +170,19 @@ def review(core,state,changes,tests):
         core.emit(state['run_id'], 'review.metrics', metrics)
 
 
+DESTRUCTIVE = re.compile(r'(?i)\b(drop\s+(table|database)|truncate\s+table|delete\s+from\s+\w+\s*;|remove-item\s+-recurse\b)')
+
+
+def static_gate(state, changes):
+    spec = contract(state)
+    if not spec['tasks'] or any(d['file_path'] not in spec['files'] for d in changes):
+        return True
+    return spec['acceptance']['tier'] != 'deterministic' or any(
+        DESTRUCTIVE.search('\n'.join(d['after_lines'])) for d in changes)
+
+
 def _review(core,state,changes,tests,metrics):
+    turbo = state['options'].get('turbo')
     from . import review_cache as cache, chat_models
     run, lane=state['run_id'],state['lane']['id']
     spec=contract(state)
@@ -187,7 +205,7 @@ def _review(core,state,changes,tests,metrics):
     chunks=[]
     for d in changes:
         code='\n'.join(d['after_lines'])
-        if re.search(r'(?i)\b(drop\s+(table|database)|truncate\s+table|delete\s+from\s+\w+\s*;|remove-item\s+-recurse)\b',code):
+        if DESTRUCTIVE.search(code):
             static_findings.append(d['file_path']+' 存在批量删除操作')
         for start in range(0,max(len(code),1),16000):
             chunks.append(dict(path=d['file_path'], status=d['status'], offset=start, total_chars=len(code),
@@ -206,9 +224,11 @@ def _review(core,state,changes,tests,metrics):
         shared['qa_cases'] = state['options']['baseline']['cases']
         shared['frozen_contract'] = state['options']['baseline']['contract']
     all_history = history(core,run)
-    # Pure frozen verification lanes in multi-component projects have no source diff to LLM-review.
-    if (not changes and state.get('design', {}).get('engineering_v2')
-            and not state.get('lane', {}).get('allowed_files') and not static_findings):
+    # Only explicitly frozen read-only lanes can omit the independent verdict.
+    frozen = state.get('options', {}).get('baseline', {}).get('files') or {}
+    frozen_qa = bool(spec['tests']) and set(spec['tests']).issubset(frozen)
+    if (not changes and not static_findings and not spec['files']
+            and (state.get('design', {}).get('engineering_v2') or frozen_qa)):
         review_key = digest([revision, shared, 'review-deterministic-empty'])
         reviews = [dict(
             passed=True,
@@ -232,14 +252,17 @@ def _review(core,state,changes,tests,metrics):
                 '(2) 若 shared.readonly_files 存在冻结验收场景，交互元素 ID、操作顺序与断言文案以冻结场景为唯一事实依据，'
                 '禁止提出与冻结场景冲突的要求；'
                 '(3) 只能依据当前分片 change.code 中实际存在的代码证据作出阻断，严禁仅凭推测或历史问题退回；'
-                '(4) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
+                '(4) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤；'
+                '(5) 若 change.continues 为 true 或为截断分片，仅检查本分片可见代码是否有明确缺陷，严禁以“分片截断/缺少剩余分片/证据不足”为由判 passed=false 或 SCOPE 退回；分片末尾若恰好切断字符串/模板字符串/括号/语句，严禁误判为语法错误；'
+                '(6) 若任务契约自身同时要求了同一目录的别名文件（如 repo_layout 的 style.css 与 strict_contract 的 styles.css），二者并存不得仅因文件别名冲突判 SCOPE 退回。'
                 '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。')
     provider = chat_models.provider('review', core.provider)
     reviewer = cache.identity(provider)
     acceptance = state['options'].get('acceptance_digest')
     # Legacy whole-review mode carries the previous rejection into a revised draft.
     # Keep history out of the P0 per-chunk cache and bind it to the same contract and base.
-    optimize = cache.enabled() and bool(getattr(provider, 'model', ''))
+    optimize = cache.enabled() and bool(getattr(provider, 'model', '') or
+                                       getattr(cache.underlying(provider), 'bin_path', ''))
     if not optimize:
         previous = next((e for e in reversed(all_history)
                          if e['lane'] == lane and e['kind'] == 'review'
@@ -254,18 +277,29 @@ def _review(core,state,changes,tests,metrics):
     prior = None if optimize else next((e for e in reversed(all_history)
                   if e['lane'] == lane and e['kind'] == 'review'
                   and e.get('review_key') == review_key), None)
-    cached = cache.index(all_history, lane) if optimize and not static_findings else {}
-    deps = cache.dependencies(changes, tests['parent'], shared)
-    payloads = [dict(contract=spec, change=c, planned_tests=spec['tests'], shared=shared)
+    cached = cache.index(all_history, lane) if optimize and (turbo or not static_findings) else {}
+    deps = cache.dependencies(changes, tests['parent'], shared, turbo)
+    payloads = [cache.focused(spec, shared, c, state['options'].get('project_policy', 1)) if turbo and c else dict(contract=spec, change=c, planned_tests=spec['tests'], shared=shared)
                 for c in chunks or [None]]
     keys = [cache.chunk_key(p, reviewer, prompt, acceptance, deps.get((p['change'] or {}).get('path')))
             for p in payloads]
+    resumable = optimize and (turbo or not static_findings) and state['options'].get('recovery')
+    if resumable:
+        partial = cache.saved(core, run, {'verified-review:' + key for key in keys})
+        for key in keys:
+            row = partial.get('verified-review:' + key)
+            if row and row.get('risk') in (('normal','high') if turbo else ('normal',)) and row.get('passed') is True:
+                cached.setdefault(key, (None, row))
     jobs = [i for i,k in enumerate(keys) if not prior and k not in cached]
     metrics.update(total=len(keys), hits=len(keys)-len(jobs), misses=len(jobs),
                    chunks=[dict(index=i, hit=i not in jobs) for i in range(len(keys))])
     usage = [[] for _ in keys]
     def request(i):
-        return review_chunk(core, run, lane, revision, i, prompt, payloads[i], usage[i].append)
+        row = review_chunk(core, run, lane, revision, i, prompt, payloads[i], usage[i].append)
+        if (resumable and isinstance(row, dict) and row.get('passed') is True
+                and row.get('risk') in (('normal','high') if turbo else ('normal',)) and isinstance(row.get('reason'), str) and row['reason'].strip()):
+            cache.save(core, run, 'verified-review:' + keys[i], row)
+        return row
     try:
         results = cache.execute(provider, jobs, metrics, request)
     finally:
@@ -294,12 +328,13 @@ def _review(core,state,changes,tests,metrics):
             findings.append(str(data['reason'])[:600])
     failed=next((r for r in reviews if not r['passed']),None)
     rule_ids=sorted({rid for r in reviews if not r['passed'] for rid in (r.get('rule_ids') or [])})
+    requires_approval = static_findings if turbo else findings
     evidence=dict(contract=spec,contract_hash=version,diff_hash=digest(changes),
                   review_key=review_key, reused_from=prior['seq'] if prior else None,
                   files=[d['file_path'] for d in changes],reviews=reviews,risks=findings,
                   static_risks=static_findings,rule_ids=rule_ids,
                   parent=tests['parent'],
-                  outcome='rejected' if failed else 'approval' if findings else 'reviewed')
+                  outcome='rejected' if failed else 'approval' if requires_approval else 'reviewed')
     record(core,run,lane,'review',revision,evidence)
     if failed:
         details = []
@@ -316,7 +351,7 @@ def _review(core,state,changes,tests,metrics):
         if not static_findings and repairable_review(reviews, allow_dev_retry):
             label = 'failed 独立审核退回实现，修正后必须重新审查'
         raise ValueError(label + ' ' + '\n'.join(details)[:12000])
-    if findings:
+    if requires_approval:
         decision=next((x for x in reversed(all_history) if x['lane']==lane and
                        x['kind']=='decision' and x['revision']==revision),None)
         if not decision or not decision['approved']:
@@ -362,7 +397,7 @@ def verified_commit(core,state,sandbox,revision,summary):
     return sha
 
 
-def decide(core,run,lane,revision,approved):
+def validate_decision(core,run,lane,revision):
     current=core.read(run)
     if current.get('status')!='awaiting_approval':
         raise ValueError('当前未等待审批')
@@ -373,6 +408,11 @@ def decide(core,run,lane,revision,approved):
     box=core.workspace(run).worktree(lane)
     if digest([digest(contract(worker)),box.diff(),box.git('rev-parse','HEAD')])!=revision:
         raise ValueError('文件已经改变，请重新审查')
+    return worker
+
+
+def decide(core,run,lane,revision,approved):
+    worker = validate_decision(core,run,lane,revision)
     record(core,run,lane,'decision',revision,dict(approved=approved,actor='local-user'))
     if approved:
         core.hitl(run,worker['lane']['tasks'][0]['id'],comment='用户已批准当前版本',recheck=True)

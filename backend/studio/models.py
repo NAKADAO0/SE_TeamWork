@@ -168,6 +168,11 @@ class TargetStack(BaseModel):
     test_command: str = "python -m pytest -q"
     start_command: str = "uvicorn app.main:app --host 127.0.0.1 --port {port}"
 
+    @field_validator("backend")
+    @classmethod
+    def normalize_backend(cls, value):
+        return "fastapi" if value.strip().casefold() == "fastapi" else value
+
 
 class RepoLayoutItem(BaseModel):
     path: str = Field(min_length=1)

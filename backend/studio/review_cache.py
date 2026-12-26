@@ -1,12 +1,32 @@
 """Run-local review evidence and process-wide model request limits."""
 import ast
+import re
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from threading import Lock, BoundedSemaphore
 
-from ..app.planner.providers import HttpProvider
+from copy import copy
+from ..app.planner.providers import HttpProvider, ClaudeCodeProvider, CodexProvider, AgyProvider
+from .execution_limits import Resilient
+
+_CLI = (ClaudeCodeProvider, CodexProvider, AgyProvider)
+
+
+def isolated(provider):
+    # CLI clients keep mutable last_usage and process handles. Never share them.
+    if type(provider) in _CLI:
+        return copy(provider)
+    return provider
+
+
+def underlying(provider):
+    if isinstance(provider, Resilient):
+        provider = provider.backend
+    return getattr(provider, "backend", provider)
+
 
 _SERIAL = Lock()
 _POOLS = {}
@@ -27,30 +47,86 @@ def limit():
 
 def identity(provider):
     from .recovery import digest
-    backend = getattr(provider, 'backend', provider)
+    backend = underlying(provider)
     return digest([type(backend).__module__, type(backend).__qualname__,
                    getattr(backend, 'name', ''), getattr(backend, 'base_url', ''),
                    getattr(backend, 'model', ''), getattr(provider, 'model', ''),
-                   getattr(provider, 'max_tokens', None)])
+                   getattr(provider, 'max_tokens', None), getattr(backend,'effort',''),
+                   str(getattr(backend,'bin_path',''))])
 
 
-def dependencies(changes, parent, shared):
-    """Only prove independence for isolated literal Python assignments."""
+def dependencies(changes, parent, shared, turbo=False):
+    """Track Python imports transitively. Keep unknown/dynamic inputs conservative."""
     from .recovery import digest
     texts = {d['file_path']: '\n'.join(d['after_lines']) for d in changes}
+    base = [parent, shared.get('available_signatures')]
+    fallback = dict.fromkeys(texts, digest([base, texts]))
+    imports = {}
     for path, text in texts.items():
         try:
-            if not path.endswith('.py') or not all(
-                isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant)
-                and all(isinstance(t, ast.Name) for t in node.targets)
-                for node in ast.parse(text).body):
-                break
+            if not path.endswith('.py'):
+                if turbo and path.endswith(('.css', '.html', '.js')):
+                    continue
+                return fallback
+            tree = ast.parse(text)
+            if not turbo and not all(isinstance(n, ast.Assign) and isinstance(n.value, ast.Constant)
+                    and all(isinstance(t, ast.Name) for t in n.targets) for n in tree.body):
+                return fallback
+            names = set()
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.Import, ast.ImportFrom)):
+                    names.update((getattr(node, 'module', '') or '').split('.'))
+                    for alias in node.names:
+                        names.update(alias.name.split('.'))
+                if isinstance(node, ast.Name) and node.id in ('importlib','__import__','exec','eval','open'):
+                    return fallback
+            imports[path] = names
         except (ValueError, SyntaxError):
-            break
-    else:
-        return {p: digest([parent, shared.get('available_signatures'), src]) for p, src in texts.items()}
-    combined = digest([parent, shared.get('available_signatures'), texts])
-    return dict.fromkeys(texts, combined)
+            return fallback
+    result = fallback.copy()
+    if turbo and not imports:
+        # Pure presentation changes do not alter selectors used by HTML/JS.
+        # Unknown syntax or imports retain the full stylesheet as evidence.
+        interfaces = {}
+        for name, source in texts.items():
+            if name.endswith('.css') and not re.search(r'@import|url\(|var\(|--[\w-]+', source):
+                interfaces[name] = re.sub(
+                    r'(?i)(?<![\w-])(color|background-color|border-color)\s*:\s*#[0-9a-f]{3,8}(?=\s*[;}])',
+                    r'\1:<color>', source)
+            else:
+                interfaces[name] = source
+        for name, source in texts.items():
+            if not name.endswith('.css'):
+                result[name] = digest([base, interfaces, source])
+    for path, names in imports.items():
+        related = {path}
+        pending = [path]
+        while pending:
+            current = pending.pop()
+            for candidate in imports:
+                stem = candidate.split('/')[-1][:-3]
+                if candidate not in related and (stem == '__init__' or stem in imports[current]):
+                    related.add(candidate)
+                    pending.append(candidate)
+        result[path] = digest([base, {k:v for k,v in texts.items() if k in related or k not in imports}])
+    return result
+
+
+def focused(spec, shared, chunk, policy):
+    path = chunk['path']
+    tasks = [t for t in spec['tasks'] if not isinstance(t, dict) or not t.get('target_files')
+             or path in t['target_files']]
+    from .codegen.policy import compact_policy_for_prompt
+    context = dict(shared)
+    if tasks and len(tasks) < len(spec['tasks']) and all(isinstance(t, dict) for t in tasks):
+        tests = {name for t in tasks for name in t.get('test_files', [])}
+        excluded = {name for t in spec['tasks'] if t not in tasks for name in t.get('test_files', [])} - tests
+        if excluded and context.get('readonly_files'):
+            context['readonly_files'] = {p: v for p, v in context['readonly_files'].items()
+                                         if p not in excluded or any(c.get('spec') == p for c in context.get('scenarios', []))}
+    spec = dict(spec, policy=compact_policy_for_prompt(policy, [path]))
+    context.pop('directory_tree', None)  # contract.files remains authoritative
+    return dict(contract=dict(spec, tasks=tasks or spec['tasks']), change=chunk, shared=context)
 
 
 def chunk_key(payload, reviewer, prompt, acceptance_digest, dependency_digest):
@@ -71,8 +147,23 @@ def index(history, lane):
     return cached
 
 
-def execute(provider, jobs, metrics, call):
-    safe = type(provider) is HttpProvider or getattr(provider, 'review_thread_safe', False) is True
+def saved(core, rid, keys):
+    # Committed before sibling futures finish, so a transport pause loses no checked chunks.
+    with core.db() as db:
+        return {key: json.loads(value) for key,value in db.execute(
+            "SELECT key,output FROM execution_outputs WHERE run_id=? AND key LIKE 'verified-review:%'",
+            (rid,)) if key in keys}
+
+
+def save(core, rid, key, value):
+    with core.db() as db:
+        db.execute("INSERT OR REPLACE INTO execution_outputs VALUES (?,?,?)",
+                   (rid, key, json.dumps(value, ensure_ascii=False)))
+
+
+def execute(provider, jobs, metrics, call, *, on_result=None):
+    safe = (type(underlying(provider)) in (HttpProvider, *_CLI)
+            or getattr(provider, 'review_thread_safe', False) is True)
     size = limit()
     with _LOCK:
         if size not in _POOLS:
@@ -105,10 +196,17 @@ def execute(provider, jobs, metrics, call):
                 queued = time.monotonic()
                 with _SERIAL:
                     results[i] = invoke(i, queued)
+                if on_result:
+                    on_result(i, results[i])
             return results
         for i in jobs:
             futures[i] = pool.submit(copy_context().run, invoke, i, time.monotonic())
-        return {i: future.result() for i, future in futures.items()}
+        results = {}
+        for i, future in futures.items():
+            results[i] = future.result()
+            if on_result:
+                on_result(i, results[i])
+        return results
     finally:
         for future in futures.values():
             future.exception()

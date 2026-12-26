@@ -135,7 +135,11 @@ def generate(state):
             http = isinstance(step, dict)
             action = f"{step['method']} {step['path']}" if http else step
             status = step["expect_status"] if http else None
-            result = f"HTTP {status}，响应符合 {step.get('assert_json', {})}" if http else f"完成「{action}」"
+            result = f"完成「{action}」"
+            if http:
+                result = f"HTTP {status}"
+                if step.get("assert_json"):
+                    result += f"，响应符合 {step['assert_json']}"
             checks.append(Criterion(ac_id=f"{rid}.{j}", given=flow["name"] + f"，已完成前 {j-1} 步",
                                     when=action, then=result, expected_http_status=status,
                                     state_or_ui_assertion=result, verify_method="live_http_smoke" if http else "manual_or_browser_check"))

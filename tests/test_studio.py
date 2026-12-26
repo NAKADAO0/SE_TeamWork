@@ -282,7 +282,7 @@ class StudioTests(unittest.TestCase):
                 value["replies"][0]["position"] = "object"
             return value
         self.mock.side_effect = meeting
-        result = self.client.post("/studio/runs", json=dict(source="校园会议室预约", roundtable=True))
+        result = self.client.post("/studio/runs", json=dict(source="校园会议室预约", roundtable=True, turbo=False))
         result.raise_for_status()
         rid = result.json()["id"]
         state = self.read(rid)
@@ -294,6 +294,22 @@ class StudioTests(unittest.TestCase):
         state = self.command(rid, "confirm")
         self.assertEqual((state["stage"],state["status"]), ("product","awaiting_confirmation"),state.get("error"))
         self.assertEqual(self.client.get("/studio/runs/"+rid+"/proposals/product").status_code,200)
+
+    def test_turbo_advances_without_user_signatures(self):
+        def meeting(kind, context, role=None):
+            if kind == "input_brief":
+                return dict(summary="预约", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            if kind == "agenda":
+                return dict(summary="讨论", batches=[[dict(role="product", task="流程"), dict(role="tester", task="测试")]])
+            if kind == "detailed_design":
+                return dict(title="预约详细设计", summary="预约")
+            return model(kind, context, role)
+
+        self.mock.side_effect = meeting
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        state = self.read(rid)
+        self.assertEqual(state["stage"], "architecture", state.get("error"))
+        self.assertEqual([r["actor"] for r in state["review_history"]], ["superagent"] * 2)
 
     def test_design_qa_inspects_draft_then_owner_responds_and_passes_criteria_to_codegen(self):
         def meeting(kind, context, role=None):
@@ -311,7 +327,7 @@ class StudioTests(unittest.TestCase):
             return result
 
         self.mock.side_effect = meeting
-        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True, turbo=False)).json()["id"]
         state = self.command(rid, "confirm")
         self.assertEqual(state["status"], "awaiting_confirmation", state.get("error"))
         posts = state["stages"]["product"]["discussion"]
@@ -367,7 +383,7 @@ class StudioTests(unittest.TestCase):
                 result["disagreements"] = ["补充产品范围依据"]
             return result
         self.mock.side_effect = meeting
-        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True, turbo=False)).json()["id"]
         state = self.read(rid)
         self.assertEqual([p["role"]["id"] for p in state["stages"]["requirements"]["discussion"]
                           if ":d2:" in p["id"]], ["product"])
@@ -386,7 +402,7 @@ class StudioTests(unittest.TestCase):
                                               options=["方案一","方案二"])
             return result
         self.mock.side_effect = meeting
-        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True, turbo=False)).json()["id"]
         state = self.read(rid)
         ballots = [e["output"]["votes"] for e in state["executions"] if ":d2:vote:" in e["key"]]
         self.assertEqual([len(votes) for votes in ballots], [1,1])
@@ -457,7 +473,7 @@ class StudioTests(unittest.TestCase):
                 with self.subTest(source=source):
                     received.clear()
                     options = dict(attachments=[dict(name="补充规格.md", text=attachment)]) if source == conflict else {}
-                    response = self.client.post("/studio/runs", json=dict(source=source, roundtable=True, **options))
+                    response = self.client.post("/studio/runs", json=dict(source=source, roundtable=True, turbo=False, **options))
                     response.raise_for_status()
                     rid = response.json()["id"]
                     state = self.read(rid)

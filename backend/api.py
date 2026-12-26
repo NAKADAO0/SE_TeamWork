@@ -35,9 +35,12 @@ def create_app(path=None, planner=None, validator=None, compiler=None):
         store.initialize()
         initialize(store)
         studio_storage.initialize(store)
+        from .studio.supervisor import start_supervision
+        stop = start_supervision(store)
         try:
             yield
         finally:
+            stop.set()
             close_execution(store)
 
     app = FastAPI(title="SE Studio 工作流服务", lifespan=lifespan)

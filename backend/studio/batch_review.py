@@ -1,10 +1,11 @@
 """Bounded Claude/AGY reviews with independent, content-addressed checkpoints."""
 import json
+import time
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextvars import copy_context
 from . import contract_gate as cg
-from . import chat_models
+from . import chat_models, review_cache
 from ..app.planner.models import ProviderError
 
 
@@ -46,7 +47,15 @@ def review_batch(stage, pairs, target, provider=None):
     messages = [dict(role="system",content=prompt),dict(role="user",content=body)]
     for attempt in range(2):
         try:
-            raw = model.complete(messages)
+            from .recovery import classify
+            for connection_attempt in range(3):
+                try:
+                    raw = model.complete(messages)
+                    break
+                except ProviderError as exc:
+                    if classify(exc)[0] != "transient" or connection_attempt == 2:
+                        raise
+                    time.sleep(2 ** connection_attempt)
             rows = json.loads(extract_json(raw))["rows"]
             if Counter(x[0] for x in rows) != Counter(sorted(expected)):
                 raise ValueError("验收编号重复或缺失")
@@ -61,6 +70,9 @@ def review_batch(stage, pairs, target, provider=None):
                          method=a["verify_method"], passed=out[a["ac_id"]][0],
                          reference=out[a["ac_id"]][1], evidence=out[a["ac_id"]][2]) for r,a in pairs]
         except (TypeError, KeyError, IndexError, ValueError, ProviderError) as exc:
+            # A service outage cannot be solved by recursively splitting the same request.
+            if isinstance(exc, ProviderError) and classify(exc)[0] in ("transient","billing","environment"):
+                raise
             if len(pairs)>1 and (attempt or isinstance(exc,ProviderError)):
                 half=len(pairs)//2
                 return (review_batch(stage,pairs[:half],target,provider)
@@ -78,11 +90,11 @@ def run(doc, stage, value, checkpoint=None, provider=None):
     def one(i, batch):
         key = f"{stage}:batch:{i+1}/{len(batches)}:"+cg.fingerprint([cg.VERSION,stage,batch,target])
         def compute():
-            return dict(rows=review_batch(stage,batch,target,provider),
+            return dict(rows=review_batch(stage,batch,target,review_cache.isolated(provider)),
                         summary=f"{stage} 第 {i+1}/{len(batches)} 批，{len(batch)} 项")
         return (checkpoint(key,compute) if checkpoint else compute())["rows"]
     result = {}
-    with ThreadPoolExecutor(max_workers=3) as pool:
+    with ThreadPoolExecutor(max_workers=review_cache.limit()) as pool:
         futures = {pool.submit(copy_context().run,one,i,b):i for i,b in enumerate(batches)}
         for future in as_completed(futures):
             result[futures[future]] = future.result()

@@ -33,12 +33,23 @@ def test_dirty_and_stale(tmp_path):
 
 
 def test_link_and_empty(tmp_path):
-    target = tmp_path / "target"
+    source = tmp_path / "source"
+    source.mkdir()
+    target = source / "target"
     target.write_text("original")
-    (tmp_path / "escape").symlink_to(target)
-    for allowed in [[], ["escape"]]:
+    try:
+        (tmp_path / "escape").symlink_to(target)
+        name = "escape"
+    except OSError as exc:
+        if getattr(exc, "winerror", None) != 1314:
+            raise
+        # A directory junction exercises the same reparse boundary without elevation.
+        import _winapi
+        _winapi.CreateJunction(str(source), str(tmp_path / "escape"))
+        name = "escape/target"
+    for allowed in [[], [name]]:
         with pytest.raises(ValueError):
-            promote(Sandbox(tmp_path), {}, {"escape": "new"}, allowed, [], lambda: {})
+            promote(Sandbox(tmp_path), {}, {name: "new"}, allowed, [], lambda: {})
     assert target.read_text() == "original"
 
 

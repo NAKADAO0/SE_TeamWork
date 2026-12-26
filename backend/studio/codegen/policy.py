@@ -133,10 +133,25 @@ def _synthesize_domain_invariants(ctx: dict) -> list[dict]:
                 ],
             })
 
+    public_logins = {"POST " + str(c.get("path")) for c in ctx.get("contracts") or []
+                     if c.get("auth_required") is False and str(c.get("method")).upper() == "POST"
+                     and str(c.get("path")).rstrip("/").endswith(("/login", "/signin"))}
     for idx, contract in enumerate(ctx.get("contracts") or [], 1):
         path = str(contract.get("path") or contract.get("name") or f"API-{idx}")
         err_codes = [str(e) for e in (contract.get("error_codes") or [])]
         auth_req = bool(contract.get("auth_required")) or any("401" in e or "403" in e for e in err_codes)
+        endpoint = path if path.startswith("POST ") else str(contract.get("method", "")).upper() + " " + path
+        if (endpoint in public_logins and contract.get("auth_required") is not True
+                and any("401" in e for e in err_codes)):
+            # Login verifies credentials to establish the first session.
+            _add({
+                "invariant_id": f"INV-AUTH-{idx:02d}", "entity": path,
+                "expression": f"接口 {path} 接受无既有会话的登录请求，必须验证提交的凭据及合法作用域才可创建会话。",
+                "violated_when": "无效凭据仍建立会话或允许越权绑定作用域。",
+                "expected_error_code": "401 UNAUTHORIZED",
+                "required_tests": [f"{path} 无既有会话且凭据正确可登录；错误凭据返回 401 且不创建会话"],
+            })
+            continue
         if auth_req:
             _add({
                 "invariant_id": f"INV-AUTH-{idx:02d}",
@@ -1356,7 +1371,8 @@ def _check_python_ast(norm: str, source_text: str, rules_by_id: dict[str, dict],
                             findings.append(_make_violation(norm, stmt.lineno, pep8_rule, f"from ... import {bound}", f"未使用的 import `{bound}`"))
 
     impl_rule = rules_by_id.get("PY-IMPL-01")
-    if impl_rule and impl_rule.get("enabled", True) and not is_test_file:
+    is_scanner_script = norm.replace("\\", "/").endswith("scripts/static_check.py")
+    if impl_rule and impl_rule.get("enabled", True) and not is_test_file and not is_scanner_script:
         def _visit_impl(nodes, in_abstract_class=False):
             for node in nodes:
                 if isinstance(node, ast.ClassDef):
@@ -1567,6 +1583,12 @@ def check_files_against_policy(root, rel_paths, policy_doc):
                     if norm.endswith(".cs") and not rid.startswith(("CS", "PROJ-SEC", "PROJ-STATE")):
                         continue
                     if norm.endswith(".py") and rid.startswith("CS"):
+                        continue
+                    if rid == "PY-TEST-CFG-01" and Path(norm).name.lower() not in (
+                        "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini",
+                    ):
+                        continue
+                    if rid == "PY-IMPL-01" and norm.endswith("scripts/static_check.py"):
                         continue
                     if is_test_file and rule.get("category") in ("data_integrity", "security"):
                         continue

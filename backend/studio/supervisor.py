@@ -37,8 +37,16 @@ def mode(options):
 
 def budget():
     window = long_runs.active.get()
+    from .execution_limits import active
+    limits = active.get()
     if not window:
-        return {}
+        if not limits:
+            return {}
+        with limits.core.db() as db:
+            row = db.execute("SELECT used FROM execution_counts WHERE run=? AND kind='calls' AND scope=''",
+                             (limits.rid,)).fetchone()
+        cap = limits.caps["calls"]
+        return {"calls": {"limit": cap, "left": max(0, cap - (row[0] if row else 0))}}
     with window.lock:
         used = dict(window.counts, seconds=int(time.monotonic() - window.started))
         return {
@@ -393,3 +401,202 @@ def integration_owners(view, paths, tasks):
     return sorted({task["id"] for task in tasks
                    if task["id"] in view["merged_tasks"]
                    and paths.intersection(task.get("target_files", []))})
+
+
+def turbo_next(state):
+    stage = state["stage"]
+    if (not state.get("turbo") or not state.get("coordinated") or state.get("pause_requested")
+            or state.get("step_remaining") is not None):
+        return None
+    rules = (state.get("project_rules") or {}).get("structured")
+    if (stage == "architecture" and rules and state.get("detailed_design") and not state.get("plan_ref")
+            and not state.get("imported_design") and state["stages"].get("product", {}).get("confirmed")):
+        if state["status"] == "ready":
+            return "start_architecture"
+        current = state["stages"].get(stage, {})
+        draft = current.get("draft") or {}
+        from . import contract_gate
+        if (state["status"] == "awaiting_confirmation" and current.get("review", {}).get("passed")
+                and not any(current.get(k) for k in ("hard_conflicts", "provisional", "unresolved_requests",
+                                                       "blueprint_spec_digest", "questions"))
+                and draft.get("spec") and not draft.get("decision_requests")
+                and contract_gate.valid(state.get("contract_reviews", {}).get(stage), rules, stage, draft)):
+            return "advance_planning"
+        return None
+    current = state["stages"].get(stage, {})
+    draft = current.get("draft") or {}
+    if stage == "input" and state["status"] == "needs_input" and draft.get("clarification"):
+        if not any(r["delegated"] for r in current.get("resolutions", [])):
+            return "delegate"
+    if (stage in ("requirements", "product") and state["status"] == "awaiting_confirmation"
+            and (current.get("review") or {}).get("passed") and draft.get("spec")
+            and not any(current.get(k) for k in ("hard_conflicts", "provisional", "unresolved_requests"))
+            and not draft.get("disagreements")
+            and all(m["id"] in draft.get("roundtable_message_ids", [])
+                    for m in state.get("roundtable_messages", []) if m["stage"] == stage)):
+        return "confirm"
+
+def repair_answered(state, review, requests, hard, revision):
+    """A verified answer can justify a rewrite, never an approval."""
+    return bool(state.get("turbo") and state.get("coordinated") and state["stage"] == "requirements"
+                and revision == 0 and not requests and not hard and review.get("verified_answers")
+                and not state.get("pause_requested") and state.get("step_remaining") is None
+                and any(a.get("action") == "answer" and a.get("stage_id") == "requirements"
+                        for a in state.get("answers", []))
+                and any(issue.get("requires_user") for issue in review.get("issues", [])))
+
+
+def workflow_action(state):
+    """Bounded lifecycle recovery. Only the service can opt a run into execution."""
+    if (not state.get("turbo") or not state.get("coordinated") or state.get("pause_requested")
+            or state.get("step_remaining") is not None or state.get("baseline_revision")):
+        return None
+    stage, status = state["stage"], state["status"]
+    taken = state.get("supervisor_actions", [])
+    def available(action):
+        return not any(t["action"] == action and t["stage"] == stage for t in taken)
+    if status == "failed" and available("resume"):
+        error = state.get("error") or ""
+        if ("返回格式无效" in error or "任务规则校验未通过" in error or
+                recovery.classify(error)[0] == "transient"):
+            return "resume"
+    if (stage == "architecture" and status in ("needs_input", "needs_resolution")
+            and available("refresh_generated_rules") and stale_generated_rules(state)):
+        return "refresh_generated_rules"
+    if stage == "architecture" and status in ("needs_input", "needs_resolution") and available("replan"):
+        if login_clarification(state):
+            return "replan"
+    if stage == "architecture" and status == "needs_resolution" and available("replan"):
+        cur = state["stages"][stage]
+        hard = cur.get("hard_conflicts", [])
+        if (hard and all(i["id"].startswith("AC-") for i in hard)
+                and not cur.get("questions") and not cur.get("unresolved_requests")
+                and not any(i.get("requires_user") for i in cur["review"]["issues"])):
+            return "replan"
+    if stage != "confirmation" or not state.get("plan_ref"):
+        return None
+    if (not state.get("validation") or state["validation"].get("errors")
+            or not state.get("execution", {}).get("execution_plan_id")
+            or state["execution"].get("compiled") is False
+            or not (state.get("project_rules") or {}).get("structured")
+            or not state["stages"].get("architecture", {}).get("confirmed")):
+        return None
+    if status == "awaiting_confirmation" and available("confirm"):
+        return "confirm"
+    if status == "complete" and available("execute"):
+        return "execute"
+
+
+def supervise_run(store, rid, stop):
+    """Use normal command and launch handlers, including their review and snapshot guards."""
+    import asyncio
+    from fastapi import BackgroundTasks
+    from . import storage
+    from .api import Command
+    from .execution_api import ExecuteBody, core_for
+    while not stop.wait(3):
+        state = storage.read(store, rid)
+        action = workflow_action(state)
+        if not action:
+            continue
+        if action == "execute" and core_for(store).read(rid):
+            return
+        entry = dict(action=action, stage=state["stage"], actor="superagent", time=storage.now())
+        try:
+            state = storage.change(store, rid, "supervisor.workflow", entry,
+                lambda s: s.setdefault("supervisor_actions", []).append(entry), state["sequence"])
+        except Exception as exc:
+            if getattr(exc, "status_code", None) == 409:
+                continue
+            raise
+        try:
+            if action in ("replan", "refresh_generated_rules"):
+                from .runtime import work
+                storage.change(store, rid, "supervisor.architecture_repair", entry,
+                               refresh_generated_rules if action == "refresh_generated_rules"
+                               else prepare_architecture_repair, state["sequence"])
+                work(store, rid, store.supervised_adapter)
+                continue
+            if action == "execute":
+                store.supervised_launch(rid, ExecuteBody(submit_review=False))
+                return
+            note = "已校验的流程自动推进"
+            tasks = BackgroundTasks()
+            store.supervised_command(rid, Command(action=action, expected_sequence=state["sequence"],
+                                     note="SuperAgent · " + note), tasks)
+            asyncio.run(tasks())
+        except Exception as exc:
+            storage.change(store, rid, "supervisor.deferred",
+                           dict(action=action, reason=str(getattr(exc, "detail", exc))[:800]))
+            return
+
+
+def start_supervision(store):
+    rid = os.getenv("WF_SUPERVISE_RUN", "")
+    stop = threading.Event()
+    if configured() == "bounded" and re.fullmatch(r"RUN-[0-9a-f]{12}", rid):
+        threading.Thread(target=supervise_run, args=(store, rid, stop), daemon=True,
+                         name="studio-supervisor").start()
+    return stop
+
+def login_clarification(state):
+    """Resolve only a generated login-session circularity, using the explicit design contract."""
+    cur = state["stages"].get("architecture", {})
+    issues = [i for i in cur.get("review", {}).get("issues", []) if i.get("requires_user")]
+    issues = [i for i in issues if not (i.get("category") == "acceptance"
+              and re.search(r"FLOW-\d+\.\d+", i["message"]))]
+    if not issues or cur.get("unresolved_requests"):
+        return ""
+    if any("登录" not in question or "INV-AUTH-" not in question for question in cur.get("questions", [])):
+        return ""
+    for contract in state.get("detailed_design", {}).get("api_contracts", []):
+        path = contract.get("path", "")
+        if (contract.get("method") == "POST" and path.rstrip("/").endswith(("/login", "/signin"))
+                and contract.get("auth_required") is False and "password" in contract.get("request_schema", {})
+                and any("401" in str(code) for code in contract.get("error_codes", []))
+                and all(path in i["message"] and "登录" in i["message"] for i in issues)):
+            return (f"按现有契约 {path} 的 auth_required=false 表示登录前无需既有会话；"
+                    "登录请求须校验提交的凭据和作用域，失败返回401且不创建会话。"
+                    "受保护业务接口仍须校验会话、租户与权限。请由独立审查重新验证。")
+    return ""
+
+def prepare_architecture_repair(state):
+    cur = state["stages"]["architecture"]
+    feedback = deepcopy(cur["review"])
+    clarification = login_clarification(state)
+    if clarification:
+        feedback["contract_clarification"] = clarification
+    cur.update(epoch=cur.get("epoch", 1)+1, seed_discussion=cur["discussion"],
+               repair_review=feedback, repair_draft=cur["draft"])
+    state.get("contract_reviews", {}).pop("architecture", None)
+    state.update(status="running", error=None)
+
+def stale_generated_rules(state):
+    book = state.get("project_rules") or {}
+    history = book.get("change_log") or []
+    return (book.get("status") == "draft" and book.get("rule_source") == "auto"
+            and history and all(h.get("actor") in ("system", "superagent") for h in history)
+            and not state.get("plan_ref") and not state.get("imported_design")
+            and any("响应符合 {}" in a["then"] for r in book["structured"]["rules"]
+                    for a in r["acceptance_criteria"])
+            and bool(state["stages"]["architecture"].get("discussion")))
+
+
+def refresh_generated_rules(state):
+    from .runtime import turbo_rules
+    book = state["project_rules"]
+    if not stale_generated_rules(state):
+        raise ValueError("只能更新尚未冻结且没有人工修改的自动草稿")
+    generated = dict(book, domain_invariants=[r for r in book.get("domain_invariants", [])
+                    if not (r.get("invariant_id", "").startswith("INV-AUTH-")
+                            and r.get("entity", "").endswith(("/login", "/signin")))])
+    updated = turbo_rules(state, generated)
+    prior = json.dumps(book["structured"], ensure_ascii=False).replace("，响应符合 {}", "")
+    if json.loads(prior) != updated["structured"]:
+        raise ValueError("规则变化超出空断言修正范围")
+    state["project_rules"] = updated
+    prepare_architecture_repair(state)
+    review = state["stages"]["architecture"]["repair_review"]
+    review["contract_clarification"] = ("按新生成的登录不变量和已确认接口契约复核。登录时校验口令、"
+        "固定租户与作用域；不依赖既有会话。空的 assert_json 表示不校验 JSON 字段，"
+        "不是返回空对象。架构阶段设计验收方法，测试结果只在执行阶段产生。")

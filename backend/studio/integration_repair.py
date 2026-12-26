@@ -398,9 +398,14 @@ def execute(core,state,route_name):
                 commit=_candidate(core,state,job,root,Sandbox(path),Sandbox(Path(temp)/"candidate"),deadline)
                 _guard(core,state,job,root,deadline)
                 transition(core,rid,job,"prepared",commit)
+                from . import provenance
+                prev = {p: provenance.sha(resolve_file(root.root, p)) for p in job["allowed_files"]}
                 root.git("merge","--ff-only",commit)
                 if not _matches(root,job,commit):
                     raise Blocked("commit_mismatch")
+                for name, before in prev.items():
+                    provenance.record(root, name, before, provenance.sha(resolve_file(root.root, name)),
+                                      "integration_repair", ",".join(job["owners"]))
             finally:
                 root.git("worktree","remove","--force",str(path),check=False)
         transition(core,rid,job,"committed",commit)

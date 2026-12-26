@@ -41,6 +41,7 @@ class NewRun(BaseModel):
     input_mode: Literal["requirements", "spec"] = "requirements"
     roundtable: bool = False
     coordinated: bool = True
+    turbo: bool = True
     attachments: list[InputAttachment] = Field(default_factory=list, max_length=5)
     template_id: str | None = Field(default=None, max_length=64)
     auto_route: bool = True
@@ -325,6 +326,8 @@ def studio_router(store, workflow, delivery):
         bind = chat_delivery.attach(store, {}, body.repository, prepare=True) if body.repository else None
         state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting,
                           input_attachments=attachments, project_template=project_template)
+        if start_meeting and body.turbo:
+            state = db.change(store, state["id"], "turbo.enabled", mutate=lambda s: s.update(turbo=True))
         if bind:
             state = db.change(store, state["id"], "repository.pinned", mutate=bind)
         if config:
@@ -924,4 +927,6 @@ def studio_router(store, workflow, delivery):
             background.add_task(work, store, rid, adapter)
         return result
 
+    store.supervised_adapter = adapter
+    store.supervised_command = command
     return router
