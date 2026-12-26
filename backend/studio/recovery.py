@@ -230,9 +230,20 @@ def _review(core,state,changes,tests,metrics):
     provider = chat_models.provider('review', core.provider)
     reviewer = cache.identity(provider)
     acceptance = state['options'].get('acceptance_digest')
+    # Legacy whole-review mode carries the previous rejection into a revised draft.
+    # Keep history out of the P0 per-chunk cache and bind it to the same contract and base.
+    optimize = cache.enabled() and bool(getattr(provider, 'model', ''))
+    if not optimize:
+        previous = next((e for e in reversed(all_history)
+                         if e['lane'] == lane and e['kind'] == 'review'
+                         and e.get('parent') == tests['parent'] and e.get('contract_hash') == version
+                         and e.get('revision') != revision), None)
+        if previous and previous.get('outcome') == 'rejected':
+            shared['prior_review_summary'] = [
+                dict(file=item.get('file'), reason=str(item.get('reason', ''))[:300])
+                for item in previous['reviews'] if not item.get('passed')][:6]
     review_key = digest([revision, shared,
                          'review-v6', reviewer, prompt, acceptance])
-    optimize = cache.enabled() and bool(getattr(provider, 'model', ''))
     prior = None if optimize else next((e for e in reversed(all_history)
                   if e['lane'] == lane and e['kind'] == 'review'
                   and e.get('review_key') == review_key), None)

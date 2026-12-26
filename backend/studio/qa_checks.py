@@ -325,8 +325,6 @@ def prepare_tests(
             if not matched:
                 returned_names = [f.get("path") for f in returned]
                 err_msg = f"[ORCH-CONTRACT-01] 独立 QA 输出缺少目标测试文件 {name}（实际返回：{returned_names}）"
-                from . import debug_agent
-                err_msg += debug_agent.diagnose("qa_output", err_msg, provider)
                 if attempt == 2:
                     raise ValueError(f"独立 QA 输出超出测试文件范围 {name}（{err_msg}）")
                 if callable(on_retry):
@@ -338,13 +336,11 @@ def prepare_tests(
                 try:
                     validate_specs(result["files"][0]["content"],specs)
                 except ValueError as exc:
-                    from . import debug_agent
-                    advice = debug_agent.diagnose("qa_specs", exc, provider)
                     if attempt == 2:
                         raise
                     if callable(on_retry):
                         on_retry(f"[ORCH-CONTRACT-01] {exc}")
-                    prompt.append(dict(role="user",content=str(exc)+advice+"。请按原要求重新生成完整文件。"))
+                    prompt.append(dict(role="user",content=str(exc)+"。请按原要求重新生成完整文件。"))
                     continue
             if scaffold_ready and not name.endswith("conftest.py"):
                 scaffold_ready()
