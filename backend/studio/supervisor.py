@@ -386,3 +386,10 @@ def history(core, rid, options):
             dict(json.loads(body), kind=kind.split(".")[1]) for kind, body in rows
         ],
     }
+
+
+def integration_owners(view, paths, tasks):
+    """Suggest owners from exact source locations. No permission to edit is implied."""
+    return sorted({task["id"] for task in tasks
+                   if task["id"] in view["merged_tasks"]
+                   and paths.intersection(task.get("target_files", []))})

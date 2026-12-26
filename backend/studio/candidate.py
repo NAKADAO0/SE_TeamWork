@@ -64,7 +64,7 @@ def verify_tree(root, expected):
             name not in expected
             or not path.is_file()
             or path.stat().st_nlink != 1
-            or path.read_bytes() != expected[name].encode("utf8")
+            or path.read_bytes() != (expected[name] if isinstance(expected[name],bytes) else expected[name].encode("utf8"))
         ):
             raise BoundaryError(name)
         found.add(name)

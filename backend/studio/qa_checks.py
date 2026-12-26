@@ -437,7 +437,12 @@ def rounds(issues):
         len(q.get('attempts',[])) for q in issues if not q.get('source'))
 
 
-def repair(engine, state, root, issues):
+def repair(engine, state, root, issues, *, candidate_files=None):
+    if candidate_files is not None:
+        edits, _ = propose_patch(engine.provider,root,state["design"],candidate_files,
+            dict(errors=[q["evidence"] for q in issues],constraints=state["blackboard"]["active_constraints"]),
+            lambda usage: engine.emit(state["run_id"],"model.usage",dict(node="qa_patch",usage=usage)))
+        return edits
     plan = state['plan']
     options = state['options']
     sha = state['report']['commit_sha']

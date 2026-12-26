@@ -64,13 +64,15 @@ def install(db):
         WHERE kind='arbitration_decision'""")
 
 
-def record(core,run,lane,kind,revision,data):
+def record(core,run,lane,kind,revision,data,*,db=None):
+    if db is None:
+        with core.db() as connection:
+            return record(core,run,lane,kind,revision,data,db=connection)
     obj=dict(lane=lane,kind=kind,revision=revision,**data)
-    with core.db() as db:
-        db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
-                   (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
-        db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
-                   (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
+    db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
+               (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
+    db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
+               (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
 
 
 def history(core,run):

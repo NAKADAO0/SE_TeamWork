@@ -279,46 +279,9 @@ def generate(core, s, box):
                 if cancelled():
                     raise ValueError("cancelled")
                 try:
+                    response = request_files(core,rid,req,model,script,invoke,cancelled)
                     if model:
-                        model.timeout = req["remaining_s"]
-                        raw = model.complete(
-                            [
-                                {
-                                    "role": "user",
-                                    "content": '按任务实现业务文件，仅输出 JSON {"files":{"相对路径":"完整内容"}}，禁止命令与工具。'
-                                    + json.dumps(req, ensure_ascii=False),
-                                }
-                            ],
-                            cli_env={
-                                k: v
-                                for k, v in os.environ.items()
-                                if k.upper()
-                                in {
-                                    "PATH",
-                                    "HOME",
-                                    "LANG",
-                                    "TMPDIR",
-                                    "HTTPS_PROXY",
-                                    "HTTP_PROXY",
-                                    "NO_PROXY",
-                                    "ANTHROPIC_API_KEY",
-                                    "ANTHROPIC_AUTH_TOKEN",
-                                    "ANTHROPIC_BASE_URL",
-                                    "CLAUDE_CODE_OAUTH_TOKEN",
-                                    "CLAUDE_CONFIG_DIR",
-                                }
-                            },
-                            cancel=cancelled,
-                        )
-                        response = {"exit_code": 0, "stdout": raw}
                         result["model_usage"] = info["usage"] = model.last_usage
-                        core.emit(
-                            rid,
-                            "model.usage",
-                            {"lane": "WP2", "usage": model.last_usage},
-                        )
-                    else:
-                        response = invoke(["-c", script], json.dumps(req).encode())
                 except Exception as exc:
                     if not isinstance(exc, RecoverableHang) and not isinstance(
                         exc.__cause__, RecoverableHang
@@ -439,3 +402,48 @@ def generate(core, s, box):
             dict(repair_id=key, **info),
         )
     return result
+
+
+def request_files(core,rid,req,model,script,invoke,cancelled):
+    """One tool-free P3 model call. Callers own the budget and candidate."""
+    if model:
+        model.timeout = req["remaining_s"]
+        raw = model.complete(
+            [
+                {
+                    "role": "user",
+                    "content": '按任务实现业务文件，仅输出 JSON {"files":{"相对路径":"完整内容"}}，禁止命令与工具。'
+                    + json.dumps(req, ensure_ascii=False),
+                }
+            ],
+            cli_env={
+                k: v
+                for k, v in os.environ.items()
+                if k.upper()
+                in {
+                    "PATH",
+                    "HOME",
+                    "LANG",
+                    "TMPDIR",
+                    "HTTPS_PROXY",
+                    "HTTP_PROXY",
+                    "NO_PROXY",
+                    "ANTHROPIC_API_KEY",
+                    "ANTHROPIC_AUTH_TOKEN",
+                    "ANTHROPIC_BASE_URL",
+                    "CLAUDE_CODE_OAUTH_TOKEN",
+                    "CLAUDE_CONFIG_DIR",
+                }
+            },
+            cancel=cancelled,
+        )
+        response = {"exit_code": 0, "stdout": raw}
+    
+        core.emit(
+            rid,
+            "model.usage",
+            {"lane": req["lane_id"], "usage": model.last_usage},
+        )
+    else:
+        response = invoke(["-c", script], json.dumps(req).encode())
+    return response

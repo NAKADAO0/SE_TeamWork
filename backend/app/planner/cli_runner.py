@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 
 
-def isolated_python(argv, cwd):
+def isolated_python(argv, cwd, scratch=None):
     root = Path(cwd).resolve()
     paths = [
         root,
@@ -32,6 +32,10 @@ def isolated_python(argv, cwd):
     (allow file-read-metadata sysctl-read mach-lookup)
     (allow file-map-executable file-read* {rules} (literal "/dev/null") (literal "/dev/urandom"))
     (allow file-write-data (literal "/dev/null"))"""
+    if scratch:
+        # Only the fresh, disposable test-data directory can receive writes.
+        literal = json.dumps(str(scratch), ensure_ascii=False)
+        profile += f" (allow file-read* file-write* (subpath {literal}))"
     bootstrap = """
 import ctypes,sys
 lib=ctypes.CDLL('/usr/lib/libsandbox.dylib')
@@ -46,11 +50,16 @@ if mode=='-m':
 else:
     exec(code,{'__name__':'__main__'})
 """
-    return [sys.executable, "-I", "-B", "-c", bootstrap, profile, *argv], {
+    env = {
         "PATH": "/usr/bin:/bin",
         "LANG": "en_US.UTF-8",
         "HOME": str(root),
     }
+
+
+    if scratch:
+        env.update(TMPDIR=str(scratch),DATABASE_PATH=str(scratch/"app.db"),APP_SECRET_KEY=os.urandom(32).hex())
+    return [sys.executable, "-I", "-B", "-c", bootstrap, profile, *argv], env
 
 
 def watchdog(last, now, observed):
@@ -78,10 +87,17 @@ def _activity(pid, root):
 
 
 def run_cli(argv, cwd, limits, on_event=None, cancel=None):
+    if limits.get("test_data"):
+        with tempfile.TemporaryDirectory(prefix="qa-data-") as tmp:
+            return _run(argv,cwd,limits,on_event,cancel,Path(tmp).resolve())
+    return _run(argv,cwd,limits,on_event,cancel,None)
+
+
+def _run(argv,cwd,limits,on_event,cancel,scratch):
     root = Path(cwd).resolve()
     env = limits.get("env")
     if limits.get("isolated"):
-        argv, env = isolated_python(argv, root)
+        argv, env = isolated_python(argv, root, scratch)
     start = time.monotonic()
     progress = [start]
     output = [bytearray(), bytearray()]
