@@ -24,6 +24,7 @@ from .orchestration_dsl import (
     _slug,
     _task_primitive,
 )
+from ..local_state import state_dir
 
 
 def _now_iso() -> str:
@@ -428,7 +429,7 @@ class LangGraphOrchestrator:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._batch_lock = threading.Lock()
-        folder = Path(__file__).resolve().parents[2] / '.local'
+        folder = state_dir()
         if os.getenv("STUDIO_CHAT_SANDBOX") == "1":
             folder = folder / 'chat-sandbox' / 'state'
         path = folder / 'langgraph_projection_checkpoints.sqlite3'

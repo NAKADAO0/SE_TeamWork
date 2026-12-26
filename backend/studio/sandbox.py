@@ -21,6 +21,11 @@ import urllib.request
 import zipfile
 
 
+# Preview servers bind 127.0.0.1; proxy settings (HTTP(S)_PROXY/NO_PROXY) must
+# never be applied to these local health checks.
+_PREVIEW_HTTP = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
 def safe_name(value):
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,79}", value):
         raise ValueError("非法运行或工作包编号")
@@ -649,7 +654,7 @@ class PreviewManager:
                 if proc.poll() is not None:
                     break
                 try:
-                    with urllib.request.urlopen(url+'/health', timeout=.3) as response:
+                    with _PREVIEW_HTTP.open(url+'/health', timeout=.3) as response:
                         if response.status == 200:
                             return dict(url=url, port=port, status='running', health_ok=True)
                 except (OSError, TimeoutError):
