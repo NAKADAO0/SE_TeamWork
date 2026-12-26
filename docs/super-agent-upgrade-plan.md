@@ -175,11 +175,11 @@ python -m pytest -q tests/test_coding_worker.py tests/test_execution_core.py tes
 
 **修改**　backend/studio/execution_core.py、recovery.py、frontend/src/chat/main.js。**新增**　backend/studio/supervisor.py、tests/test_supervisor.py。
 
-- [ ] 在 _merge 收齐当前批次结果后、下一次 _dispatch 前形成只读快照。包括 DAG、里程碑、已合并提交、等待原因、失败指纹、预算、审批状态和当前基线。仅在跨泳道重复失败或预算接近耗尽时生成建议，避免每轮额外调用大模型。
-- [ ] 实现 propose(snapshot) 返回 action、affected_lanes、owner_lane、evidence_refs、snapshot_digest、reason。先用规则归并同一基座版本、同一接口和同类异常。可选模型负责解释，结构不合法、引文不存在或快照过期时丢弃建议。
-- [ ] WF_SUPERVISOR_MODE=shadow 仅写 supervisor.proposed，记录建议与实际处理差异。确认无越权后切换 bounded，仅允许对已有 ready 集合排序、合并重复诊断、请求人工接管。暂停必须持久化等待原因并沿用 schedule 的文件占用规则。
-- [ ] _route 应先处理里程碑、依赖和文件冲突，再应用受限排序，最后按 parallelism 截断。新增等待项后重算 ready 和 waits。全部等待必须进入 human，不能因 ready 为空误入 integration。禁止跳过 regression、QA 或人工审批。
-- [ ] 以快照摘要和动作生成幂等键，区分 proposed、applied、rejected。恢复时先核对已执行决策。监督器超时或返回非法动作时沿用原调度与预算限制。
+- [x] 在 _merge 收齐当前批次结果后、下一次 _dispatch 前形成只读快照。包括 DAG、里程碑、已合并提交、等待原因、失败指纹、预算、审批状态和当前基线。仅在跨泳道重复失败或预算接近耗尽时生成建议，避免每轮额外调用大模型。
+- [x] 实现 propose(snapshot) 返回 action、affected_lanes、owner_lane、evidence_refs、snapshot_digest、reason。先用规则归并同一基座版本、同一接口和同类异常。可选模型负责解释，结构不合法、引文不存在或快照过期时丢弃建议。
+- [x] WF_SUPERVISOR_MODE=shadow 仅写 supervisor.proposed，记录建议与实际处理差异。确认无越权后切换 bounded，仅允许对已有 ready 集合排序、合并重复诊断、请求人工接管。暂停必须持久化等待原因并沿用 schedule 的文件占用规则。
+- [x] _route 应先处理里程碑、依赖和文件冲突，再应用受限排序，最后按 parallelism 截断。新增等待项后重算 ready 和 waits。全部等待必须进入 human，不能因 ready 为空误入 integration。禁止跳过 regression、QA 或人工审批。
+- [x] 以快照摘要和动作生成幂等键，区分 proposed、applied、rejected。恢复时先核对已执行决策。监督器超时或返回非法动作时沿用原调度与预算限制。
 
 **示例**　三条泳道同时报告公共数据库字段缺失。先核对是否引用同一提交和同一接口。若基座任务仍可调度则优先处理它。若基座已合并，则提交一次修订请求，列出受影响泳道，不自动重开已合并任务。修订获批后重建受影响上下文并复验，不相关泳道继续。
 
@@ -188,6 +188,12 @@ python -m pytest -q tests/test_coding_worker.py tests/test_execution_core.py tes
 ```powershell
 python -m pytest -q tests/test_supervisor.py tests/test_recovery.py tests/test_execution_core.py tests/test_execution_projection.py
 ```
+
+**运行说明**　服务端通过 `WF_SUPERVISOR_MODE` 选择模式，默认 `off`，只作用于启用 recovery 的运行。建议先用 `shadow` 对照原顺序，核对后再以 `bounded` 启动新运行。启动模式是权限上限。旧检查点缺少配置时保持关闭。降级后原接管状态与文件占用继续生效。
+
+- 规则识别带表名的缺失列、缺失表，以及有接口、错误码和字段的结构化异常。提交或冻结摘要缺失、接口归属歧义、审批或计费错误不自动指定提供方。剩余运行预算不超过 20% 时，可建议优先处理直接下游较多的就绪泳道。建议计算超时为 500 毫秒，不调用模型。
+- 在“证据与接管 → 全局监督”查看最近 30 条记录。影子建议同时显示原顺序与建议顺序。修订请求通过 `supervisor.applied` 的 `request_revision` 留证，并在受影响泳道保留等待原因。审批和复验仍走原接管流程。冻结输入需要变化时必须创建新版本。
+- 运行时异常使用只读分类，合并冲突由 Git 中止合并后转人工。检查点和 SQLite 决策记录共同避免重放重复请求。P4 不执行跨模块修复。
 
 ### P4.5　全局集成自愈
 

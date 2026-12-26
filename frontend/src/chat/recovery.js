@@ -184,6 +184,7 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   ${s.budget_stop ? '<h3>预算暂停</h3><pre>' + pretty(s.budget_stop) + '</pre>' : ''}
   ${(s.regressions || []).map(m => '<p>已通过 ' + escape(m.id) + ' · ' + escape(m.required.length) + ' 项 · ' + escape(m.commit_sha) + '</p>').join('')}
   ${traceHtml}
+  ${supervisionHtml(s.supervision)}
   <h3>泳道与依赖</h3>
   ${(s.plan?.workstreams || [])
     .map((l) => {
@@ -738,4 +739,17 @@ export async function policyPanel(path, api, refresh) {
   box.onclose = () => box.remove();
   render();
   box.showModal();
+}
+
+export function supervisionHtml(supervision) {
+  if (!supervision?.events?.length) return "";
+  const labels = { proposed: "建议", applied: "已执行", rejected: "已丢弃" };
+  const modes = { shadow: "仅观察", bounded: "受限调度", off: "已关闭" };
+  return `<h3>全局监督 · ${escape(modes[supervision.mode] || "已关闭")}</h3>` +
+    supervision.events.map((e) => {
+      const title = [labels[e.kind], e.reason, e.affected_lanes?.join("、")].filter(Boolean).join(" · ");
+      const owner = e.owner_lane ? "关联泳道 " + e.owner_lane : "";
+      const order = e.dispatch ? "派发顺序 " + e.dispatch.join("、") : "";
+      return `<details><summary>${escape(title)}</summary><p>${escape([owner,order].filter(Boolean).join(" · "))}</p><pre>${pretty(e)}</pre></details>`;
+    }).join("");
 }

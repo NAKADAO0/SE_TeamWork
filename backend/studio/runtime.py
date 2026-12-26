@@ -229,8 +229,8 @@ def call_model(kind, context, role=None):
         except ProviderError as exc:
             message = str(exc)
             if kind == "detailed_design" or context.get("stage") == "architecture" or kind.startswith("architecture"):
-                from . import debug_agent
-                advice = debug_agent.diagnose(kind, message, provider)
+                from . import diagnostics
+                advice = diagnostics.diagnose(kind, message, provider)
                 conversation.append(dict(role="user", content="Debug Agent 建议 " + advice))
             # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
             if "截断" in message and attempt < max_attempts - 1:
@@ -274,8 +274,8 @@ def call_model(kind, context, role=None):
         except (ValidationError, ValueError) as exc:
             details = "; ".join(".".join(map(str,item["loc"]))+": "+item["msg"] for item in exc.errors()[:4]) if isinstance(exc, ValidationError) else str(exc)
             if kind == "detailed_design" or context.get("stage") == "architecture" or kind.startswith("architecture"):
-                from . import debug_agent
-                details += " Debug Agent 建议 " + debug_agent.diagnose(kind, details, provider)
+                from . import diagnostics
+                details += " Debug Agent 建议 " + diagnostics.diagnose(kind, details, provider)
             if attempt + 1 >= max_attempts:
                 raise ProviderError(f"{kind} 返回格式无效（已自动修复 {attempt} 次）：{details}。可重试失败节点，已完成结果保留。") from exc
             snippet = ""
@@ -1174,8 +1174,8 @@ def planning_work(store, rid, adapter):
 
 
 def _debug_stage(store, rid, stage, errors):
-    from . import debug_agent
-    note = debug_agent.diagnose(stage, errors)
+    from . import diagnostics
+    note = diagnostics.diagnose(stage, errors)
     if note:
         db.change(store, rid, "debug_agent.done", dict(stage=stage, diagnosis=note),
                   lambda s: s.setdefault("debug_diagnoses", {}).update({stage: note}))

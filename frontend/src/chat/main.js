@@ -331,6 +331,7 @@ function paint(force = false) {
     btn.id="recovery-button";
     btn.className="results";
     btn.textContent=data.execution.status==="awaiting_approval"?"处理阻断":"证据与接管";
+    if (data.execution.supervision?.events?.length) btn.textContent += " · 监督记录";
     btn.onclick=()=>recoveryPanel(data,api,()=>refresh(data.run.id,true));
     $("steps").after(btn);
   }
@@ -636,6 +637,7 @@ async function refreshCanvas() {
                   qa: execution.qa,
                   failures: execution.lane_failures,
                   waiting: execution.waiting,
+                  supervision: execution.supervision,
                 }
               : {},
           },

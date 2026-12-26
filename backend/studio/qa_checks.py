@@ -469,8 +469,8 @@ def repair(engine, state, root, issues):
         engine._step(state, 'qa_patch', 'running', note, lane)
         try:
             paths = sorted({q['source'] for q in batch})
-            from . import debug_agent
-            diagnosis = debug_agent.diagnose("qa_patch", [q["evidence"] for q in batch], provider)
+            from . import diagnostics
+            diagnosis = diagnostics.diagnose("qa_patch", [q["evidence"] for q in batch], provider)
             engine.emit(rid, "debug_agent.done", dict(stage="qa_patch", lane=lane, diagnosis=diagnosis))
             edits, summary = propose_patch(provider, root, state['design'], paths,
                 dict(debug_feedback=diagnosis, strict_contract=instructions(doc) if doc else None, errors=[q['evidence'] for q in batch], constraints=state['blackboard']['active_constraints'],

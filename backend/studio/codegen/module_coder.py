@@ -97,8 +97,8 @@ def generate(conversation, provider=None, on_usage=lambda _: None):
         except ValidationError as exc:
             if attempt:
                 raise
-            from .. import debug_agent
-            conversation += [dict(role="assistant", content=raw), debug_agent.format_repair(exc)]
+            from .. import diagnostics
+            conversation += [dict(role="assistant", content=raw), diagnostics.format_repair(exc)]
 
 
 def regenerate_files(task, context, constraints, design, feedback, provider, on_usage):

@@ -13,6 +13,9 @@ def schedule(state, deps):
     lanes = state['lanes']
     tasks = {t['id']:t for t in state['plan']['tasks']}
     waves = state['plan']['workstreams']
+    from .long_runs import current
+    stage = current(state)
+    eligible = set(stage['lanes']) if stage else set(deps)
     merged = {k for k,v in lanes.items() if v['status']=='merged'}
     blocked = {k for k,v in lanes.items() if v['status']=='awaiting_approval'}
     def scope(w):
@@ -28,7 +31,9 @@ def schedule(state, deps):
         files = scope(w)
         conflicts = [owner for owner, paths in reserved.items() if paths & files]
         if key in blocked:
-            waits[key] = dict(reason='等待接管', owners=[key])
+            waits[key] = dict(reason=lanes[key].get('supervisor_wait') or '等待接管', owners=[key])
+        elif key not in eligible:
+            waits[key] = dict(reason='等待里程碑', owners=[])
         elif deps[key]-merged:
             waits[key] = dict(reason='等待依赖', owners=sorted(deps[key]-merged))
         elif conflicts:
