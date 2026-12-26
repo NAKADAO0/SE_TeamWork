@@ -28,7 +28,7 @@ from .codegen.policy import (
     render_project_dev_spec_markdown,
 )
 from .agent_routes import run_route
-from . import collaboration, long_runs, supervisor, diagnostics
+from . import collaboration, long_runs, supervisor, diagnostics, integration_repair
 from .flow import execute_check, reconcile, lane_ledger, execution_trace
 from . import qa_checks, recovery, acceptance as gates
 from .iterations import patch_sources, writable
@@ -264,6 +264,7 @@ class ExecutionCore:
             collaboration.install(db)
             recovery.install(db)
             supervisor.install(db)
+            integration_repair.install(db)
             db.execute('CREATE TABLE IF NOT EXISTS execution_events(seq INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, type TEXT, body TEXT, created_at TEXT DEFAULT "")')
             cols = {r[1] for r in db.execute('PRAGMA table_info(execution_events)').fetchall()}
             if 'created_at' not in cols:
@@ -562,7 +563,7 @@ class ExecutionCore:
                         root = self.workspace(rid)
                         if root.git('status','--porcelain'):
                             raise ValueError('恢复前请检查未提交的工作区变更')
-                        if saved.get('main_commit') and saved['main_commit'] != root.git('rev-parse','HEAD'):
+                        if saved.get('main_commit') and saved['main_commit'] != root.git('rev-parse','HEAD') and not integration_repair.resume(self,saved,root):
                             raise ValueError('恢复时主分支提交已变化')
                         errors = gates.inspect_files(root.root, saved['design'], frozen, final=False)
                         if errors:
@@ -611,6 +612,7 @@ class ExecutionCore:
                 deps = self.validate(design, plan)
                 opts = dict(options or {})
                 opts['supervisor_mode'] = supervisor.configured()
+                integration_repair.configure(opts)
                 gates.freeze(design, plan, opts)
                 if opts.get('milestones'):
                     opts['stage_input'] = opts['milestones']
@@ -669,7 +671,7 @@ class ExecutionCore:
     def _tracked(self, node, fn):
         def run(s):
             if window := long_runs.active.get():
-                window.reserve('repairs' if node in ('reflection_node','qa_rework','milestone_repair') else None)
+                window.reserve('repairs' if node in ('reflection_node','qa_rework','milestone_repair','integration_repair') else None)
             self._step(s,node,'running')
             try:
                 self._chat_checkpoint(s['run_id'], node)
@@ -705,6 +707,7 @@ class ExecutionCore:
         graph.add_node('merge', self._tracked('merge', self._merge))
         graph.add_node('human', lambda s: (interrupt(dict(reason='门禁失败或合并冲突，请编辑或提交批注', lanes=_compact_interrupt_lanes(s.get('lanes')))), dict(status='running'))[1])
         graph.add_node('integration', self._tracked('integration', self._integrate))
+        graph.add_node('integration_repair', self._tracked('integration_repair', lambda s: integration_repair.execute(self,s,'integration_repair')))
         graph.add_node('qa_rework', self._tracked('qa_rework', self._qa_rework))
         graph.add_node('regression',self._tracked('regression',self._regression))
         graph.add_node('milestone_repair',self._tracked('milestone_repair',lambda s:long_runs.repair(self,s)))
@@ -718,6 +721,7 @@ class ExecutionCore:
         graph.add_conditional_edges('merge', lambda s: 'human' if s['status'] == 'awaiting_approval' and not (s['options'].get('recovery') and self._ready(s)) else 'dispatch')
         graph.add_edge('human', 'dispatch')
         graph.add_conditional_edges('integration', self._after_integration)
+        graph.add_conditional_edges('integration_repair', lambda s: 'integration' if s['status']=='running' else 'human')
         graph.add_conditional_edges('qa_rework', lambda s: 'integration' if s['status']=='running' else 'human')
         return graph.compile(checkpointer=self.checkpointer)
 
@@ -1715,6 +1719,10 @@ class ExecutionCore:
         return dict(status='running', regressions=[*s.get('regressions',[]),row])
 
     def _integrate(self, s):
+        result = self._integration_report(s)
+        return integration_repair.retested(self, s, result)
+
+    def _integration_report(self, s):
         if s['options'].get('deferred_ui'):
             raise ValueError('前端验收仍在等待，禁止交付')
         started = time.monotonic()
@@ -1863,9 +1871,17 @@ class ExecutionCore:
 
     def _after_integration(self, s):
         if s['status'] == 'complete':
+            if integration_repair.enabled(s):
+                report = s.get('report') or {}
+                if (not report.get('passed') or report.get('acceptance_digest') != s['options'].get('acceptance_digest')
+                        or report.get('commit_sha') != self.workspace(s['run_id']).git('rev-parse','HEAD')
+                        or any(q.get('key') and q['status']!='verified' for q in s.get('qa',[]))):
+                    return 'human'
             return END
         if long_runs.needs_patch(s):
             return 'milestone_repair'
+        if integration_repair.enabled(s):
+            return integration_repair.route(s)
         if (s.get('report') and s['design']['target_stack'].get('backend') in ('windows-desktop','fastapi')
                 and (s['options'].get('recovery') or qa_checks.rounds(s.get('qa',[])) < min(s['options'].get('qa_budget',0),3))
                 and any(q['status']=='open' for q in s.get('qa',[]))):
@@ -1873,6 +1889,8 @@ class ExecutionCore:
         return 'human'
 
     def _qa_rework(self, s):
+        if integration_repair.enabled(s):
+            return integration_repair.execute(self,s,'qa_rework')
         rid, report = s['run_id'], s['report']
         root = self.workspace(rid)
         qa = copy.deepcopy(s.get('qa', []))
