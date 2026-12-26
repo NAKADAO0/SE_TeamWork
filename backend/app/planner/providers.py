@@ -514,7 +514,8 @@ class ClaudeCodeProvider:
             with tempfile.TemporaryDirectory(prefix="studio-claude-") as cwd:
                 result = supervised(cmd, input=_format_messages_for_opencode(messages),
                                         cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                                        errors="replace", timeout=self.timeout)
+                                        errors="replace", timeout=self.timeout, cancel=kwargs.get("cancel"),
+                                        env=kwargs.get("cli_env"))
         except subprocess.TimeoutExpired as exc:
             raise ProviderError(f"Claude Code 调用超时（{self.timeout}s）") from exc
         except OSError as exc:

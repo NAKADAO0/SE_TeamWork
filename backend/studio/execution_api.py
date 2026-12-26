@@ -11,7 +11,7 @@ from contextlib import closing
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import field_validator, BaseModel, Field, ValidationError
 
 from .execution_core import ExecutionCore
 from .sandbox import verification_command, PreviewManager
@@ -132,6 +132,14 @@ class Milestone(BaseModel):
 
 
 class ExecuteBody(BaseModel):
+    lane_config: dict[str, dict] = Field(default_factory=dict)
+
+    @field_validator("lane_config")
+    @classmethod
+    def validate_lanes(cls, value):
+        from .coding_worker import validate_lane
+        return {lane: validate_lane(lane, config) for lane, config in value.items()}
+
     milestones: list[Milestone] | None = None
     run_budget: dict[str,int] | None = None
     flow_digest: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
@@ -154,6 +162,10 @@ class QuickApproveBody(BaseModel):
 
 
 class LaneSettings(BaseModel):
+    coding_worker: str | None = None
+    max_local_repairs: int = Field(default=3, strict=True, ge=0, le=3)
+    lane_timeout_s: int = Field(default=1200, strict=True, ge=1, le=1200)
+
     token_budget: int = Field(default=16000, ge=256, le=16000)
     max_retries: int = Field(default=2, ge=0, le=5)
     timeout: int = Field(default=60, ge=1, le=300)
@@ -169,8 +181,13 @@ def sandbox_options(state, plan, options):
     if 'token_budget' not in config.get('BP-PARSE', {}) and options.get('token_budget') == 4000:
         options['token_budget'] = 16000
     options.update(DispatchSettings.model_validate(config.get('BP-FANOUT', {})).model_dump())
-    options['lane_config'] = {w['id']: LaneSettings.model_validate(config[w['id']]).model_dump(exclude_unset=True)
-                              for w in plan['workstreams'] if w['id'] in config}
+    from .coding_worker import validate_lane
+    lanes = options.setdefault('lane_config', {})
+    for w in plan['workstreams']:
+        key = w['id']
+        if key in config or key in lanes:
+            stored = LaneSettings.model_validate(config.get(key, {})).model_dump(exclude_unset=True)
+            lanes[key] = validate_lane(key, {**stored, **lanes.get(key, {})})
     if state.get('repository') and not state.get('iteration'):
         from .chat_delivery import iteration_for
         try:

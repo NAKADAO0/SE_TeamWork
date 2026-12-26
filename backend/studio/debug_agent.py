@@ -224,7 +224,8 @@ def collect_run_error_context(core: Any, run_id: str, lane_id: str | None = None
         for t in plan_tasks.values():
             allowed_files.extend(t.get('target_files') or [])
 
-    baseline_files = set((state.get('options') or {}).get('baseline', {}).get('files', {}).keys())
+    from .acceptance import frozen_paths
+    baseline_files = frozen_paths(state.get('options') or {})
     test_files = {p for t in plan_tasks.values() for p in (t.get('test_files') or [])}
     protected_files = sorted(baseline_files | test_files)
     allowed_norm = sorted({_norm_rel(p) for p in allowed_files if _norm_rel(p) not in set(_norm_rel(x) for x in protected_files)})
@@ -385,6 +386,11 @@ def run_debug_agent(
         duration_sec=0.0,
     )
 
+    if not dry_run and core is not None and hasattr(core, 'db'):
+        from .repair_router import has_job
+        if has_job(core,run_id,lane_id):
+            result.update(status='needs_human',needs_human=True,error='Worker 已接管该泳道，禁止重复修复')
+            return result
     if not enabled():
         result['error'] = 'WF_DEBUG_AGENT_ENABLED 已关闭'
         return result
@@ -428,12 +434,14 @@ def run_debug_agent(
             _persist(core, run_id, lane_id, rev, result)
             return result
         except subprocess.TimeoutExpired:
+            result['needs_human'] = True
             result['status'] = 'timeout'
             result['error'] = f'Debug Agent 超时（{eff_timeout}s）'
             result['duration_sec'] = round(time.monotonic() - started, 2)
             _persist(core, run_id, lane_id, rev, result)
             return result
         except Exception as exc:
+            result['needs_human'] = True
             result['status'] = 'error'
             result['error'] = f'Debug Agent 调用失败：{exc}'
             result['duration_sec'] = round(time.monotonic() - started, 2)
@@ -453,14 +461,12 @@ def run_debug_agent(
     result['needs_human'] = bool(parsed.get('needs_human'))
 
     result['modified_files'] = parsed['modified_files']
-    syntax_errors = []
-
-    if verify_command and not dry_run and not result['boundary_violation'] and not syntax_errors:
+    if verify_command and result['modified_files'] and not dry_run:
         try:
             from .sandbox import command_args
-            vproc = subprocess.run(
+            vproc = supervised(
                 command_args(verify_command),
-                shell=False,
+                input='',
                 cwd=str(root),
                 capture_output=True,
                 text=True,
@@ -475,17 +481,7 @@ def run_debug_agent(
             result['verify_exit_code'] = -1
             result['error'] = '修复后验证命令超时'
 
-    if proc.returncode != 0:
-        result['status'] = 'failed'
-        if not result['error']:
-            result['error'] = (raw_err or raw_out or f'agy 退出码 {proc.returncode}')[:1500]
-    elif result['boundary_violation']:
-        result['status'] = 'blocked_boundary'
-        result['error'] = f"检测到越界改动并已自动回滚：{', '.join(result['reverted_violations'])}"
-    elif syntax_errors:
-        result['status'] = 'syntax_error'
-        result['error'] = '；'.join(syntax_errors)[:1500]
-    elif result['verify_exit_code'] not in (None, 0):
+    if result['verify_exit_code'] not in (None, 0):
         result['status'] = 'verify_failed'
     elif dry_run:
         result['status'] = 'analyzed'

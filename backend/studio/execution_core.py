@@ -236,6 +236,7 @@ class WorkerState(TypedDict, total=False):
     files_diff: list
     status: str
     error: str
+    worker_result: dict | None
     model_usage: dict | None
 
 
@@ -927,6 +928,7 @@ class ExecutionCore:
         return [w for w in s['plan']['workstreams'] if w['id'] not in merged and deps[w['id']] <= merged]
 
     def _route(self, s):
+        from .coding_worker import validate_lane
         ready = self._ready(s)
         if stage := long_runs.current(s):
             ready = [w for w in ready if w['id'] in stage['lanes']]
@@ -940,7 +942,7 @@ class ExecutionCore:
             return 'integration'
         ready = ready[:s['options'].get('parallelism', 4)]
         return [Send('module_sandbox_worker', dict(run_id=s['run_id'], design=s['design'], plan=s['plan'],
-                     options={**s['options'], **s['options'].get('lane_config', {}).get(w['id'], {})},
+                     options={**s['options'], **validate_lane(w['id'], s['options'].get('lane_config', {}).get(w['id'], {}))},
                      lane=w, constraints=s['blackboard']['active_constraints'])) for w in ready]
 
     def _lane(self, s):
@@ -1140,7 +1142,11 @@ class ExecutionCore:
                 return dict(error='测试变更需要接管：'+str(exc),prompt_preview=[],model_usage=None)
         notes=run_route(self,s,'l3:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
         constraints=[*s['constraints'],*notes]
-        result=self._generate_files(dict(s,constraints=constraints))
+        from . import coding_worker
+        request = dict(s, constraints=constraints)
+        result = coding_worker.generate(self, request, sandbox)
+        if result is None:
+            result = self._generate_files(request)
         if notes:
             result['constraints']=constraints
         return result
@@ -1569,9 +1575,12 @@ class ExecutionCore:
             from . import debug_agent
             err_text = ((result.get('stderr') or '') + '\n' + (result.get('stdout') or '')).strip()
             is_approval_wait = ('高风险操作等待用户审批' in err_text) and not result.get('policy_violations')
-            if not conflict and category not in ('contract','billing') and not is_approval_wait and int(after_debug) < debug_agent.max_rounds() and debug_agent.should_auto_invoke(self, rid, lane['id'], category, lane['allowed_files']):
+            if (s.get('worker_result') or {}).get('status') == 'blocked':
+                route = 'takeover'
+            if not s.get('worker_result') and not conflict and category not in ('contract','billing') and not is_approval_wait and int(after_debug) < debug_agent.max_rounds() and debug_agent.should_auto_invoke(self, rid, lane['id'], category, lane['allowed_files']):
                 protected = sorted(
-                    set((s['options'].get('baseline') or {}).get('files', {}).keys())
+                    gates.frozen_paths(s['options'])
+                    | set(lane.get('gate_tests', []))
                     | {p for t in lane.get('tasks', []) for p in (t.get('test_files') or [])}
                 )
                 dbg = debug_agent.run_debug_agent(
@@ -1635,7 +1644,7 @@ class ExecutionCore:
                     from . import debug_agent
                     if debug_agent.should_auto_invoke(self, s['run_id'], key, 'contract', list(conflicts)):
                         protected = sorted(
-                            set((s['options'].get('baseline') or {}).get('files', {}).keys())
+                            gates.frozen_paths(s['options'])
                             | {p for t in s['plan'].get('tasks', []) for p in (t.get('test_files') or [])}
                         )
                         dbg = debug_agent.run_debug_agent(
@@ -1881,7 +1890,7 @@ class ExecutionCore:
         try:
             eligible = writable(s['design'])
             protected = {p for t in s['plan']['tasks'] for p in t.get('test_files', [])}
-            protected.update(s['options'].get('baseline', {}).get('files', {}))
+            protected.update(gates.frozen_paths(s['options']))
             if iteration := s['options'].get('iteration'):
                 eligible.intersection_update(iteration['delta']['files'])
             allowed = sorted({p for task in s['plan']['tasks'] for p in task.get('target_files', [])
@@ -1911,7 +1920,7 @@ class ExecutionCore:
             fixed_by_dbg = False
             try:
                 allowed_dbg = locals().get('allowed') or []
-                protected_dbg = sorted(set(locals().get('protected') or ()) | set(s['options'].get('baseline', {}).get('files', {})))
+                protected_dbg = sorted(set(locals().get('protected') or ()) | gates.frozen_paths(s['options']))
                 if allowed_dbg and debug_agent.should_auto_invoke(self, rid, issue.get('lane') or 'integration', 'code', allowed_dbg):
                     dbg = debug_agent.run_debug_agent(
                         core=self,

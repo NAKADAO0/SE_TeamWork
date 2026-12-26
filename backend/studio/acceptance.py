@@ -117,6 +117,13 @@ def freeze(design, plan, options):
     preflight(options)
 
 
+def frozen_paths(options):
+    baseline = options.get('baseline') or {}
+    return set(baseline.get('files', {})) | {
+        item['source'] for item in baseline.get('registry', {}).values()
+    }
+
+
 def inspect_files(root, design, options, *, final=True):
     from .codegen.policy import check_files_against_policy
     errors = []
