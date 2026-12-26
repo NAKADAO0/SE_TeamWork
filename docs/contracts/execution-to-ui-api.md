@@ -47,3 +47,11 @@ Context 的 `token_estimate` 为 UTF-8 字节保守上界，`token_usage=null` �
 兼容旧检视器时，任务顶层 `token_usage` 填估算值并带 `token_usage_kind=estimate`（旧界面标签是 Token 估算）；真实模型用量仍未测得。`prompt_preview` 为实际消息拼接文本，`prompt_messages` 为结构化原消息。
 预览响应：`{"url":"http://127.0.0.1:随机端口","port":12345,"status":"running","health_ok":true}`。
 现有 review 接口最大 diff 为 28000 字符；超过限制明确阻断，不截断冒充完整审查，不改写原审核规则。
+
+## 契约仲裁
+
+新运行默认启用，设置 `WF_CONFLICT_ARBITRATION=0` 可关闭新运行的检测。已有运行沿用冻结选项，未裁决记录仍阻塞。冻结包 manifest 的 assertions 列表每项应提供 test_id、given、when、可选 inputs、expected_http_status、location。结构化规则的验收编号按 test_ac_* 映射。Python 函数须由 JSON 文档字符串明确给出 given 和 when，并包含单个直接的 status_code 等值断言。无法确定条件的断言只标记待核实。当前只判定 HTTP 状态码。
+
+冻结预检失败返回 HTTP 409，detail.reason_code 为 contract_conflict，detail.conflicts 为证据数组。运行时独立证据立即暂停，仍可由当前泳道修改的测试在两个不同尝试重复冲突后暂停。recovery_log 的 arbitration_open 记录中包含 evidence、revision、acceptance_digest、conflict_id。受影响泳道等待接管，其他泳道沿用文件和依赖调度。
+
+本机 POST /studio/runs/{rid}/arbitration-decision 要求同源浏览器提供 lane、task_id、checkpoint、revision、acceptance_digest、conflict_id、reason 和 action。recheck 只触发原门禁复验，不跳过测试。request_baseline_revision 保留旧阻断，通过 rerun-execution 创建关联草稿，须修订并由负责人重新冻结。裁决独立于风险审批。重复请求返回已有裁决。

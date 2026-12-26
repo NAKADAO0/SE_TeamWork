@@ -228,6 +228,10 @@ def call_model(kind, context, role=None):
                 raw = provider.complete(conversation)
         except ProviderError as exc:
             message = str(exc)
+            if kind == "detailed_design" or context.get("stage") == "architecture" or kind.startswith("architecture"):
+                from . import diagnostics
+                advice = diagnostics.diagnose(kind, message, provider)
+                conversation.append(dict(role="user", content="Debug Agent 建议 " + advice))
             # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
             if "截断" in message and attempt < max_attempts - 1:
                 provider.max_tokens = min(max(provider.max_tokens, 4096) * 2, 32768)
@@ -269,6 +273,9 @@ def call_model(kind, context, role=None):
             return value
         except (ValidationError, ValueError) as exc:
             details = "; ".join(".".join(map(str,item["loc"]))+": "+item["msg"] for item in exc.errors()[:4]) if isinstance(exc, ValidationError) else str(exc)
+            if kind == "detailed_design" or context.get("stage") == "architecture" or kind.startswith("architecture"):
+                from . import diagnostics
+                details += " Debug Agent 建议 " + diagnostics.diagnose(kind, details, provider)
             if attempt + 1 >= max_attempts:
                 raise ProviderError(f"{kind} 返回格式无效（已自动修复 {attempt} 次）：{details}。可重试失败节点，已完成结果保留。") from exc
             snippet = ""
@@ -822,6 +829,8 @@ def stage_work(store, rid):
         if passed or final_provisional:
             db.change(store,rid,"interaction.requested",{"reason":"AI 已形成暂定方案，请核对影响并最终确认" if final_provisional else "审查通过，等待人工确认"},lambda s:s.update(status="awaiting_confirmation"))
             return
+        if stage == "architecture" and not passed:
+            context["debug_feedback"] = _debug_stage(store, rid, stage, gaps_ac or review["issues"])
         if gaps_ac and revision < 2:
             context["review_feedback"] = review
             continue
@@ -955,31 +964,188 @@ def detailed_design_work(store, rid):
     db.change(store, rid, "detailed_design.created", mutate=_save_design)
 
 
+def _extract_json_object(raw: str):
+    text = (raw or "").strip()
+    if text.startswith("```"):
+        text = text.split("\n", 1)[1] if "\n" in text else ""
+        if text.rstrip().endswith("```"):
+            text = text.rstrip()[:-3]
+    try:
+        return json.loads(text)
+    except Exception:
+        pass
+    m = re.search(r"\{.*\}", text, flags=re.S)
+    if m:
+        try:
+            return json.loads(m.group(0))
+        except Exception:
+            pass
+    return None
+
+
+def _patch_plan_with_cli(store, ref, plan, doc, errors):
+    """Apply targeted CLI patches to an existing plan instead of regenerating from scratch."""
+    if not ref or not isinstance(plan, dict) or not plan.get("tasks") or not errors:
+        return None, None
+    provider = HttpProvider.from_env()
+    ws_summary = [
+        {"id": w.get("id"), "title": w.get("title"), "owned_files": w.get("owned_files") or []}
+        for w in ((doc or {}).get("workstreams") or [])
+        if isinstance(w, dict)
+    ]
+    task_summary = [
+        {
+            "id": t.get("id"),
+            "title": t.get("title"),
+            "role": t.get("role"),
+            "target_files": t.get("target_files") or [],
+            "test_files": t.get("test_files") or [],
+            "acceptance": t.get("acceptance") or [],
+        }
+        for t in (plan.get("tasks") or [])
+        if isinstance(t, dict)
+    ]
+    prompt = (
+        "你是任务计划定向修补器。下面这份任务计划已经生成完毕，但 contract_gate 规则校验指出了若干缺失项。\n"
+        "请**不要重写整份计划**，只针对报错逐条给出最小增量补丁（追加缺失的 acceptance 验收条目，"
+        "以及为无归属的文件补齐 add_target_files / add_test_files）。\n"
+        "严格只输出一个 JSON 对象：\n"
+        '{"patches":[{"task_id":"T-XXX","add_acceptance":["..."],"add_target_files":["..."],"add_test_files":["..."]}]}\n\n'
+        "### contract_gate 报错清单\n"
+        + "\n".join(f"- {e}" for e in errors)
+        + "\n\n### 工作包 owned_files\n"
+        + json.dumps(ws_summary, ensure_ascii=False, indent=2)
+        + "\n\n### 当前任务摘要\n"
+        + json.dumps(task_summary, ensure_ascii=False, indent=2)
+    )
+    raw = provider.complete([
+        {"role": "system", "content": "只输出合法 JSON 对象，不要解释文字。"},
+        {"role": "user", "content": prompt},
+    ])
+    parsed = _extract_json_object(raw)
+    if not isinstance(parsed, dict) or not isinstance(parsed.get("patches"), list):
+        return None, None
+
+    patched = copy.deepcopy(plan)
+    by_id = {t.get("id"): t for t in (patched.get("tasks") or []) if isinstance(t, dict)}
+    changed = False
+    for patch in parsed["patches"]:
+        if not isinstance(patch, dict):
+            continue
+        task = by_id.get(patch.get("task_id"))
+        if not task:
+            continue
+        for field in ("acceptance", "target_files", "test_files"):
+            add_items = patch.get("add_" + field) or []
+            if not isinstance(add_items, list):
+                continue
+            cur = list(task.get(field) or [])
+            for item in add_items:
+                val = str(item).strip()
+                if val and val not in cur:
+                    cur.append(val)
+                    changed = True
+            task[field] = cur
+    if not changed:
+        return None, None
+
+    pid, old_rev = ref["plan_id"], int(ref["revision"])
+    new_rev = old_rev + 1
+    with db.transaction(store) as conn:
+        row = conn.execute("SELECT document FROM revisions WHERE plan_id=? AND revision=?", (pid, old_rev)).fetchone()
+        orig_doc = json.loads(row[0]) if row else {}
+        new_doc = dict(orig_doc, tasks=patched["tasks"], workstreams=patched.get("workstreams", orig_doc.get("workstreams", [])), revision=new_rev)
+        conn.execute("UPDATE plans SET revision=? WHERE id=?", (new_rev, pid))
+        conn.execute("INSERT INTO revisions VALUES (?,?,?)", (pid, new_rev, json.dumps(new_doc, ensure_ascii=False)))
+        for kind in ("execution", "confirmation"):
+            arow = conn.execute("SELECT body FROM artifacts WHERE plan_id=? AND revision=? AND kind=?", (pid, old_rev, kind)).fetchone()
+            if arow:
+                conn.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?)", (pid, new_rev, kind, arow[0]))
+    return {"plan_id": pid, "revision": new_rev}, patched
+
+
 def planning_work(store, rid, adapter):
     state = checkpoint(store, rid)
     prefix = f"planning:{state.get('planning_epoch', 1)}"
     spec_ref = operation(store, rid, prefix+":spec", "spec_adapter", lambda: adapter.create_spec(state["spec"]))
     doc = (state.get("project_rules") or {}).get("structured")
     handoff = pm_handoff(state)
+    last_fb = state.get("planning_last_feedback") or {}
+    if isinstance(last_fb, dict) and last_fb.get("mandatory_corrections"):
+        handoff = dict(
+            handoff,
+            previous_plan=last_fb.get("previous_plan") or handoff.get("previous_plan"),
+            mandatory_corrections=last_fb["mandatory_corrections"],
+        )
     architecture = state["stages"].get("architecture", {})
     if doc and not cg.valid(state.get("contract_reviews", {}).get("architecture"), doc,
                             "architecture", architecture.get("draft") or {}):
         raise ValueError("项目规则或架构已变更，请重新审查架构")
-    for attempt in range(3):
-        key = prefix+":plan" + (f":{cg.fingerprint(doc)}:{attempt}" if doc else "")
-        ref = operation(store, rid, key, "plan", lambda: adapter.plan(spec_ref, handoff))
-        if not doc:
-            break
-        plan = store.read(ref["plan_id"], ref["revision"])["plan"]
-        matrix = operation(store, rid, key+":audit", "review", lambda: cg.audit(doc, "planning", plan))
-        errors = cg.ownership_errors(doc, plan) + cg.failures(matrix)
-        db.change(store, rid, "contract.planning", {"attempt":attempt+1,"errors":errors},
-                  lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
-        if not errors:
-            break
-        handoff = dict(handoff, previous_plan=plan, mandatory_corrections=errors)
-    else:
-        raise ValueError("任务规则校验未通过："+"；".join(errors))
+    errors = []
+    plan = None
+    ref = None
+    # If we already have a prior plan + exact contract_gate errors, patch incrementally first.
+    if doc and isinstance(last_fb, dict) and last_fb.get("last_ref") and last_fb.get("previous_plan") and last_fb.get("mandatory_corrections"):
+        seed_ref = last_fb["last_ref"]
+        seed_plan = last_fb["previous_plan"]
+        seed_errors = last_fb["mandatory_corrections"]
+        for p_idx in range(3):
+            p_key = prefix + f":patch:{cg.fingerprint(doc)}:{p_idx}"
+            try:
+                p_ref, p_plan = _patch_plan_with_cli(store, seed_ref, seed_plan, doc, seed_errors)
+            except Exception:
+                p_ref, p_plan = None, None
+            if not p_ref or not p_plan:
+                break
+            ref, plan = p_ref, p_plan
+            matrix = operation(store, rid, p_key+":audit", "review", lambda: cg.audit(doc, "planning", plan))
+            errors = cg.ownership_errors(doc, plan) + cg.failures(matrix)
+            db.change(store, rid, "contract.planning", {"mode": "incremental_patch", "attempt": p_idx+1, "errors": errors},
+                      lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
+            if not errors:
+                db.change(store, rid, "planning.feedback_cleared", {}, lambda s: s.pop("planning_last_feedback", None))
+                break
+            seed_ref, seed_plan, seed_errors = ref, plan, errors
+    if not doc or errors or not ref:
+        for attempt in range(3):
+            key = prefix+":plan" + (f":{cg.fingerprint(doc)}:{attempt}" if doc else "")
+            if doc and ref and plan and errors and attempt > 0:
+                try:
+                    p_ref, p_plan = _patch_plan_with_cli(store, ref, plan, doc, errors)
+                except Exception:
+                    p_ref, p_plan = None, None
+                if p_ref and p_plan:
+                    ref, plan = p_ref, p_plan
+                else:
+                    ref = operation(store, rid, key, "plan", lambda: adapter.plan(spec_ref, handoff))
+                    plan = store.read(ref["plan_id"], ref["revision"])["plan"]
+            else:
+                ref = operation(store, rid, key, "plan", lambda: adapter.plan(spec_ref, handoff))
+                if not doc:
+                    break
+                plan = store.read(ref["plan_id"], ref["revision"])["plan"]
+            matrix = operation(store, rid, key+":audit", "review", lambda: cg.audit(doc, "planning", plan))
+            errors = cg.ownership_errors(doc, plan) + cg.failures(matrix)
+            db.change(store, rid, "contract.planning", {"attempt":attempt+1,"errors":errors},
+                      lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
+            if not errors:
+                db.change(store, rid, "planning.feedback_cleared", {}, lambda s: s.pop("planning_last_feedback", None))
+                break
+            diagnosis = _debug_stage(store, rid, "planning", errors)
+            if diagnosis:
+                errors = [*errors, "Debug Agent 建议 " + diagnosis]
+            handoff = dict(handoff, previous_plan=plan, mandatory_corrections=errors)
+        else:
+            next_epoch = int(state.get("planning_epoch", 1)) + 1
+            feedback_payload = {"last_ref": ref, "previous_plan": plan, "mandatory_corrections": errors}
+            db.change(
+                store,
+                rid,
+                "planning.epoch_advanced",
+                {"from_epoch": int(state.get("planning_epoch", 1)), "to_epoch": next_epoch, "errors": errors},
+                lambda s: s.update(planning_epoch=next_epoch, planning_last_feedback=feedback_payload),
+            )
+            raise ValueError("任务规则校验未通过："+"；".join(errors))
     db.change(store, rid, "plan.created", {"plan_ref": ref}, lambda s: s.update(plan_ref=ref, stage="confirmation"))
     validation = operation(store, rid, prefix+":validate", "validate", lambda: adapter.validate(ref))
     if validation.get("errors"):
@@ -1007,6 +1173,15 @@ def planning_work(store, rid, adapter):
     db.change(store, rid, "interaction.requested", {"reason": "执行计划已编排，等待确认"}, _save_plan_confirmation)
 
 
+def _debug_stage(store, rid, stage, errors):
+    from . import diagnostics
+    note = diagnostics.diagnose(stage, errors)
+    if note:
+        db.change(store, rid, "debug_agent.done", dict(stage=stage, diagnosis=note),
+                  lambda s: s.setdefault("debug_diagnoses", {}).update({stage: note}))
+    return note
+
+
 def work(store, rid, adapter):
     try:
         state = checkpoint(store, rid)
@@ -1026,4 +1201,7 @@ def work(store, rid, adapter):
                   lambda s: s.update(status="paused", error=exc.code, pause_requested=False))
     except Exception as exc:
         reason = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
+        if (locals().get("state") or {}).get("stage") in ("architecture", "detailed_design", "planning", "confirmation"):
+            if not reason.startswith("任务规则校验未通过"):
+                _debug_stage(store, rid, state["stage"], reason)
         db.change(store, rid, "run.failed", {"reason": reason}, lambda s: s.update(status="failed", error=reason, pause_requested=False))

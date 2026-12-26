@@ -110,7 +110,10 @@ def synthesize(design, provider=None, on_usage=lambda _: None, allowed=None, on_
         retry_context = dict(project_policy=policy,
             generated_in_package=[dict(path=p, content=collected[p][:1200]) for p in allowed if p in collected]
         )
-        retry_feedback = dict(reason=reason, missing_files=missing, extra_files=extra_sorted)
+        from .. import diagnostics
+        diagnosis = diagnostics.diagnose("contract", reason, provider)
+        retry_feedback = dict(reason=reason, missing_files=missing, extra_files=extra_sorted,
+                              debug_feedback=diagnosis)
         absorb(
             generate(messages(retry_task, retry_context, [], design, feedback=retry_feedback), provider, on_usage),
             set(missing),

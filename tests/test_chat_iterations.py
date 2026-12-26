@@ -291,6 +291,15 @@ def test_rerun_execution_clones_clean_version_and_confirms_plan(tmp_path):
             orig = storage.read(store, rid)
             assert orig['plan_ref'] == dict(plan_id='orig-plan', revision=1)
             assert orig['project_rules']['status'] == 'frozen'
+            from backend.studio import recovery
+            recovery.record(engine,rid,'WP1','arbitration_decision','v1',
+                            dict(action='request_baseline_revision',conflict_id='c1',
+                                 acceptance_digest='old',reason='revise status'))
+            revised = client.post(f'/runs/{rid}/rerun-execution', json={}).json()
+            assert revised['baseline_revision']['conflicts'] == ['c1']
+            assert revised['project_rules']['status']=='draft'
+            assert revised['rerun_from']==rid
+            assert storage.read(store,rid)['project_rules']==orig['project_rules']
     finally:
         engine.close()
 

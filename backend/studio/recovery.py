@@ -13,6 +13,9 @@ def schedule(state, deps):
     lanes = state['lanes']
     tasks = {t['id']:t for t in state['plan']['tasks']}
     waves = state['plan']['workstreams']
+    from .long_runs import current
+    stage = current(state)
+    eligible = set(stage['lanes']) if stage else set(deps)
     merged = {k for k,v in lanes.items() if v['status']=='merged'}
     blocked = {k for k,v in lanes.items() if v['status']=='awaiting_approval'}
     def scope(w):
@@ -28,7 +31,9 @@ def schedule(state, deps):
         files = scope(w)
         conflicts = [owner for owner, paths in reserved.items() if paths & files]
         if key in blocked:
-            waits[key] = dict(reason='等待接管', owners=[key])
+            waits[key] = dict(reason=lanes[key].get('supervisor_wait') or '等待接管', owners=[key])
+        elif key not in eligible:
+            waits[key] = dict(reason='等待里程碑', owners=[])
         elif deps[key]-merged:
             waits[key] = dict(reason='等待依赖', owners=sorted(deps[key]-merged))
         elif conflicts:
@@ -54,13 +59,20 @@ def install(db):
                   WHERE kind='decision'""")
 
 
-def record(core,run,lane,kind,revision,data):
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS arbitration_unique ON recovery_log(
+        run,json_extract(data,'$.conflict_id'),json_extract(data,'$.acceptance_digest'))
+        WHERE kind='arbitration_decision'""")
+
+
+def record(core,run,lane,kind,revision,data,*,db=None):
+    if db is None:
+        with core.db() as connection:
+            return record(core,run,lane,kind,revision,data,db=connection)
     obj=dict(lane=lane,kind=kind,revision=revision,**data)
-    with core.db() as db:
-        db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
-                   (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
-        db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
-                   (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
+    db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
+               (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
+    db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
+               (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
 
 
 def history(core,run):
@@ -138,10 +150,27 @@ def repairable_review(reviews, enabled):
 
 
 def review(core,state,changes,tests):
+    from uuid import uuid4
+    started = time.monotonic()
+    metrics = dict(run_id=state['run_id'], lane=state['lane']['id'], revision=None,
+                   attempt_id=uuid4().hex, total=0, hits=0, misses=0, queue_ms=0,
+                   failed=True, chunks=[])
+    try:
+        result = _review(core,state,changes,tests,metrics)
+        metrics['failed'] = False
+        return result
+    finally:
+        metrics['wall_ms'] = round((time.monotonic()-started)*1000, 3)
+        core.emit(state['run_id'], 'review.metrics', metrics)
+
+
+def _review(core,state,changes,tests,metrics):
+    from . import review_cache as cache, chat_models
     run, lane=state['run_id'],state['lane']['id']
     spec=contract(state)
     version=digest(spec)
     revision=digest([version,changes,tests['parent']])
+    metrics['revision'] = revision
     if not spec['tasks']:
         raise ValueError('缺少任务契约')
     if any(d['file_path'] not in spec['files'] for d in changes):
@@ -197,40 +226,64 @@ def review(core,state,changes,tests):
         )
         record(core, run, lane, 'review', revision, evidence)
         return revision
-    review_key = digest([revision, shared, 'review-v4'])
-    prior_reviews = [e for e in all_history if e['lane'] == lane and e['kind'] == 'review' and e.get('outcome') == 'rejected'][-2:]
-    if prior_reviews:
-        shared['prior_review_summary'] = [
-            dict(
-                files=e.get('files', []),
-                issues=[
-                    dict(owner=r.get('owner'), file=r.get('file'), rule_ids=r.get('rule_ids') or [],
-                         reason=str(r.get('reason') or '')[:300])
-                    for r in (e.get('reviews') or []) if not r.get('passed')
-                ][:5],
-            )
-            for e in prior_reviews
-        ]
-    prior = next((e for e in reversed(all_history)
-                  if e['lane'] == lane and e['kind'] == 'review'
-                  and e.get('review_key') == review_key), None)
-    reviews = []
-    for index, chunk in enumerate(chunks or [None]):
-        if prior:
-            data = prior['reviews'][index]
-        else:
-            data=review_chunk(core, run, lane, revision, index,
-                '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
+    prompt = ('你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
                 '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。'
                 '通用约束：(1) 退回必须引用 contract.policy 中真实存在的条款编号（填入 rule_ids 数组）及具体代码位置；'
                 '(2) 若 shared.readonly_files 存在冻结验收场景，交互元素 ID、操作顺序与断言文案以冻结场景为唯一事实依据，'
-                '禁止提出与冻结场景冲突或与 shared.prior_review_summary 自相矛盾的要求；'
-                '(3) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
-                '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
-                dict(contract=spec,change=chunk,planned_tests=spec['tests'],shared=shared),
-                lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
+                '禁止提出与冻结场景冲突的要求；'
+                '(3) 只能依据当前分片 change.code 中实际存在的代码证据作出阻断，严禁仅凭推测或历史问题退回；'
+                '(4) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
+                '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。')
+    provider = chat_models.provider('review', core.provider)
+    reviewer = cache.identity(provider)
+    acceptance = state['options'].get('acceptance_digest')
+    # Legacy whole-review mode carries the previous rejection into a revised draft.
+    # Keep history out of the P0 per-chunk cache and bind it to the same contract and base.
+    optimize = cache.enabled() and bool(getattr(provider, 'model', ''))
+    if not optimize:
+        previous = next((e for e in reversed(all_history)
+                         if e['lane'] == lane and e['kind'] == 'review'
+                         and e.get('parent') == tests['parent'] and e.get('contract_hash') == version
+                         and e.get('revision') != revision), None)
+        if previous and previous.get('outcome') == 'rejected':
+            shared['prior_review_summary'] = [
+                dict(file=item.get('file'), reason=str(item.get('reason', ''))[:300])
+                for item in previous['reviews'] if not item.get('passed')][:6]
+    review_key = digest([revision, shared,
+                         'review-v6', reviewer, prompt, acceptance])
+    prior = None if optimize else next((e for e in reversed(all_history)
+                  if e['lane'] == lane and e['kind'] == 'review'
+                  and e.get('review_key') == review_key), None)
+    cached = cache.index(all_history, lane) if optimize and not static_findings else {}
+    deps = cache.dependencies(changes, tests['parent'], shared)
+    payloads = [dict(contract=spec, change=c, planned_tests=spec['tests'], shared=shared)
+                for c in chunks or [None]]
+    keys = [cache.chunk_key(p, reviewer, prompt, acceptance, deps.get((p['change'] or {}).get('path')))
+            for p in payloads]
+    jobs = [i for i,k in enumerate(keys) if not prior and k not in cached]
+    metrics.update(total=len(keys), hits=len(keys)-len(jobs), misses=len(jobs),
+                   chunks=[dict(index=i, hit=i not in jobs) for i in range(len(keys))])
+    usage = [[] for _ in keys]
+    def request(i):
+        return review_chunk(core, run, lane, revision, i, prompt, payloads[i], usage[i].append)
+    try:
+        results = cache.execute(provider, jobs, metrics, request)
+    finally:
+        for entries in usage:
+            for u in entries:
+                core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u))
+    reviews = []
+    for index, chunk in enumerate(chunks or [None]):
+        source = None
+        if prior:
+            source, data = prior['seq'], prior['reviews'][index]
+        elif keys[index] in cached:
+            source, data = cached[keys[index]]
+        else:
+            data = results[index]
         if not isinstance(data,dict) or type(data.get('passed')) is not bool or data.get('risk') not in ('normal','high') or not str(data.get('reason') or '').strip():
             raise ValueError('独立审查结果无效')
+        data = dict(data, chunk_key=keys[index], source_seq=source, index=index)
         raw_rule_ids = data.get('rule_ids')
         if isinstance(raw_rule_ids, list):
             data = dict(data, rule_ids=[str(x).strip() for x in raw_rule_ids if str(x).strip()][:10])

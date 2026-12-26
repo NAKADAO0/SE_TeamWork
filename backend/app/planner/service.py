@@ -247,7 +247,12 @@ def generate(
         trace.latency_ms = int((time.time() - started) * 1000)
         return GenerationResult("failed", issues=[PlanIssue("E900", "error", str(e))], trace=trace)
 
-    live = provider.name == "live_llm"
+    generation_mode = (
+        provider.name
+        if provider.name in ("live_llm", "offline_rule", "fixture_replay", "curated_example")
+        else "live_llm"
+    )
+    live = generation_mode == "live_llm"
 
     # Studio 单独传递本轮蓝图，独立规划调用仍可从规格读取。
     design = (proposal_handoff or {}).get("detailed_design") or spec.get("detailed_design")
@@ -264,6 +269,31 @@ def generate(
             item["path"]: item.get("role", "") for item in layout
             if isinstance(item, dict) and isinstance(item.get("path"), str)
         }
+        # 兼容项目严格规则契约中显式声明的 owned_files，避免与 repo_layout 轻微命名差异互锁。
+        handoff_rules = (proposal_handoff or {}).get("project_rules") or spec.get("project_rules") or {}
+        if isinstance(handoff_rules, dict):
+            strict_ws = (
+                ((handoff_rules.get("structured") or {}).get("workstreams"))
+                or (((handoff_rules.get("strict_contract") or {}).get("contract") or {}).get("workstreams"))
+                or []
+            )
+            for ws in strict_ws:
+                if not isinstance(ws, dict):
+                    continue
+                for rel in (ws.get("owned_files") or []):
+                    if not isinstance(rel, str) or not rel.strip():
+                        continue
+                    norm = rel.strip().replace("\\", "/")
+                    allowed_files.add(norm)
+                    if norm not in file_roles:
+                        if norm.startswith("tests/"):
+                            file_roles[norm] = "test"
+                        elif norm.startswith("static/"):
+                            file_roles[norm] = "frontend"
+                        elif norm.startswith("docs/"):
+                            file_roles[norm] = "docs"
+                        else:
+                            file_roles[norm] = "backend"
 
     def inspect_output(output):
         payload, parse_issue = _parse(output)
@@ -271,7 +301,7 @@ def generate(
             return None, [parse_issue]
         if not isinstance(payload, dict):
             return None, [PlanIssue("E001", "error", "规划输出的顶层须为 JSON 对象。")]
-        plan = envelope(payload, spec, template, config, provider.name, trace.trace_id)
+        plan = envelope(payload, spec, template, config, generation_mode, trace.trace_id)
         if windows and proposal_handoff and all(
                 isinstance(t, dict) for t in plan['tasks']):
             from ...chat_mode import chat_enabled

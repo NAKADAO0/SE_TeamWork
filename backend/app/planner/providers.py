@@ -10,6 +10,7 @@ from contextvars import ContextVar
 import re
 import shutil
 import subprocess
+from .cli_runner import supervised
 import tempfile
 import threading
 import urllib.error
@@ -104,12 +105,14 @@ class HttpProvider:
         provider_name = os.environ.get("LLM_PROVIDER", "").strip().lower()
         if provider_name == "opencode":
             return OpenCodeProvider.from_env()
+        if provider_name == "codex":
+            return CodexProvider.from_env()
         if provider_name in ("claude", "claude-code"):
             return ClaudeCodeProvider.from_env()
         if provider_name == "agy":
             return AgyProvider.from_env()
         if provider_name not in ("", "deepseek", "openai", "http"):
-            raise ProviderError(f"不支持的 LLM_PROVIDER：{provider_name}（可选 deepseek、opencode、agy 或 claude）")
+            raise ProviderError(f"不支持的 LLM_PROVIDER：{provider_name}（可选 deepseek、opencode、agy、claude 或 codex）")
         base = os.environ.get("PM_BASE_URL", "")
         key = os.environ.get("PM_API_KEY", "")
         model = os.environ.get("PM_MODEL", "")
@@ -391,6 +394,90 @@ class OpenCodeProvider:
         return text
 
 
+def resolve_codex_bin(binary=None):
+    target = binary or os.getenv("CODEX_BIN")
+    if not target or target == "codex":
+        target = "codex.exe" if os.name == "nt" else "codex"
+    return shutil.which(target)
+
+
+class CodexProvider:
+    """Non-interactive model calls in a disposable read-only workspace."""
+    name = "codex"
+
+    def __init__(self, model, bin_path, timeout, effort="low"):
+        self.model = model
+        self.bin_path = bin_path
+        self.timeout = max(30, int(timeout))
+        self.effort = effort
+        self.last_usage = None
+
+    @classmethod
+    def from_env(cls):
+        binary = resolve_codex_bin()
+        if not binary:
+            raise ProviderError("未找到 Codex CLI，请配置 CODEX_BIN")
+        return cls(os.getenv("CODEX_MODEL", ""), binary, _env_int("CODEX_TIMEOUT", 480),
+                   os.getenv("CODEX_EFFORT", "low"))
+
+    def complete(self, messages, **kwargs):
+        self.last_usage = None
+        debug_dir = kwargs.get("debug_workspace")
+        cmd = [self.bin_path, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
+               "--skip-git-repo-check", "--sandbox"]
+        env = None
+        if debug_dir:
+            cmd += ["workspace-write", "--json", "-c", "sandbox_workspace_write.network_access=false",
+                    "-c", "sandbox_workspace_write.exclude_tmpdir_env_var=true",
+                    "-c", "sandbox_workspace_write.exclude_slash_tmp=true"]
+            if os.name == "nt":
+                cmd += ["-c", 'windows.sandbox="unelevated"']
+            keep = {"PATH", "PATHEXT", "SYSTEMROOT", "WINDIR", "COMSPEC", "TEMP", "TMP",
+                    "HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES",
+                    "PROGRAMFILES(X86)", "CODEX_HOME", "LANG", "SYSTEMDRIVE", "USERNAME"}
+            # Transport belongs to the host CLI. Do not pass proxy settings to project commands.
+            keep.update({"HTTPS_PROXY", "HTTP_PROXY", "WSS_PROXY", "NO_PROXY"})
+            cmd += ["-c", 'shell_environment_policy.exclude=["*PROXY","*proxy"]']
+            env = {k: v for k, v in os.environ.items() if k.upper() in keep}
+        else:
+            cmd += ["read-only", "-c", "features.shell_tool=false"]
+        if self.model:
+            cmd += ["--model", self.model]
+        if self.effort:
+            cmd += ["-c", "model_reasoning_effort=" + json.dumps(self.effort)]
+        try:
+            with tempfile.TemporaryDirectory(prefix="studio-codex-") as cwd:
+                output = os.path.join(cwd, "answer.txt")
+                prompt = ("\n\n".join(str(m["content"]) for m in messages) if debug_dir
+                          else _format_messages_for_opencode(messages))
+                proc = supervised(cmd + ["--output-last-message", output, "-"],
+                                      input=prompt, cwd=debug_dir or cwd, env=env,
+                                      capture_output=True, text=True, encoding="utf-8",
+                                      errors="replace", timeout=self.timeout)
+                self.debug_commands = []
+                if debug_dir:
+                    for line in proc.stdout.splitlines():
+                        try:
+                            event = json.loads(line)
+                        except ValueError:
+                            continue
+                        item = event.get("item") or {}
+                        if event.get("type") == "item.completed" and item.get("type") == "command_execution":
+                            self.debug_commands.append(dict(exit_code=item.get("exit_code")))
+                if proc.returncode or not os.path.isfile(output):
+                    error = next((s for s in reversed(proc.stderr.splitlines()) if "ERROR:" in s), "")
+                    raise ProviderError(f"Codex CLI 调用失败（{proc.returncode}）{error[:220]}")
+                with open(output, encoding="utf-8") as stream:
+                    answer = stream.read().strip()
+                if not answer:
+                    raise ProviderError("Codex CLI 返回空结果")
+                return answer
+        except subprocess.TimeoutExpired as exc:
+            raise ProviderError(f"Codex CLI 调用超时（{self.timeout}s）") from exc
+        except OSError as exc:
+            raise ProviderError(f"Codex CLI 启动失败：{exc}") from exc
+
+
 def resolve_claude_bin(bin_name=None):
     target = (bin_name or os.getenv("CLAUDE_BIN") or "claude").strip()
     return shutil.which(target)
@@ -425,9 +512,10 @@ class ClaudeCodeProvider:
             cmd += ["--effort", self.effort]
         try:
             with tempfile.TemporaryDirectory(prefix="studio-claude-") as cwd:
-                result = subprocess.run(cmd, input=_format_messages_for_opencode(messages),
+                result = supervised(cmd, input=_format_messages_for_opencode(messages),
                                         cwd=cwd, capture_output=True, text=True, encoding="utf-8",
-                                        errors="replace", timeout=self.timeout)
+                                        errors="replace", timeout=self.timeout, cancel=kwargs.get("cancel"),
+                                        env=kwargs.get("cli_env"))
         except subprocess.TimeoutExpired as exc:
             raise ProviderError(f"Claude Code 调用超时（{self.timeout}s）") from exc
         except OSError as exc:

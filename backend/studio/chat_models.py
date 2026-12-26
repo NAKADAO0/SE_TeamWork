@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from ..app.planner.providers import (
-    HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, OfflineProvider, ReplayProvider,
+    HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, CodexProvider, resolve_codex_bin, OfflineProvider, ReplayProvider,
     resolve_opencode_bin, resolve_agy_bin, chat_factory,
 )
 from ..app.planner.models import ProviderError
@@ -32,6 +32,8 @@ def _catalog():
 
 def profiles():
     choices = set(_catalog()) - {'environment'}
+    if resolve_codex_bin():
+        choices.add("codex")
     if resolve_claude_bin():
         choices.add("claude")
     if resolve_agy_bin():
@@ -40,10 +42,16 @@ def profiles():
 
 
 def _route(profile, selector=''):
-    if profile == 'environment' or (profile in ('agy', 'claude') and profile not in _catalog()):
+    if profile == 'environment' or (profile in ('agy', 'claude', 'codex') and profile not in _catalog()):
         env_provider = os.getenv('LLM_PROVIDER', '').strip().lower() if profile == 'environment' else profile
         native = env_provider in ('opencode', 'agy')
-        if env_provider in ('claude', 'claude-code'):
+        if env_provider == 'codex':
+            item = dict(executor='native', model=os.getenv('CODEX_MODEL') or '', endpoint='',
+                        binary=os.getenv('CODEX_BIN') or 'codex',
+                        isolated=os.getenv('WF_CHAT_NATIVE_ISOLATED', '1') == '1',
+                        timeout=int(os.getenv('CODEX_TIMEOUT') or 480),
+                        max_tokens=int(os.getenv('PM_MAX_TOKENS') or 8192))
+        elif env_provider in ('claude', 'claude-code'):
             item = dict(executor='native', model=os.getenv('CLAUDE_MODEL') or '', endpoint='',
                         binary=os.getenv('CLAUDE_BIN') or 'claude',
                         isolated=os.getenv('WF_CHAT_NATIVE_ISOLATED', '1') == '1',
@@ -188,6 +196,12 @@ def _is_agy_binary(binary: str) -> bool:
 def _build(route, factory):
     if route['executor'] == 'native':
         binary = route.get('binary', '')
+        if os.path.basename(binary).lower() in ('codex', 'codex.exe', 'codex.cmd') or (
+                os.getenv('CODEX_BIN') and binary == os.getenv('CODEX_BIN')):
+            executable = resolve_codex_bin(binary)
+            if not route['isolated'] or not executable:
+                raise Blocked('profile_unavailable')
+            return CodexProvider(route['model'], executable, route['timeout'], os.getenv('CODEX_EFFORT', 'low'))
         if os.path.basename(binary).lower() in ('claude', 'claude.exe', 'claude.cmd') or (
                 os.getenv('CLAUDE_BIN') and binary == os.getenv('CLAUDE_BIN')):
             executable = resolve_claude_bin(binary)
@@ -229,7 +243,7 @@ class Metered:
         if self.window:
             injected = self.window.provider
         route = _resolve(self.config, node, selector)
-        if isinstance(injected, (HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider)):
+        if isinstance(injected, (HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, CodexProvider)):
             injected = None
         self.backend = injected or _build(route, factory)
         self.name = getattr(self.backend, 'name', 'live_llm')
@@ -252,7 +266,7 @@ class Metered:
         if isinstance(self.backend, HttpProvider):
             self.backend.max_tokens = output
             kwargs.setdefault('json_object', True)
-        elif isinstance(self.backend, (OpenCodeProvider, AgyProvider, ClaudeCodeProvider)):
+        elif isinstance(self.backend, (OpenCodeProvider, AgyProvider, ClaudeCodeProvider, CodexProvider)):
             kwargs.pop('json_object', None)
         if self.window:
             self.window.reserve('calls')

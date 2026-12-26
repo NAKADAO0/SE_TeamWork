@@ -458,7 +458,8 @@ internal class Program {
         box.commit('base')
         paths = ['app/audit.py', 'app/auth.py', 'app/routers/auth.py']
         design = dict(
-            target_stack=dict(backend='fastapi', test_command='python -m pytest -q'),
+            # FastAPI generates one file per request. Exercise the milestone batch path.
+            target_stack=dict(backend='python', test_command='python -m pytest -q'),
             repo_layout=[dict(path=p, role='backend') for p in paths],
             api_contracts=[],
             db_ddl=[],
@@ -467,7 +468,7 @@ internal class Program {
         state = dict(
             run_id='RUN-FILL-MISSING',
             design=design,
-            options=dict(recovery=True, qa_budget=3, baseline=dict(files={})),
+            options=dict(recovery=True, milestones=[dict(id="M1")], baseline=dict(files={})),
             constraints=[],
             context={},
             feedback=None,

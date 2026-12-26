@@ -11,13 +11,13 @@ from contextlib import closing
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import field_validator, BaseModel, Field, ValidationError
 
 from .execution_core import ExecutionCore
 from .sandbox import verification_command, PreviewManager
 from .documents import _load_plan_bundle
 from .release import approved_commit, candidate_archive
-from . import storage, chat_models, chat_guard
+from . import storage, chat_models, chat_guard, arbitration
 
 _init_lock = threading.Lock()
 
@@ -132,6 +132,14 @@ class Milestone(BaseModel):
 
 
 class ExecuteBody(BaseModel):
+    lane_config: dict[str, dict] = Field(default_factory=dict)
+
+    @field_validator("lane_config")
+    @classmethod
+    def validate_lanes(cls, value):
+        from .coding_worker import validate_lane
+        return {lane: validate_lane(lane, config) for lane, config in value.items()}
+
     milestones: list[Milestone] | None = None
     run_budget: dict[str,int] | None = None
     flow_digest: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
@@ -154,6 +162,10 @@ class QuickApproveBody(BaseModel):
 
 
 class LaneSettings(BaseModel):
+    coding_worker: str | None = None
+    max_local_repairs: int = Field(default=3, strict=True, ge=0, le=3)
+    lane_timeout_s: int = Field(default=1200, strict=True, ge=1, le=1200)
+
     token_budget: int = Field(default=16000, ge=256, le=16000)
     max_retries: int = Field(default=2, ge=0, le=5)
     timeout: int = Field(default=60, ge=1, le=300)
@@ -169,8 +181,13 @@ def sandbox_options(state, plan, options):
     if 'token_budget' not in config.get('BP-PARSE', {}) and options.get('token_budget') == 4000:
         options['token_budget'] = 16000
     options.update(DispatchSettings.model_validate(config.get('BP-FANOUT', {})).model_dump())
-    options['lane_config'] = {w['id']: LaneSettings.model_validate(config[w['id']]).model_dump(exclude_unset=True)
-                              for w in plan['workstreams'] if w['id'] in config}
+    from .coding_worker import validate_lane
+    lanes = options.setdefault('lane_config', {})
+    for w in plan['workstreams']:
+        key = w['id']
+        if key in config or key in lanes:
+            stored = LaneSettings.model_validate(config.get(key, {})).model_dump(exclude_unset=True)
+            lanes[key] = validate_lane(key, {**stored, **lanes.get(key, {})})
     if state.get('repository') and not state.get('iteration'):
         from .chat_delivery import iteration_for
         try:
@@ -180,6 +197,42 @@ def sandbox_options(state, plan, options):
     elif state.get('iteration'):
         options['iteration'] = state['iteration']
     return options
+
+
+def _design_with_owned_files(state):
+    """Merge strict project_rules owned_files into repo_layout for validation/execution."""
+    design = state.get('detailed_design') or {}
+    layout = list(design.get('repo_layout') or [])
+    known = {item.get('path') for item in layout if isinstance(item, dict) and isinstance(item.get('path'), str)}
+    rules = state.get('project_rules') or {}
+    ws_list = (
+        ((rules.get('structured') or {}).get('workstreams'))
+        or (((rules.get('strict_contract') or {}).get('contract') or {}).get('workstreams'))
+        or []
+    )
+    added = []
+    for ws in ws_list:
+        if not isinstance(ws, dict):
+            continue
+        for rel in (ws.get('owned_files') or []):
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            norm = rel.strip().replace('\\', '/')
+            if norm in known:
+                continue
+            known.add(norm)
+            if norm.startswith('tests/'):
+                role = 'test'
+            elif norm.startswith('static/'):
+                role = 'frontend'
+            elif norm.startswith('docs/'):
+                role = 'docs'
+            else:
+                role = 'backend'
+            added.append({'path': norm, 'role': role, 'purpose': f"Synced from project_rules {ws.get('id', '')}"})
+    if not added:
+        return design
+    return dict(design, repo_layout=layout + added)
 
 
 def _diagnose(store, rid, *args, **kwargs):
@@ -203,10 +256,10 @@ def execution_router(store):
         from .codegen.policy import resolve_project_rules
         from .flow import compile_flow
         from .execution_core import android_build_plan
-        design = state['detailed_design']
+        design = _design_with_owned_files(state)
         opts = dict(options or {})
         if not opts.get('project_policy_digest'):
-            opts['project_policy_digest'] = resolve_project_rules(state, plan)['digest']
+            opts['project_policy_digest'] = resolve_project_rules(dict(state, detailed_design=design), plan)['digest']
         if isinstance(cfg, dict) and cfg.get('policies') and not chat_enabled():
             raise HTTPException(422, '分级策略需启用对话工作台')
         try:
@@ -335,6 +388,11 @@ def execution_router(store):
         if not plan:
             raise HTTPException(409, '缺少已确认任务计划')
         from . import contract_gate as cg
+        if state.get('baseline_revision'):
+            rules = state.get('project_rules') or {}
+            if (rules.get('status')!='frozen' or not (rules.get('frozen_by') or {}).get('reviewer')
+                    or rules.get('digest')==state['baseline_revision']['previous_digest']):
+                raise HTTPException(409,'请在新运行中修订基线，由负责人确认并重新冻结')
         doc = (state.get("project_rules") or {}).get("structured")
         reviews = state.get("contract_reviews", {})
         if doc:
@@ -351,7 +409,7 @@ def execution_router(store):
         from . import preflight_repair
         repairs = []
         plan_repaired = False
-        design = state.get('detailed_design', {})
+        design = _design_with_owned_files(state)
         repaired_plan, repairs = _diagnose(store, rid,
             design,
             plan,
@@ -396,7 +454,7 @@ def execution_router(store):
             if tpl_binding.get('template_id'):
                 options['template_id'] = tpl_binding['template_id']
                 options['template_digest'] = tpl_binding.get('template_digest', '')
-            resolved_rules = resolve_project_rules(state, plan)
+            resolved_rules = resolve_project_rules(dict(state, detailed_design=design), plan)
             saved_rules = state.get('project_rules') or {}
             if saved_rules.get('status') == 'frozen' and saved_rules.get('digest') != resolved_rules['digest']:
                 raise HTTPException(409, '验收基准已改变，请创建新版本并重新确认')
@@ -407,7 +465,7 @@ def execution_router(store):
             options['project_policy'] = resolved_rules
             options['project_policy_digest'] = resolved_rules['digest']
             from .acceptance import freeze
-            freeze(state['detailed_design'], plan, options)
+            freeze(design, plan, options)
             if plan_repaired:
                 options['plan_repaired'] = True
             if tpl_binding.get('template_id') and tpl_binding.get('status') != 'frozen':
@@ -429,6 +487,8 @@ def execution_router(store):
             if options.get('milestones'):
                 deps = options.get('flow',{}).get('deps') or engine.validate(state['detailed_design'],plan)
                 compile_stages(state['detailed_design'],plan,deps,options['milestones'],options['baseline']['required'])
+        except arbitration.Blocked as exc:
+            raise HTTPException(409, dict(reason_code='contract_conflict',conflicts=exc.conflicts)) from exc
         except ValueError as exc:
             raise HTTPException(422, '蓝图执行配置不合法：'+str(exc)) from exc
         if not options.get('verify_command'):
@@ -443,7 +503,7 @@ def execution_router(store):
             raise HTTPException(422,str(exc)) from exc
         def work():
             try:
-                result = engine.execute(rid, state['detailed_design'], plan, options)
+                result = engine.execute(rid, design, plan, options)
                 if result.get('status') == 'complete' and body.submit_review:
                     submit_review(rid)
             except Exception as exc:
@@ -491,6 +551,23 @@ def execution_router(store):
         # Prompt and context are bounded and contain no server credential values.
         return dict(state=state, checkpoints=engine.history(rid))
 
+    @router.post('/arbitration-decision')
+    def arbitrate(rid:str, body:dict, request:Request, background:BackgroundTasks):
+        from .iteration_api import require_local
+        require_local(request)
+        if (not chat_enabled() or not request.headers.get('origin')
+                or request.client.host not in ('127.0.0.1','::1','testclient')):
+            raise HTTPException(403,'请在本机工作台裁决')
+        engine = core(rid)
+        try:
+            outcome = engine.hitl(rid,body.get('task_id'),recheck=True,
+                                  checkpoint=body.get('checkpoint'),arbitration_body=body)
+        except ValueError as exc:
+            raise HTTPException(409,str(exc)) from exc
+        if outcome['status']=='ready_to_resume':
+            background.add_task(engine.execute,rid)
+        return outcome
+
     @router.post('/recovery-decision')
     def decide(rid:str, body:dict, request:Request, background:BackgroundTasks):
         import sqlite3
@@ -511,6 +588,67 @@ def execution_router(store):
         if body['approved']:
             background.add_task(engine.execute,rid)
         return dict(approved=body['approved'])
+
+    @router.get('/debug-agent')
+    def list_debug_agent_runs(rid: str, lane: str | None = Query(default=None)):
+        from . import debug_agent
+        engine = core(rid)
+        items = debug_agent.history(engine, rid, lane_id=lane)
+        return dict(run_id=rid, enabled=debug_agent.enabled(), max_rounds=debug_agent.max_rounds(), items=items)
+
+    @router.post('/debug-agent')
+    def trigger_debug_agent(rid: str, body: dict = {}, request: Request = None):
+        from . import debug_agent
+        from .iteration_api import require_local
+        if request is not None:
+            require_local(request)
+        engine = core(rid)
+        lane_id = str(body.get('lane') or '').strip() or None
+        dry_run = bool(body.get('dry_run', False))
+        timeout = body.get('timeout')
+        try:
+            ctx = debug_agent.collect_run_error_context(engine, rid, lane_id=lane_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        error_detail = str(body.get('error_detail') or ctx['error_detail'] or '').strip()
+        if not error_detail:
+            raise HTTPException(409, '当前运行没有可诊断的错误信息，可通过 error_detail 手动传入')
+        allowed_files = body.get('allowed_files')
+        if not isinstance(allowed_files, list):
+            allowed_files = ctx['allowed_files']
+        allowed_files = sorted(set(allowed_files) & set(ctx['allowed_files']))
+        ws = engine.workspace(rid)
+        target_lane = ctx['lane_id']
+        from . import recovery
+        events = recovery.history(engine,rid)
+        lanes = {e['lane'] for e in events}
+        if any(arbitration.pending(events, key) for key in lanes):
+            raise HTTPException(409,'契约冲突等待裁决，禁止手动修复')
+        if recovery.classify(ctx.get('error_detail') or '')[0] in ('billing','contract') or '高风险操作等待用户审批' in str(ctx.get('error_detail')):
+            raise HTTPException(409,'请先处理计费、契约或审批问题')
+        workdir = ws.root
+        if target_lane and target_lane != 'integration':
+            try:
+                wt = ws.worktree(target_lane)
+                if wt and Path(wt.root).is_dir():
+                    workdir = wt.root
+            except Exception:
+                workdir = ws.root
+        result = debug_agent.run_debug_agent(
+            core=engine,
+            run_id=rid,
+            workdir=workdir,
+            stage=str(body.get('stage') or ctx['stage']),
+            lane_id=target_lane,
+            error_detail=error_detail,
+            allowed_files=allowed_files,
+            protected_files=ctx['protected_files'],
+            extra_context=ctx['extra_context'],
+            timeout=int(timeout) if timeout else None,
+            dry_run=dry_run,
+            verify_command=str(body['verify_command']) if body.get('verify_command') else None,
+        )
+        return result
 
     @router.get('/orchestration-stream')
     async def stream(rid: str, request: Request, after: int = Query(default=0, ge=0)):

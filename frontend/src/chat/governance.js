@@ -22,7 +22,7 @@ export function models(config, profiles, primary) {
     <label><input type="checkbox" name="strict_cost" ${budget.strict_cost ? "checked" : ""}> 仅允许可核算费用的模型</label>
     <small>缓存命中 ${h(settled.cached_tokens || 0)} Token · ${config.estimated ? "含估算值" : "按上报量结算"} · 未知用量 ${h(config.unknown || 0)}</small>
     ${config.frozen ? "<p>实际用量超过预占，调用已冻结。</p>" : ""}
-    <h3>按节点选择模型</h3><small>environment 沿用仓库配置。agy 使用 Antigravity CLI，claude 使用 Claude Code 本机配置。保存后重新绑定指纹。</small>
+    <h3>按节点选择模型</h3><small>environment 沿用仓库配置。agy 使用 Antigravity CLI，claude 使用 Claude Code，codex 使用 Codex CLI。保存后重新绑定指纹。</small>
     <div class="run-fields">${Object.entries(nodes).map(([k,label]) => `<label>${label}
     <select name="route_${k}">${options(k === "default" ? profiles : ["",...profiles], routes[k] || (k === "default" ? primary : ""))}</select>
     <small>${h(config.fingerprints?.[k]?.slice(0,16))}</small></label>`).join("")}</div>

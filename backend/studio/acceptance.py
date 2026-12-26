@@ -40,10 +40,16 @@ def assets(design):
 
 def standard(design):
     meta, files = assets(design)
+    from .arbitration import parse_tests
+    assertions = list(meta.get('assertions', []))
+    for path, code in files.items():
+        if path.endswith('.py'):
+            assertions.extend(row for row in parse_tests(path, code) if not row.get('unverified'))
+    evidence = {'assertions': assertions} if assertions else {}
     if design.get("engineering_v2"):
         from .blueprint import compile_design
         engineering = compile_design(design)
-        return dict(version=2, required=engineering["required"], profile=engineering["profile"], coverage_floor=None,
+        return dict(**evidence, version=2, required=engineering["required"], profile=engineering["profile"], coverage_floor=None,
                     modes={c["check_id"]:c.get("mode") or "local" for c in engineering["checks"]},
                     allow_skips=False, cases={}, contract=meta.get("contract", []),
                     files={name:fingerprint(content) for name,content in files.items()})
@@ -69,7 +75,7 @@ def standard(design):
         if len(set(mapping.values())) != len(mapping):
             raise ValueError("必测场景不可重复使用同一测试 ID")
         extra["scenarios"] = mapping
-    return dict(**extra, version=1, coverage_floor=80 if design.get("target_stack", {}).get("backend") == "fastapi" else None,
+    return dict(**evidence, **extra, version=1, coverage_floor=80 if design.get("target_stack", {}).get("backend") == "fastapi" else None,
                 allow_skips=False, cases=cases, contract=meta.get("contract", []),
                 files={name: fingerprint(content) for name, content in files.items()})
 
@@ -107,6 +113,15 @@ def freeze(design, plan, options):
             policy[key] = supplied[key]
     options.update(project_policy=dict(policy, status="frozen"), project_policy_digest=policy["digest"],
                    baseline=baseline, acceptance_digest=fingerprint([policy["digest"], threshold, plan]))
+    from .arbitration import preflight
+    preflight(options)
+
+
+def frozen_paths(options):
+    baseline = options.get('baseline') or {}
+    return set(baseline.get('files', {})) | {
+        item['source'] for item in baseline.get('registry', {}).values()
+    }
 
 
 def inspect_files(root, design, options, *, final=True):

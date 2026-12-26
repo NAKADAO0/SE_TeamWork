@@ -168,10 +168,19 @@ python examples/campus-device-reservation/run_live.py --out ..\Lab2\output\DeepS
 
 复原时应复制快照到独立数据库，不要覆盖在用数据库。用 `PLAN_DB` 指向该副本并以空闲端口启动。随后访问 `/frontend/?plan=计划ID&revision=修订号` 重开已确认快照；加 `&stage=flow` 切到执行图谱。
 
-### 在 AGY 与 Claude Code 之间切换
+### 在 Codex CLI、AGY 与 Claude Code 之间切换
 
-仓库根目录的 `.env` 用 `LLM_PROVIDER=claude` 选择本机 Claude Code，用 `LLM_PROVIDER=agy` 选择 Antigravity CLI。修改后重启后端。进程环境变量优先于 `.env`。
+仓库根目录的 `.env` 用 `LLM_PROVIDER=codex` 选择 Codex CLI，用 `LLM_PROVIDER=claude` 选择本机 Claude Code，用 `LLM_PROVIDER=agy` 选择 Antigravity CLI。修改后重启后端。进程环境变量优先于 `.env`。
 
-Chat 的「运行设置 → 按节点选择模型」可为默认路由或单个节点选择 `environment`（沿用仓库配置）、`claude` 或 `agy`。本机 CLI 安装并可发现后才会列出。切换后重新保存已绑定的运行配置，避免沿用旧指纹。
+Chat 的「运行设置 → 按节点选择模型」可为默认路由或单个节点选择 `environment`（沿用仓库配置）、`codex`、`claude` 或 `agy`。本机 CLI 安装并可发现后才会列出。切换后重新保存已绑定的运行配置，避免沿用旧指纹。
+
+Codex CLI 需要先完成本机登录。Windows 下使用 codex.exe，必要时用 CODEX_BIN 指定绝对路径。当前项目的配置如下。
+
+    LLM_PROVIDER=codex
+    CODEX_MODEL=gpt-6-luna
+    CODEX_EFFORT=medium
+    CODEX_TIMEOUT=480
+
+超时单位为秒。普通调用在临时只读目录运行。Codex Debug Agent 提交精确文本补丁，宿主检查可写路径、受保护文件和 Python 语法，再由原流程复检。首次失败即调用，达到修复上限或遇到需要审批的问题时保留阻断。
 
 Claude Code 需要先完成本机登录。可选环境变量包括 `CLAUDE_BIN`、`CLAUDE_MODEL`、`CLAUDE_TIMEOUT`（秒，默认 360）、`CLAUDE_EFFORT`。模型与强度留空时遵循本机 Claude Code 设置，具体模型和服务商由该设置决定。AGY 对应使用 `AGY_BIN`、`AGY_MODEL`、`AGY_TIMEOUT` 和 `AGY_EFFORT`。调用失败时保留错误，不自动切换另一家服务。

@@ -128,7 +128,11 @@ def kill_tree(proc):
 
 def clean_env():
     keys = ('PATH', 'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP', 'COMSPEC', 'PATHEXT', 'LANG')
+    browsers = os.getenv('PLAYWRIGHT_BROWSERS_PATH')
+    if not browsers and os.name == 'nt' and os.getenv('LOCALAPPDATA'):
+        browsers = str(Path(os.environ['LOCALAPPDATA']) / 'ms-playwright')
     return {**{k: os.environ[k] for k in keys if k in os.environ},
+            **({'PLAYWRIGHT_BROWSERS_PATH': browsers} if browsers else {}),
             'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
             'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'GIT_TERMINAL_PROMPT': '0'}
 
@@ -331,7 +335,10 @@ class Sandbox:
                 self.guard.check_path(self.root, name, allowed)
             if name not in allowed or name in seen or not isinstance(content, str) or len(content.encode('utf8')) > 200000:
                 raise ValueError(f"文件不在任务允许范围、重复或过大：{name}")
-            prepared.append((resolve_file(self.root, name), content))
+            dest = resolve_file(self.root, name)
+            if dest.exists() and (not dest.is_file() or dest.stat().st_nlink != 1):
+                raise ValueError("拒绝写入硬链接或非普通文件")
+            prepared.append((dest, content))
             seen.add(name)
         for path, content in prepared:
             path.parent.mkdir(parents=True, exist_ok=True)

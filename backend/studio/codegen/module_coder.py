@@ -97,7 +97,8 @@ def generate(conversation, provider=None, on_usage=lambda _: None):
         except ValidationError as exc:
             if attempt:
                 raise
-            conversation += [dict(role='assistant',content=raw),dict(role='user',content='请修正 JSON 结构并返回完整结果，必须包含 files 和非空 summary。校验错误：'+str(exc))]
+            from .. import diagnostics
+            conversation += [dict(role="assistant", content=raw), diagnostics.format_repair(exc)]
 
 
 def regenerate_files(task, context, constraints, design, feedback, provider, on_usage):
