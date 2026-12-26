@@ -1911,7 +1911,7 @@ class ExecutionCore:
             fixed_by_dbg = False
             try:
                 allowed_dbg = locals().get('allowed') or []
-                protected_dbg = sorted(locals().get('protected') or set())
+                protected_dbg = sorted(set(locals().get('protected') or ()) | set(s['options'].get('baseline', {}).get('files', {})))
                 if allowed_dbg and debug_agent.should_auto_invoke(self, rid, issue.get('lane') or 'integration', 'code', allowed_dbg):
                     dbg = debug_agent.run_debug_agent(
                         core=self,

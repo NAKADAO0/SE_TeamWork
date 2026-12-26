@@ -599,6 +599,7 @@ def execution_router(store):
         allowed_files = body.get('allowed_files')
         if not isinstance(allowed_files, list):
             allowed_files = ctx['allowed_files']
+        allowed_files = sorted(set(allowed_files) & set(ctx['allowed_files']))
         ws = engine.workspace(rid)
         target_lane = ctx['lane_id']
         from . import recovery

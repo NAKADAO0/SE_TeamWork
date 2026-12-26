@@ -31,9 +31,9 @@ def test_codex_route_and_cli(monkeypatch):
         Path(cmd[-2]).write_text("回答", encoding="utf8")
         return CompletedProcess(cmd, 0, "", "")
 
-    with patch("subprocess.run", run):
+    with patch("backend.app.planner.providers.supervised", run):
         assert client.complete([dict(role="user", content="请求")]) == "回答"
-    with patch("subprocess.run", return_value=CompletedProcess([], 1, "", "error")):
+    with patch("backend.app.planner.providers.supervised", return_value=CompletedProcess([], 1, "", "error")):
         with pytest.raises(ProviderError):
             client.complete([])
 
@@ -128,5 +128,5 @@ def test_debug_transport_isolated(tmp_path, monkeypatch):
         assert any(arg.startswith("shell_environment_policy.exclude=") for arg in cmd)
         Path(cmd[-2]).write_text("ok", encoding="utf8")
         return CompletedProcess(cmd, 0, "", "")
-    with patch("subprocess.run", run):
+    with patch("backend.app.planner.providers.supervised", run):
         assert CodexProvider("", "codex", 30).complete([], debug_workspace=str(tmp_path)) == "ok"

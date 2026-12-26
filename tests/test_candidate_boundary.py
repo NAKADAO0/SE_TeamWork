@@ -1,0 +1,28 @@
+import pytest
+from backend.studio.candidate import promote
+from backend.studio.sandbox import Sandbox
+
+
+def test_dirty_and_stale(tmp_path):
+    path = tmp_path/'test_x.py'
+    path.write_text('dirty')
+    snapshot = lambda: {'test_x.py': path.read_text()}
+    before = snapshot()
+    for updated in [{}, {'test_x.py':'pass'}, {'TEST_X.py':'pass'}, {'renamed.py':'pass'}]:
+        with pytest.raises(ValueError):
+            promote(Sandbox(tmp_path), before, updated, list(updated), list(before), snapshot)
+        assert path.read_text() == 'dirty'
+    path.write_text('concurrent')
+    with pytest.raises(ValueError):
+        promote(Sandbox(tmp_path), before, {'test_x.py':'pass'}, list(before), [], snapshot)
+    assert path.read_text() == 'concurrent'
+
+
+def test_link_and_empty(tmp_path):
+    target = tmp_path/'target'
+    target.write_text('original')
+    (tmp_path/'escape').symlink_to(target)
+    for allowed in [[], ['escape']]:
+        with pytest.raises(ValueError):
+            promote(Sandbox(tmp_path), {}, {'escape':'new'}, allowed, [], lambda: {})
+    assert target.read_text() == 'original'

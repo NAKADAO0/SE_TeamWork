@@ -66,11 +66,11 @@ class DebugAgentTests(unittest.TestCase):
             def fake_run(cmd, **kwargs):
                 captured['cmd'] = cmd
                 captured['input'] = kwargs.get('input', '')
-                (root / 'app.py').write_text('def add(a, b):\n    return a + b\n', encoding='utf-8')
+                self.assertNotEqual(Path(kwargs['cwd']), root)
                 return subprocess.CompletedProcess(
                     cmd,
                     0,
-                    stdout='```json\n{"root_cause":"返回了 a-b","fix_summary":"改为 a+b","modified_files":["app.py"],"verification_notes":"py_compile ok","needs_human":false}\n```',
+                    stdout='```json\n{"root_cause":"返回了 a-b","edits":[{"path":"app.py","old":"a - b","new":"a + b"}],"fix_summary":"改为 a+b","modified_files":["app.py"],"verification_notes":"py_compile ok","needs_human":false}\n```',
                     stderr='',
                 )
 
@@ -81,7 +81,7 @@ class DebugAgentTests(unittest.TestCase):
                 return real_run(cmd, **kwargs)
 
             with mock.patch.object(debug_agent, 'resolve_agy_bin', return_value='agy.exe'), \
-                 mock.patch.object(debug_agent.subprocess, 'run', side_effect=selective_run), \
+                 mock.patch.object(debug_agent, 'supervised', side_effect=selective_run), \
                  mock.patch.object(debug_agent.recovery, 'record', side_effect=lambda c, r, l, k, rev, d: c.records.append((r, l, k, rev, d))):
                 res = debug_agent.run_debug_agent(
                     core=core,
@@ -96,7 +96,7 @@ class DebugAgentTests(unittest.TestCase):
 
             self.assertNotIn('-p', captured['cmd'])
             self.assertIn('--mode', captured['cmd'])
-            self.assertIn('accept-edits', captured['cmd'])
+            self.assertIn('plan', captured['cmd'])
             self.assertIn('AssertionError: add(1,2) != 3', captured['input'])
             self.assertEqual(res['status'], 'fixed')
             self.assertTrue(res['fixed'])
@@ -114,12 +114,12 @@ class DebugAgentTests(unittest.TestCase):
 
             def selective_run(cmd, **kwargs):
                 if cmd and cmd[0] == 'agy.exe':
-                    (root / 'test_app.py').write_text('# weakened\n', encoding='utf-8')
-                    return subprocess.CompletedProcess(cmd, 0, stdout='{"root_cause":"x","needs_human":false}', stderr='')
+                    self.assertNotEqual(Path(kwargs['cwd']), root)
+                    return subprocess.CompletedProcess(cmd, 0, stdout='{"root_cause":"x","edits":[{"path":"test_app.py","old":"assert","new":"pass"}],"needs_human":false}', stderr='')
                 return real_run(cmd, **kwargs)
 
             with mock.patch.object(debug_agent, 'resolve_agy_bin', return_value='agy.exe'), \
-                 mock.patch.object(debug_agent.subprocess, 'run', side_effect=selective_run), \
+                 mock.patch.object(debug_agent, 'supervised', side_effect=selective_run), \
                  mock.patch.object(debug_agent.recovery, 'record'):
                 res = debug_agent.run_debug_agent(
                     core=_FakeCore(),
@@ -154,7 +154,7 @@ class DebugAgentTests(unittest.TestCase):
                 return real_run(cmd, **kwargs)
 
             with mock.patch.object(debug_agent, 'resolve_agy_bin', return_value='agy.exe'), \
-                 mock.patch.object(debug_agent.subprocess, 'run', side_effect=selective_run), \
+                 mock.patch.object(debug_agent, 'supervised', side_effect=selective_run), \
                  mock.patch.object(debug_agent.recovery, 'record'):
                 res = debug_agent.run_debug_agent(
                     core=_FakeCore(),
@@ -182,7 +182,7 @@ class DebugAgentTests(unittest.TestCase):
                 return real_run(cmd, **kwargs)
 
             with mock.patch.object(debug_agent, 'resolve_agy_bin', return_value='agy.exe'), \
-                 mock.patch.object(debug_agent.subprocess, 'run', side_effect=selective_run), \
+                 mock.patch.object(debug_agent, 'supervised', side_effect=selective_run), \
                  mock.patch.object(debug_agent.recovery, 'record'):
                 res = debug_agent.run_debug_agent(
                     core=_FakeCore(),

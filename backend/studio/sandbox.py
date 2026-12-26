@@ -330,7 +330,10 @@ class Sandbox:
                 self.guard.check_path(self.root, name, allowed)
             if name not in allowed or name in seen or not isinstance(content, str) or len(content.encode('utf8')) > 200000:
                 raise ValueError(f"文件不在任务允许范围、重复或过大：{name}")
-            prepared.append((resolve_file(self.root, name), content))
+            dest = resolve_file(self.root, name)
+            if dest.exists() and (not dest.is_file() or dest.stat().st_nlink != 1):
+                raise ValueError("拒绝写入硬链接或非普通文件")
+            prepared.append((dest, content))
             seen.add(name)
         for path, content in prepared:
             path.parent.mkdir(parents=True, exist_ok=True)

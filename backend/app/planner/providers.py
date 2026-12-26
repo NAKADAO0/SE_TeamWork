@@ -10,6 +10,7 @@ from contextvars import ContextVar
 import re
 import shutil
 import subprocess
+from .cli_runner import supervised
 import tempfile
 import threading
 import urllib.error
@@ -449,7 +450,7 @@ class CodexProvider:
                 output = os.path.join(cwd, "answer.txt")
                 prompt = ("\n\n".join(str(m["content"]) for m in messages) if debug_dir
                           else _format_messages_for_opencode(messages))
-                proc = subprocess.run(cmd + ["--output-last-message", output, "-"],
+                proc = supervised(cmd + ["--output-last-message", output, "-"],
                                       input=prompt, cwd=debug_dir or cwd, env=env,
                                       capture_output=True, text=True, encoding="utf-8",
                                       errors="replace", timeout=self.timeout)
@@ -511,7 +512,7 @@ class ClaudeCodeProvider:
             cmd += ["--effort", self.effort]
         try:
             with tempfile.TemporaryDirectory(prefix="studio-claude-") as cwd:
-                result = subprocess.run(cmd, input=_format_messages_for_opencode(messages),
+                result = supervised(cmd, input=_format_messages_for_opencode(messages),
                                         cwd=cwd, capture_output=True, text=True, encoding="utf-8",
                                         errors="replace", timeout=self.timeout)
         except subprocess.TimeoutExpired as exc:
