@@ -11,7 +11,7 @@ from pathlib import Path
 
 from ..app.planner.cli_runner import RecoverableHang, run_cli
 from ..app.planner.providers import ClaudeCodeProvider, resolve_claude_bin
-from . import recovery, repair_router
+from . import long_runs, recovery, repair_router
 from .acceptance import fingerprint, frozen_paths
 from .candidate import promote, verify_tree
 from .iterations import writable
@@ -29,22 +29,30 @@ def validate_lane(lane, config):
 
 
 def isolation_available():
-    if sys.platform != "darwin" or Path(sys.prefix).resolve() == Path("/"):
+    if sys.platform not in ("darwin", "win32") or Path(sys.prefix).resolve() == Path("/"):
         return False
     probe = """
 import sys
 for name, mode in [('forbidden','w'), (sys.argv[1], 'r')]:
     try:
         open(name, mode)
-    except PermissionError:
+    except OSError as exc:
+        if exc.errno not in ((13, 30, 1) if mode == "w" else (13, 1, 2)):
+            raise
         continue
     raise RuntimeError('isolation unavailable')
 print('restricted')
 """
     with tempfile.TemporaryDirectory() as root, tempfile.NamedTemporaryFile() as canary:
-        result = run_cli(
-            ["-c", probe, canary.name], root, {"isolated": True, "timeout": 5}
-        )
+        outside = Path(canary.name)
+        if sys.platform == "win32":
+            outside = Path("/mnt") / outside.drive[0].lower() / Path(*outside.parts[1:])
+        try:
+            result = run_cli(
+                ["-c", probe, outside.as_posix()], root, {"isolated": True, "timeout": 15}
+            )
+        except OSError:
+            return False
         return (
             result["reason"] == "exit"
             and result["exit_code"] == 0
@@ -247,14 +255,15 @@ def generate(core, s, box):
         with tempfile.TemporaryDirectory(prefix="wp2-") as tmp:
             root = Path(tmp)
 
-            def invoke(args, stdin=b""):
+            def invoke(args, stdin=b"", *, test=False):
                 left = deadline - time.time()
                 if left <= 0:
                     raise ValueError("budget")
                 response = run_cli(
                     args,
                     root,
-                    {"timeout": left, "input": stdin, "isolated": True},
+                    {"timeout": left, "input": stdin, "isolated": True,
+                     "test_data": test},
                     cancel=cancelled,
                 )
                 if response["reason"] == "hung" and not (
@@ -322,7 +331,7 @@ def generate(core, s, box):
                 for name, value in files.items():
                     path = resolve_file(root, name)
                     path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text(value, encoding="utf8")
+                    path.write_bytes(value.encode("utf8"))
                 for kind, *paths in commands:
                     args = {
                         "compile": [
@@ -339,7 +348,7 @@ def generate(core, s, box):
                         ],
                         "ruff": ["-m", "ruff", "check", "--no-cache"],
                     }[kind]
-                    check = invoke(args + paths)
+                    check = invoke(args + paths, test=kind == "pytest")
                     checks.append(
                         {
                             "kind": kind,
@@ -368,6 +377,10 @@ def generate(core, s, box):
                 changed_paths=changed,
                 content_digest=fingerprint(sources(box, s)),
             )
+    except long_runs.Exhausted:
+        if claimed:
+            repair_router.finish(core, key, {"error": "budget", "worker_result": {"status": "blocked"}})
+        raise
     except Exception as exc:  # noqa: BLE001 - after claiming a job every failure must block fallback
         category = str(exc)
         if category not in {
@@ -407,8 +420,11 @@ def generate(core, s, box):
 def request_files(core,rid,req,model,script,invoke,cancelled):
     """One tool-free P3 model call. Callers own the budget and candidate."""
     if model:
+        from .execution_limits import Resilient, active
         model.timeout = req["remaining_s"]
-        raw = model.complete(
+        limits = active.get()
+        client = Resilient(model, limits, "worker", deadline=time.monotonic()+model.timeout) if limits else model
+        raw = client.complete(
             [
                 {
                     "role": "user",
@@ -422,6 +438,11 @@ def request_files(core,rid,req,model,script,invoke,cancelled):
                 if k.upper()
                 in {
                     "PATH",
+                    "SYSTEMROOT",
+                    "WINDIR",
+                    "USERPROFILE",
+                    "TEMP",
+                    "TMP",
                     "HOME",
                     "LANG",
                     "TMPDIR",

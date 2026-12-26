@@ -227,6 +227,15 @@ def _build(route, factory):
 
 
 def provider(node, injected=None, *, selector='', factory=None, repair=False):
+    from .execution_limits import active, Resilient
+    if isinstance(injected, Resilient):
+        return injected
+    backend = _provider(node, injected, selector, factory, repair)
+    limits = active.get()
+    return Resilient(backend, limits, node) if limits else backend
+
+
+def _provider(node, injected, selector, factory, repair):
     context = _active.get()
     if not context:
         return injected or (factory or HttpProvider.from_env)()

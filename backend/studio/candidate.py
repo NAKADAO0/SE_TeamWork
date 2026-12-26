@@ -13,7 +13,7 @@ def canonical(name):
     return unicodedata.normalize("NFD", name).casefold()
 
 
-def promote(box, original, updated, allowed, protected, snapshot):
+def promote(box, original, updated, allowed, protected, snapshot, *, source="worker"):
     changed = sorted(
         k for k in original.keys() | updated.keys() if original.get(k) != updated.get(k)
     )
@@ -39,7 +39,7 @@ def promote(box, original, updated, allowed, protected, snapshot):
         raise BoundaryError("stale candidate")
     if changed:
         box.write_files(
-            [{"path": p, "content": updated[p]} for p in changed], sorted(allowed)
+            [{"path": p, "content": updated[p]} for p in changed], sorted(allowed), source=source
         )
     return changed
 

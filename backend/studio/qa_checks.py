@@ -487,12 +487,18 @@ def repair(engine, state, root, issues, *, candidate_files=None):
             return lane, batch, [], [], str(exc)[:500]
 
     def guard():
-        if root.git('rev-parse','HEAD') != sha or root.git('status','--porcelain'):
+        dirty = [
+            line for line in root.git('status', '--porcelain').splitlines()
+            if line.strip() and not line[3:].strip().startswith('.coverage')
+        ]
+        if root.git('rev-parse','HEAD') != sha or dirty:
             raise ValueError('工作区已变化，停止写入')
 
     guard()
     with ThreadPoolExecutor(max_workers=max(1, min(4, options.get('flow',{}).get('parallelism',1)))) as pool:
-        patches = list(pool.map(propose, groups.items()))
+        from contextvars import copy_context
+        futures = [pool.submit(copy_context().run, propose, item) for item in groups.items()]
+        patches = [future.result() for future in futures]
     for lane, batch, paths, edits, summary in patches:
         commit = None
         files = []
@@ -502,6 +508,7 @@ def repair(engine, state, root, issues, *, candidate_files=None):
                 raise ValueError(summary or '模型没有提供修复方案')
             from .recovery import approve_patch
             approve_patch(engine,state,root,paths,edits,batch)
+            guard()
             files = apply_edits(root, paths, edits)
             root.git('add','--',*files)
             root.git('commit','-m','QA '+lane+' '+','.join(q['id'] for q in batch),'--',*files)

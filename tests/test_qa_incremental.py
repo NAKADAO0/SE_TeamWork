@@ -173,3 +173,26 @@ def test_browser_review_after_merge_preserves_other_tests(tmp_path, monkeypatch)
     assert name in options["browser_checks"] and "deferred_ui" not in options
     assert not root.git("status", "--porcelain")
     db.close()
+
+
+def test_qa_repair_budget_is_scoped_to_criterion(monkeypatch):
+    from backend.studio import debug_agent
+    from backend.studio.execution_limits import active
+    from types import SimpleNamespace
+    calls = []
+    class Limits:
+        def call(self, *args):
+            calls.append(args)
+            raise RuntimeError("stop before model")
+    token = active.set(Limits())
+    try:
+        import tempfile
+        import pytest
+        with tempfile.TemporaryDirectory() as tmp:
+            with pytest.raises(RuntimeError, match="stop before model"):
+                debug_agent.run_debug_agent(core=None, run_id="r", workdir=tmp, stage="qa_contract",
+                    lane_id="WP1", error_detail="failure", allowed_files=["tests/test_auth.py"],
+                    budget_scope="FLOW-02.1")
+        assert calls == [(("debug", "WP1:qa_contract:tests/test_auth.py:FLOW-02.1"),)]
+    finally:
+        active.reset(token)

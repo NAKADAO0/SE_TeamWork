@@ -549,7 +549,7 @@ async function submit() {
   if (!note || !mode) return;
   if (mode === "create") {
     const chosenTemplate = $("template-picker")?.value || "";
-    const payload = { source: note, roundtable: true, coordinated: true, attachments, ...runSettings.payload() };
+    const payload = { source: note, turbo: document.getElementById("studio-turbo")?.checked ?? true, roundtable: true, coordinated: true, attachments, ...runSettings.payload() };
     if (chosenTemplate) payload.template_id = chosenTemplate;
     const r = await api("/studio/runs", payload);
     const path = directory;
@@ -1023,7 +1023,18 @@ const commands = {
   },
   execute: () => {
     if (active?.dirty) throw Error("请先保存或放弃 Agent 编排草稿");
-    return api(data.path + "/orchestration-execute", { submit_review: false, flow_digest: active?.digest });
+    const stop = data.execution?.budget_stop;
+    const caps = data.execution?.execution_limits?.caps;
+    let execution_limits;
+    if (stop && caps && Object.hasOwn(caps, stop.reason) && stop.limit === caps[stop.reason]) {
+      const labels = { calls:"运行总调用", task_calls:"单任务调用", generations:"每批生成", debug:"调试修复" };
+      const value = prompt((labels[stop.reason] || stop.reason) + "已达上限 " + stop.limit +
+        "。输入新的上限后继续，已用次数会保留。", String(Math.ceil(stop.limit * 1.5)));
+      if (!value || !Number.isInteger(Number(value)) || Number(value) <= stop.limit)
+        throw Error("未提高上限，执行仍暂停");
+      execution_limits = { ...caps, [stop.reason]: Number(value) };
+    }
+    return api(data.path + "/orchestration-execute", { submit_review: false, flow_digest: active?.digest, execution_limits });
   },
   halt: () => api(data.path + "/orchestration-pause", {}),
   review: () => api(data.path + "/execution-review", {}),

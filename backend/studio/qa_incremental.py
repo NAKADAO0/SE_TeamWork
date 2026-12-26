@@ -97,7 +97,7 @@ def _repair(name, code, failures, context, core, rid):
         result = debug_agent.run_debug_agent(
             core=core, run_id=rid or "qa_contract", workdir=root, stage="qa_contract", lane_id="WP1",
             error_detail=detail, allowed_files=[name], protected_files=list(set(context["fixtures"]) | set(inputs)),
-            extra_context=context)
+            extra_context=context, budget_scope=",".join(sorted(failures)))
         if result.get("status") != "fixed" or not target.is_file():
             raise ValueError(result.get("error") or result.get("root_cause") or "未产生有效补丁")
         candidate = target.read_text(encoding="utf8")
@@ -123,11 +123,12 @@ def review(name, draft, doc, pairs, provider, fixtures, progress, context, self_
             report(f"{name} 前端合并后执行浏览器验收，待补充 {', '.join(pending_ui) or '无'}")
             for ac in pending_ui:
                 del by_id[ac]
-    max_rounds = debug_agent.max_rounds() if debug_agent.enabled() else 0
+    max_rounds = min(debug_agent.max_rounds(), 3) if debug_agent.enabled() else 0
     attempts = dict.fromkeys(by_id, 0)
     failures = {}
     while True:
         pending = [ac for ac in by_id if ac not in passed and ac not in failures]
+        batches = []
         for offset in range(0, len(pending), 6):
             batch = pending[offset:offset + 6]
             selected = []
@@ -144,9 +145,18 @@ def review(name, draft, doc, pairs, provider, fixtures, progress, context, self_
             if not selected:
                 continue
             report(f"{name} 独立审查 {', '.join(selected)}，已通过 {len(passed)}/{len(by_id)}")
+            batches.append(selected)
+
+        from . import review_cache, chat_models, execution_limits
+        def audit_batch(i):
+            selected = batches[i]
             source = _select(code, {gate.test_name(ac) for ac in selected})
-            matrix = gate.audit(doc, "tests", {name: source, **fixtures}, provider=provider,
-                                subset=[by_id[ac] for ac in selected])
+            return gate.audit(doc, "tests", {name: source, **fixtures},
+                              provider=review_cache.isolated(provider),
+                              subset=[by_id[ac] for ac in selected])
+
+        def persist(i, matrix):
+            selected = batches[i]
             rows = {r["ac_id"]: r for r in matrix["rows"]}
             for ac in selected:
                 row = rows.get(ac, {})
@@ -155,6 +165,13 @@ def review(name, draft, doc, pairs, provider, fixtures, progress, context, self_
                 else:
                     failures[ac] = row.get("evidence") or "缺少独立审查结果"
             progress.save(code, passed)
+
+        if batches:
+            # Only the coordinator mutates the checkpoint; workers read one immutable draft.
+            client = (chat_models.provider("review", provider, selector="review")
+                      if execution_limits.active.get() else provider)
+            review_cache.execute(client, range(len(batches)), dict(chunks=[{} for _ in batches]),
+                                 audit_batch, on_result=persist)
         if not failures:
             error = None if defer is not None and name in defer else self_check(code)
             if not error:
@@ -240,7 +257,7 @@ def finalize_ui(engine, state, root, options):
     if changed:
         if root.git("status", "--porcelain"):
             raise ValueError("等待浏览器用例写入时工作区发生变化")
-        root.write_files([dict(path=k, content=v) for k, v in changed.items()], list(changed))
+        root.write_files([dict(path=k, content=v) for k, v in changed.items()], list(changed), source="independent_qa")
         root.git("add", "--", *changed)
         root.git("commit", "-m", "Complete deferred browser acceptance tests", "--", *changed)
         for path, code in changed.items():

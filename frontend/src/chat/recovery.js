@@ -181,6 +181,8 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   box.innerHTML = `<header><div><small>SE STUDIO　/　执行记录</small><h2>证据与接管</h2></div><button id="rc-close">关闭</button></header>
   <p>检查点　${escape(s.checkpoint_id)} · ${escape(s.status)}</p>
   ${metricsHtml}
+  ${s.review_stats ? '<p>代码审查共 ' + s.review_stats.total + ' 片，复用 ' + s.review_stats.hits + ' 片，重新审查 ' + s.review_stats.misses + ' 片。网络重试 ' + (s.execution_limits?.transport_retries || 0) + ' 次。</p>' : ''}
+  <button id="rc-origin">查看文件来源</button><section id="rc-audit"></section>
   ${s.budget_stop ? '<h3>预算暂停</h3><pre>' + pretty(s.budget_stop) + '</pre>' : ''}
   ${(s.regressions || []).map(m => '<p>已通过 ' + escape(m.id) + ' · ' + escape(m.required.length) + ' 项 · ' + escape(m.commit_sha) + '</p>').join('')}
   ${traceHtml}
@@ -213,6 +215,27 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   box.onclose = () => box.remove();
   const find = (id) => box.querySelector("#rc-" + id);
   find("close").onclick = () => box.close();
+  find("origin").onclick = async () => {
+    const target = find("audit");
+    target.textContent = "正在核对工作区与写入记录…";
+    try {
+      const report = await api(path + "/file-provenance");
+      if (!report.available) {
+        target.textContent = "本次运行没有文件写入记录，无法追溯来源。";
+        return;
+      }
+      const names = { template:"模板", confirmed_contract:"已确认契约", generator:"代码生成", scaffold:"基座生成", independent_qa:"独立测试",
+        debug_agent:"调试修复", human:"人工编辑", worker:"隔离工作器", baseline:"冻结基线",
+        inherited:"继承", patch:"局部补丁", integration_repair:"集成修复",
+        unattributed:"来源未知", unreadable:"无法读取" };
+      target.innerHTML = "<p>主工作区 " + escape(report.commit?.slice(0, 10) || "尚未提交") +
+        (report.dirty ? " · 有未提交变更" : "") + " · 无法归属 " + report.unknown + " 项</p>" +
+        report.files.map(f => "<details><summary>" + escape(f.path) + " · " +
+          escape(names[f.source] || f.source) + "</summary><pre>" +
+          pretty({ current: f, history: report.writes.filter(w => w.path === f.path) }) +
+          "</pre></details>").join("");
+    } catch (err) { target.textContent = err.message; }
+  };
   async function submit(endpoint, payload) {
     for (const b of box.querySelectorAll("section button")) b.disabled = true;
     try {
@@ -289,6 +312,10 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
             e.revision === review.revision &&
             e.lane === l.id,
         );
+      const batch = [...new Set(tasks.map(({ l }) => l.id))]
+        .map(lane => events.filter(e => e.lane === lane && e.kind === "review").at(-1))
+        .filter(r => r?.outcome === "approval" && !events.some(e =>
+          e.kind === "decision" && e.lane === r.lane && e.revision === r.revision));
       const suggestions = suggestRecoveryNotes({ lane: l, task: t, events, execution: s });
       const suggestionHtml = suggestions.length
         ? `<div class="rc-suggestions">
@@ -362,6 +389,17 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
       };
       find("check").onclick = () =>
         submit("orchestration-hitl", { task_id: t.id, recheck: true });
+      if (pending && batch.length > 1) {
+        const btn = document.createElement("button");
+        btn.textContent = "批量审批 " + batch.length + " 个工作包";
+        btn.onclick = () => {
+          if (window.confirm("批准以下版本并复验？\n" + batch.map(r =>
+            r.lane + " " + r.revision.slice(0, 10) + " " + r.risks.join("；")).join("\n")))
+            submit("recovery-decision", { approved: true,
+              items: batch.map(({lane, revision}) => ({lane, revision})) });
+        };
+        find("slot").append(btn);
+      }
       if (pending)
         for (const id of ["yes", "deny"])
           find(id).onclick = () =>

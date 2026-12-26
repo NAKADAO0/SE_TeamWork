@@ -134,7 +134,7 @@ def clean_env():
     return {**{k: os.environ[k] for k in keys if k in os.environ},
             **({'PLAYWRIGHT_BROWSERS_PATH': browsers} if browsers else {}),
             'PYTHONIOENCODING': 'utf-8', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
-            'PYTEST_DISABLE_PLUGIN_AUTOLOAD': '1', 'GIT_TERMINAL_PROMPT': '0'}
+            'GIT_TERMINAL_PROMPT': '0'}
 
 
 MAVEN_COMMANDS = {"mvn", "mvn.cmd", "mvnw", "mvnw.cmd", "./mvnw"}
@@ -239,7 +239,8 @@ _worktree_lock = threading.Lock()
 
 
 class Sandbox:
-    def __init__(self, root, guard=None):
+    def __init__(self, root, guard=None, audit=None):
+        self.audit = audit
         self.guard = guard
         self.root = Path(root).resolve()
         self.root.mkdir(parents=True, exist_ok=True)
@@ -297,6 +298,9 @@ class Sandbox:
             self.git('init', '-b', 'main')
             if create_ignore:
                 (self.root / '.gitignore').write_text('.worktrees/\n__pycache__/\n.pytest_cache/\n*.sqlite3\n*.db\n.preview.log\n.gradle/\n**/build/\n.execution-metrics/\n', encoding='utf8')
+                if self.audit:
+                    from . import provenance
+                    provenance.record(self, ".gitignore", None, provenance.sha(self.root / ".gitignore"), "template")
         exclude = self.root / '.git/info/exclude'
         existing = exclude.read_text(encoding='utf8') if exclude.exists() else ''
         required = ('.execution-metrics/', '.studio-delivery/', '**/target/', '.worktrees/', '.gradle/', '**/build/')
@@ -323,9 +327,15 @@ class Sandbox:
             for name in required:
                 dest = resolve_file(self.root, name)
                 dest.parent.mkdir(parents=True, exist_ok=True)
+                if self.audit:
+                    from . import provenance
+                    before = provenance.sha(dest)
                 shutil.copy2(build / name, dest)
+                if self.audit:
+                    provenance.record(self, name, before, provenance.sha(dest), "template")
 
-    def write_files(self, files, allowed):
+    def write_files(self, files, allowed, *, source="generator", task=None):
+        from . import provenance
         if not files or len(files) > 80:
             raise ValueError("files 必须包含 1–80 个文件")
         prepared, seen = [], set()
@@ -341,12 +351,17 @@ class Sandbox:
             prepared.append((dest, content))
             seen.add(name)
         for path, content in prepared:
+            before = provenance.sha(path) if self.audit else None
             path.parent.mkdir(parents=True, exist_ok=True)
             if path.suffix.lower() in ('.png', '.ico') and content.startswith('base64:'):
                 path.write_bytes(base64.b64decode(content[7:], validate=True))
             else:
                 # Browser edits and Windows clients may already contain CRLF.
                 path.write_text(content.replace('\r\n', '\n'), encoding='utf8')
+
+            if self.audit:
+                provenance.record(self, path.relative_to(self.root).as_posix(), before,
+                                  provenance.sha(path), source, task)
 
     def commit(self, message):
         self.git('add', '--all')
@@ -361,7 +376,7 @@ class Sandbox:
                 self.git('worktree', 'add', '-b', f'feat/{lane}', str(target), 'main')
         if self.guard and (target.is_symlink() or target.is_junction() or target.resolve() != target):
             self.guard.authorize('worktree', False)
-        return Sandbox(target, guard=self.guard)
+        return Sandbox(target, guard=self.guard, audit=(*self.audit[:2], lane) if self.audit else None)
 
     def remove_worktree(self, lane):
         target = (self.root / '.worktrees' / safe_name(lane)).resolve()

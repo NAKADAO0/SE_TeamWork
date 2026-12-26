@@ -57,7 +57,7 @@ def prepare(engine, monkeypatch, tmp_path):
     return box, s, cli
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS isolation")
+@pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason="requires macOS or Windows isolation")
 def test_cli(engine, monkeypatch, tmp_path):
     box, s, cli = prepare(engine, monkeypatch, tmp_path)
     cli.write_text("""import json,sys
@@ -73,7 +73,7 @@ print(json.dumps({'files':{'helper.py':'value=5','add.py':'def add(a,b): return 
     assert cw.generate(engine, s, box) == result
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS isolation")
+@pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason="requires macOS or Windows isolation")
 @pytest.mark.parametrize(
     "files",
     [{"test_sum.py": "pass"}, {"add.py": "def add(a,b): return 0", "helper.py": "x=1"}],
@@ -135,7 +135,7 @@ def test_no_legacy_generation(engine, monkeypatch, tmp_path):
     assert result["worker_result"]["status"] == "blocked"
 
 
-@pytest.mark.skipif(sys.platform != "darwin", reason="macOS isolation")
+@pytest.mark.skipif(sys.platform not in ("darwin", "win32"), reason="requires macOS or Windows isolation")
 def test_claude_transport(engine, monkeypatch, tmp_path):
     box, s, cli = prepare(engine, monkeypatch, tmp_path)
     monkeypatch.delenv("WF_WORKER_CLI")
@@ -151,6 +151,12 @@ print(json.dumps(dict(result=json.dumps(dict(files={'helper.py':'x=1','add.py':'
 """
     )
     cli.chmod(0o700)
+    if sys.platform == "win32":
+        # Windows has no shebang launcher for our Python fixture.
+        from backend.app.planner import providers
+        dispatch = providers.supervised
+        monkeypatch.setattr(providers, "supervised",
+                            lambda argv, **kw: dispatch([sys.executable, *argv], **kw))
     result = cw.generate(engine, s, box)
     assert not result["error"], result
     assert result["model_usage"]["prompt_tokens"] == 13

@@ -110,9 +110,9 @@ def failed(engine,s):
     assert engine._after_integration(s)=='integration_repair',s['qa']
 
 
-mac=pytest.mark.skipif(sys.platform!='darwin',reason='P2 macOS sandbox')
+sandbox_only=pytest.mark.skipif(sys.platform not in ('darwin','win32'),reason='P2 sandbox')
 
-@mac
+@sandbox_only
 @pytest.mark.parametrize('kind',['sky','oms'])
 def test_repair_and_revalidate(engine,tmp_path,monkeypatch,kind):
     box,s,cli=setup(engine,tmp_path,monkeypatch,kind)
@@ -189,7 +189,7 @@ def test_durable_shared_budget(engine,tmp_path,monkeypatch):
         reopened.close()
 
 
-@mac
+@sandbox_only
 @pytest.mark.parametrize("case",["outside","regression","stale","approval","drift","pause","not_reproduced"])
 def test_no_failed_candidate_lands(engine,tmp_path,monkeypatch,case):
     box,s,cli=synthetic(engine,tmp_path,monkeypatch)
@@ -223,7 +223,7 @@ def test_no_failed_candidate_lands(engine,tmp_path,monkeypatch,case):
         assert last['reason']=='regression'
 
 
-@mac
+@sandbox_only
 def test_recover_after_fast_forward_before_checkpoint(engine,tmp_path,monkeypatch):
     box,s,cli=synthetic(engine,tmp_path,monkeypatch)
     transition=repair.transition
@@ -250,7 +250,7 @@ def test_recover_after_fast_forward_before_checkpoint(engine,tmp_path,monkeypatc
         reopened.close()
 
 
-@mac
+@sandbox_only
 def test_single_module_qa_rework_runs_isolated(engine,tmp_path,monkeypatch):
     box,s,_=setup(engine,tmp_path,monkeypatch,'sky')
     failed(engine,s)

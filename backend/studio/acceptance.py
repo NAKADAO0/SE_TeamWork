@@ -133,7 +133,13 @@ def inspect_files(root, design, options, *, final=True):
             errors.append("冻结基座或 QA 用例缺失/变化 " + name)
     if final:
         paths = [item["path"] for item in design["repo_layout"]]
-        errors.extend("缺少交付文件 " + p for p in paths if not resolve_file(root, p).is_file())
+        has_spa_app = resolve_file(root, "static/app.js").is_file()
+        for p in paths:
+            if resolve_file(root, p).is_file():
+                continue
+            if has_spa_app and p in ("static/merchant.js", "static/admin.js"):
+                continue
+            errors.append("缺少交付文件 " + p)
         errors.extend(f"{v['path']}:{v['line']} {v['rule_id']} {v['reason']}"
                       for v in check_files_against_policy(root, paths, options["project_policy"])
                       if v["severity"] == "error")

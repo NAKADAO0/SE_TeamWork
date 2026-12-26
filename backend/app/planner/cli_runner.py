@@ -1,4 +1,4 @@
-"""Bounded CLI supervision and read-only macOS Python adapter."""
+"""Bounded CLI supervision and isolated macOS and Windows Python adapters."""
 
 import json
 import os
@@ -93,10 +93,34 @@ def run_cli(argv, cwd, limits, on_event=None, cancel=None):
     return _run(argv,cwd,limits,on_event,cancel,None)
 
 
+def _windows_job(proc):
+    """Keep Windows CLI descendants together, even through Python venv launchers."""
+    import ctypes
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+    job = kernel.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    if not kernel.AssignProcessToJobObject(job, int(proc._handle)):
+        kernel.CloseHandle(job)
+        return None
+    return kernel, job
+
+
 def _run(argv,cwd,limits,on_event,cancel,scratch):
     root = Path(cwd).resolve()
     env = limits.get("env")
-    if limits.get("isolated"):
+    packet = None
+    if limits.get("isolated") and os.name == "nt":
+        from .windows_isolation import prepare
+        argv, packet = prepare(root, argv, limits)
+        env = {"SystemRoot": os.environ["SystemRoot"]}
+    elif limits.get("isolated"):
         argv, env = isolated_python(argv, root, scratch)
     start = time.monotonic()
     progress = [start]
@@ -120,15 +144,25 @@ def _run(argv,cwd,limits,on_event,cancel,scratch):
             argv,
             cwd=root,
             env=env,
-            stdin=stdin,
+            stdin=subprocess.PIPE if packet else stdin,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=os.name == "posix",
         )
+        job = _windows_job(proc) if os.name == "nt" else None
         threads = [
             threading.Thread(target=drain, args=(pipe, buf), daemon=True)
             for pipe, buf in zip((proc.stdout, proc.stderr), output)
         ]
+        if packet:
+            def feed():
+                try:
+                    proc.stdin.write(packet)
+                    proc.stdin.flush()
+                except (BrokenPipeError, OSError, ValueError):
+                    pass
+            writer = threading.Thread(target=feed, daemon=True)
+            writer.start()
         try:
             for thread in threads:
                 thread.start()
@@ -159,11 +193,28 @@ def _run(argv,cwd,limits,on_event,cancel,scratch):
                 except subprocess.TimeoutExpired:
                     pass
         finally:
+            if packet:
+                writer.join(timeout=0.2)
+                if not writer.is_alive():
+                    try:
+                        proc.stdin.close()
+                        proc.wait(timeout=1)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
             if os.name == "posix":
                 try:
                     os.killpg(proc.pid, signal.SIGKILL)
                 except ProcessLookupError:
                     pass
+            elif job:
+                kernel, handle = job
+                try:
+                    if not kernel.TerminateJobObject(handle, 1) and proc.poll() is None:
+                        subprocess.run(["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False)
+                        if proc.poll() is None:
+                            proc.kill()
+                finally:
+                    kernel.CloseHandle(handle)
             elif proc.poll() is None:
                 subprocess.run(
                     ["taskkill", "/PID", str(proc.pid), "/T", "/F"], check=False
