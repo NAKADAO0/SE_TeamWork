@@ -113,6 +113,17 @@ def freeze(design, plan, options):
             policy[key] = supplied[key]
     options.update(project_policy=dict(policy, status="frozen"), project_policy_digest=policy["digest"],
                    baseline=baseline, acceptance_digest=fingerprint([policy["digest"], threshold, plan]))
+    from .web_assets import TEMPLATE, THREE, PREFIX, PACKAGES
+    if options.get("template_id")==TEMPLATE or design.get("target_stack",{}).get("frontend")=="threejs":
+        if design["target_stack"].get("backend")!="fastapi" or design.get("engineering_v2"):
+            raise ValueError("三维模板需要 FastAPI 单体项目")
+        if any(item["path"].replace("\\","/").lower().startswith(PREFIX) for item in design["repo_layout"]):
+            raise ValueError("static/vendor/three 由 Studio 管理，不允许任务写入")
+        options.update(visual_review=True, browser_package=THREE)
+    if options.get("visual_review"):
+        options["baseline"] = dict(baseline, visual_review=True, files=dict(baseline["files"]))
+        options["acceptance_digest"] = fingerprint([options["acceptance_digest"],"visual-v1",
+                                                    PACKAGES.get(options.get("browser_package"))])
     from .arbitration import preflight
     preflight(options)
 
@@ -187,6 +198,12 @@ def valid_evidence(report, commit, digest):
     checks = report.get("checks") or []
     expected = {"main.verify"}
     baseline = report.get("baseline", {})
+    if baseline.get("visual_review"):
+        visual = report.get("visual_review") or {}
+        if not visual.get("passed") or len(visual.get("views",[])) != 2 or not all(
+                v.get("screenshot") and not v.get("issues") for v in visual["views"]):
+            return False
+        expected.add("main.visual")
     expected.update("scenario." + name for name in baseline.get("scenarios", {}))
     expected.update("case." + name for name in baseline.get("cases", {}))
     expected.update("scenario." + row["name"] for row in report.get("smoke_scenarios", []))
@@ -214,6 +231,9 @@ def evidence(report, options, duration):
     ok = not summary.get("exit_code") and summary.get("passed") and not (
         summary.get("skipped") or summary.get("failed"))
     record("main.verify", "passed" if ok else "failed", "test_summary", elapsed=duration)
+    if options.get("visual_review"):
+        visual = report.get("visual_review") or {}
+        record("main.visual", "passed" if visual.get("passed") else "failed", "visual_review")
     actual = set(summary.get("passed_cases", []))
     for req, case in baseline.get("cases", {}).items():
         record("case." + req, "passed" if case in actual else "unverified", case)

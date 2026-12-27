@@ -164,10 +164,11 @@ def reserve(core,state,proposed):
 
 
 def _matches(root,job,commit):
+    from .sandbox import is_workspace_dirty
     return bool(commit and root.git("rev-parse","HEAD")==commit
                 and root.git("show","-s","--format=%P",commit)==job["parent_sha"]
                 and root.git("show","-s","--format=%s",commit)=="Integration repair "+job["repair_id"]
-                and not root.git("status","--porcelain"))
+                and not is_workspace_dirty(root))
 
 
 def resume(core,state,root):
@@ -274,7 +275,8 @@ def _guard(core,state,job,root,deadline):
         raise Blocked("disabled")
     if time.time()>=deadline:
         raise Blocked("timeout")
-    if root.git("rev-parse","HEAD")!=job["parent_sha"] or root.git("status","--porcelain"):
+    from .sandbox import is_workspace_dirty
+    if root.git("rev-parse","HEAD")!=job["parent_sha"] or is_workspace_dirty(root):
         raise Blocked("stale")
     current=core.graph.get_state(core.config(state["run_id"])).values
     if opts["acceptance_digest"]!=job["acceptance_digest"] or (current and current["options"].get("acceptance_digest")!=job["acceptance_digest"]):

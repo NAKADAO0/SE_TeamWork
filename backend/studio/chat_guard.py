@@ -138,6 +138,20 @@ class Guard:
         finally:
             self.done(proc)
 
+    @staticmethod
+    def _unstaged_snapshot(git):
+        status = git('status', '--porcelain=v1', '-z', strip=False)
+        rows = status.rstrip('\0').split('\0')
+        if not status or any(not row.startswith((' M ', '?? ')) for row in rows):
+            return None
+        snapshot = [status, git('diff', '--binary', '--no-ext-diff', 'HEAD', strip=False)]
+        untracked = [row[3:] for row in rows if row.startswith('?? ')]
+        if untracked:
+            paths = git('ls-files', '--others', '--exclude-standard', '-z', strip=False)
+            snapshot.append([(p, git('hash-object', '--no-filters', '--', p))
+                             for p in paths.rstrip('\0').split('\0') if p])
+        return digest(snapshot)
+
     def begin(self, box, args):
         git = box._git
         lane = box.root.relative_to(self.engine.directory_for(self.rid)).as_posix()
@@ -162,6 +176,9 @@ class Guard:
             else:
                 intent['parents'].append(target)
                 intent['tree'] = git('merge-tree', '--write-tree', head, target, check=False).splitlines()[0]
+            if intent.get('target') and not git('rev-parse', '--verify', 'MERGE_HEAD', check=False):
+                if snapshot := self._unstaged_snapshot(git):
+                    intent['unstaged_snapshot'] = snapshot
         with self.engine.db() as db:
             db.execute('BEGIN IMMEDIATE')
             if kind == 'commit' and head:
@@ -180,14 +197,18 @@ class Guard:
             event(db, self.rid, 'mutation.started', dict(op_id=op, kind=kind, lane=lane))
         return op
 
-    def finish(self, box, op):
+    def finish(self, box, op, *, reconcile=False):
         with self.engine.db() as db:
-            row = db.execute("SELECT kind,intent FROM chat_git WHERE id=? AND rid=? AND status='pending'",
+            row = db.execute("SELECT kind,intent,status FROM chat_git WHERE id=? AND rid=?",
                              (op, self.rid)).fetchone()
-        if not row:
+        if not row or row[2] not in ('pending', 'needs_reconciliation'):
             return
-        kind, raw = row
+        kind, raw, previous_status = row
         intent = json.loads(raw)
+        if previous_status == 'needs_reconciliation' and (
+            not reconcile or kind != 'merge' or not intent.get('target')
+        ):
+            raise ValueError('存在未对账 Git 操作，请人工核对')
         git = box._git
         exists = (box.root / '.git').exists()
         head = git('rev-parse', '--verify', 'HEAD', check=False) if exists else ''
@@ -195,19 +216,24 @@ class Guard:
         if kind == 'init' and not head:
             status = 'applied' if exists else 'not_applied'
         elif exists and git('symbolic-ref', '--short', 'HEAD', check=False) == intent['branch']:
-            clean = not git('status', '--porcelain') and not git('rev-parse','--verify','MERGE_HEAD',check=False)
-            if clean and head and (head == intent.get('target') or (
+            settled = not git('rev-parse', '--verify', 'MERGE_HEAD', check=False)
+            clean = settled and not git('status', '--porcelain')
+            snapshot = intent.get('unstaged_snapshot')
+            preserved = bool(settled and snapshot and snapshot == self._unstaged_snapshot(git))
+            if (clean or preserved) and head and (head == intent.get('target') or (
                     intent['tree'] == git('rev-parse', 'HEAD^{tree}')
                     and intent['parents'] == git('show','-s','--format=%P','HEAD').split()
                     and (kind != 'commit' or digest(git('show','-s','--format=%s','HEAD')) == intent['message']))):
                 status = 'applied'
-            elif head == intent['before'] and (clean or (
+            elif head == intent['before'] and (clean or preserved or (
                     kind == 'commit' and git('write-tree') == intent['tree']
                     and not git('diff', '--name-only') and not git('ls-files','--others','--exclude-standard'))):
                 status = 'not_applied'
         with self.engine.db() as db:
-            changed = db.execute("UPDATE chat_git SET status=?,head=? WHERE id=? AND status='pending'",
-                                 (status, head, op)).rowcount
+            changed = status != previous_status and db.execute(
+                "UPDATE chat_git SET status=?,head=? WHERE id=? AND rid=? AND status=?",
+                (status, head, op, self.rid, previous_status),
+            ).rowcount
             if changed:
                 event(db, self.rid, 'mutation.' + status, dict(op_id=op, head=head))
                 if status != 'not_applied':
@@ -222,9 +248,9 @@ class Guard:
                                AND status IN ('pending','needs_reconciliation')""", (self.rid,)).fetchall()
         for op, lane, status in rows:
             path = self.engine.directory_for(self.rid) / lane
-            if status != 'pending' or not path.is_dir() or path.resolve() != path:
+            if not path.is_dir() or path.resolve() != path:
                 raise ValueError('存在未对账 Git 操作，请人工核对')
-            self.finish(Sandbox(path, guard=self), op)
+            self.finish(Sandbox(path, guard=self), op, reconcile=True)
 
 
 def signature(engine, rid, state, report, inputs):

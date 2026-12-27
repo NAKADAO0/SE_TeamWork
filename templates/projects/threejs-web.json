@@ -1,0 +1,104 @@
+{
+  "schema_version": "se-project-template/1.0",
+  "id": "threejs-web",
+  "version": 1,
+  "name": "Three.js 三维 Web 应用",
+  "category": "web-3d",
+  "summary": "离线 Three.js 场景、交互建模与模型展示，含真实 WebGL 浏览器验收。",
+  "runtime_stack": {
+    "language": "python",
+    "backend": "fastapi",
+    "database": "sqlite",
+    "frontend": "threejs",
+    "package_manager": "pip",
+    "test_command": "python -m pytest -q",
+    "start_command": "python -m uvicorn app.main:app --host 127.0.0.1 --port {port}",
+    "artifact_type": "web-zip"
+  },
+  "routing_signals": {
+    "strong_keywords": [
+      "three.js",
+      "threejs",
+      "3d建模",
+      "3d 建模",
+      "3d网页",
+      "3d web",
+      "三维建模",
+      "三维场景",
+      "webgl",
+      "3d模型",
+      "3d 模型",
+      "三维模型",
+      "gltf",
+      "3d 场景",
+      "3d场景",
+      "3d 编辑器",
+      "三维展示",
+      "三维网页",
+      "三维可视化",
+      "三维编辑器",
+      "3d 可视化",
+      "3d viewer",
+      "3d modeling",
+      "3d 展示",
+      "3d展示",
+      "3d编辑器",
+      "数字孪生"
+    ],
+    "support_keywords": [
+      "orbitcontrols",
+      "transformcontrols",
+      "glb"
+    ],
+    "negative_keywords": [
+      "命令行",
+      "blender插件",
+      "winforms",
+      "android apk"
+    ],
+    "base_priority": 1
+  },
+  "workflow_topology": {
+    "stages": [
+      "implement",
+      "verify",
+      "integrate"
+    ],
+    "allowed_roles": [
+      "backend",
+      "frontend",
+      "qa"
+    ],
+    "default_parallelism": 2,
+    "max_retries": 2,
+    "coverage_threshold": null,
+    "default_lane_tier": "deterministic",
+    "high_risk_keywords": [
+      "删除",
+      "权限",
+      "密码"
+    ],
+    "qa_budget": 1
+  },
+  "policy_preset": {
+    "acceptance_profile": null,
+    "extra_invariants": [
+      "首页加载真实 WebGL2 场景，离线可用；拖动视角后画面变化，窄屏工具与画布可用。"
+    ],
+    "extra_rule_ids": [
+      "PY-PEP8-01",
+      "WEB-SMOKE-01"
+    ]
+  },
+  "prompt_directives": {
+    "requirements": "明确用户要浏览、编辑或导出的几何对象与操作。仅包含所需功能。",
+    "product": "以实时三维视口为主工作区，给出桌面和移动操作路径、状态反馈和工具分组。",
+    "detailed_design": "FastAPI 提供 /health、/ 和 /static，前端使用本地 Three.js ES 模块。",
+    "planning": "同一前端工作包负责视口和控件。不要生成或分配 static/vendor/ 依赖。"
+  },
+  "delivery": {
+    "smoke_mode": "http_api",
+    "preview_supported": true,
+    "git_delivery_supported": true
+  }
+}

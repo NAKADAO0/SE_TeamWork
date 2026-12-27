@@ -92,6 +92,7 @@ def real_projection(store, rid, dsl):
     dsl['execution_state'] = dict(
         status=state['status'],
         checkpoint_id=state.get('checkpoint_id'),
+        timing=state.get('timing', {}),
         report=report,
         completed=state['status'] == 'complete',
         workstreams=workstreams,
@@ -141,6 +142,10 @@ class ExecutionLimits(BaseModel):
 
 
 class ExecuteBody(BaseModel):
+    dynamic_dispatch: bool = True
+    early_development: bool = False
+    model_parallelism: int = Field(default=4, ge=1, le=16)
+    repair_parallelism: int = Field(default=2, ge=1, le=4)
     execution_limits: ExecutionLimits | None = None
     lane_config: dict[str, dict] = Field(default_factory=dict)
 
@@ -190,7 +195,11 @@ def sandbox_options(state, plan, options):
     config = state.get('orchestration_config', {})
     if 'token_budget' not in config.get('BP-PARSE', {}) and options.get('token_budget') == 4000:
         options['token_budget'] = 16000
-    options.update(DispatchSettings.model_validate(config.get('BP-FANOUT', {})).model_dump())
+    fanout = config.get('BP-FANOUT', {})
+    options.update(DispatchSettings.model_validate(fanout).model_dump())
+    for key in ("model_parallelism", "repair_parallelism", "early_development"):
+        if key in fanout and key not in options:
+            options[key] = getattr(ExecuteBody.model_validate({key: fanout[key]}), key)
     from .coding_worker import validate_lane
     lanes = options.setdefault('lane_config', {})
     for w in plan['workstreams']:
@@ -457,7 +466,7 @@ def execution_router(store):
         tpl_defaults = template_execution_defaults(state)
         fanout = (state.get('orchestration_config') or {}).get('BP-FANOUT', {})
         context_cfg = (state.get('orchestration_config') or {}).get('BP-PARSE', {})
-        options = {k:v for k,v in {**tpl_defaults, **context_cfg, **fanout}.items() if k in ('max_retries','timeout','token_budget','coverage_threshold','verify_command','scope_paths','parallelism','qa_budget')}
+        options = {k:v for k,v in {**tpl_defaults, **context_cfg, **fanout}.items() if k in ('max_retries','timeout','token_budget','coverage_threshold','verify_command','scope_paths','parallelism','qa_budget','model_parallelism','repair_parallelism','early_development')}
         options.update(body.model_dump(exclude_unset=True))
         try:
             from .codegen.policy import resolve_project_rules
@@ -479,6 +488,8 @@ def execution_router(store):
             options['project_policy'] = resolved_rules
             options['project_policy_digest'] = resolved_rules['digest']
             from .acceptance import freeze
+            if state.get("visual_review") and design.get("target_stack",{}).get("backend") == "fastapi":
+                options["visual_review"] = True
             freeze(design, plan, options)
             if plan_repaired:
                 options['plan_repaired'] = True
@@ -493,6 +504,7 @@ def execution_router(store):
                 sandbox_options(state, plan, options)
                 options['recovery'] = True
                 options['turbo'] = bool(state.get('turbo'))
+                options['auto_supervise'] = bool(state.get('auto_supervise') and options['turbo'])
                 options['flow'] = compile_canvas(state,plan,options,state.get('flow_config',{}))
                 if not plan_repaired and body.flow_digest and body.flow_digest != options['flow']['digest']:
                     raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')
@@ -550,6 +562,23 @@ def execution_router(store):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return dict(status='pause_requested')
+
+    @router.get('/visual/{digest}')
+    def screenshot(rid: str, digest: str, request: Request):
+        import base64
+        import hashlib
+        from fastapi.responses import Response
+        from .iteration_api import require_local
+        require_local(request)
+        with core(rid).db() as db:
+            row = db.execute("SELECT output FROM execution_outputs WHERE run_id=? AND key=?",
+                             (rid, "visual:"+digest)).fetchone()
+        if not row:
+            raise HTTPException(404, "无此截图")
+        data = base64.b64decode(row[0],validate=True)
+        if hashlib.sha256(data).hexdigest()!=digest:
+            raise HTTPException(409, "截图摘要不一致")
+        return Response(data, media_type="image/png", headers={"Cache-Control":"no-store"})
 
     @router.get('/orchestration-execution')
     def read(rid: str):

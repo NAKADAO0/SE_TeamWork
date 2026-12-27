@@ -111,6 +111,9 @@ export function configuration({ run, plan, execution }, level) {
     max_retries: 2,
     timeout: 60,
     parallelism: 4,
+    model_parallelism: 4,
+    repair_parallelism: 2,
+    early_development: false,
     qa_budget: 3,
     ...cfg["BP-PARSE"],
     ...cfg["BP-FANOUT"],
@@ -138,6 +141,10 @@ export function configuration({ run, plan, execution }, level) {
     <form id="cfg-form"><fieldset ${locked ? "disabled" : ""}>${
       global
         ? `<h3>上下文与调度</h3>${field("BP-PARSE", "token_budget", "默认上下文预算", 256, 16000)}${field("BP-FANOUT", "parallelism", "同时运行的工作包", 1, 4)}${field("BP-FANOUT", "max_retries", "默认生成重试次数", 0, 5)}
+       ${field("BP-FANOUT", "model_parallelism", "同时调用模型的上限", 1, 16)}
+       ${field("BP-FANOUT", "repair_parallelism", "同时修复的独立验收项", 1, 4)}
+       <label><input type="checkbox" name="early_development" data-node="BP-FANOUT" ${defaults.early_development ? "checked" : ""}>快检后提前开发</label>
+       <p>有空闲名额时提前生成低风险下游草稿。上游验收通过后才写入，过期草稿会丢弃，可能增加模型用量。</p>
        <h3>集成验证</h3>${field("BP-FANOUT", "timeout", "验证超时（秒）", 1, 300)}${field("BP-FANOUT", "qa_budget", "QA 自动返工上限", 0, 3)}
        <p>从 0 到 3 次。编译或冒烟失败后保留证据，仅修复允许范围内的实现。无法安全修改时转人工。</p>`
         : lanes || "<p>任务图谱生成后，这里将显示可配置的工作包。</p>"

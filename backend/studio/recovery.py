@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import time
-from pathlib import PurePosixPath
+from datetime import datetime, timedelta
 
 from .codegen.policy import compact_policy_for_prompt
 from .iterations import ask
@@ -11,25 +11,22 @@ from .iterations import ask
 
 def schedule(state, deps):
     lanes = state['lanes']
-    tasks = {t['id']:t for t in state['plan']['tasks']}
     waves = state['plan']['workstreams']
     from .long_runs import current
     stage = current(state)
     eligible = set(stage['lanes']) if stage else set(deps)
     merged = {k for k,v in lanes.items() if v['status']=='merged'}
     blocked = {k for k,v in lanes.items() if v['status']=='awaiting_approval'}
-    def scope(w):
-        return {str(PurePosixPath(p.replace('\\','/'))).casefold()
-                for key in w['task_ids'] for field in ('target_files','test_files')
-                for p in tasks[key].get(field,[])}
-    reserved = {w['id']:scope(w) for w in waves if w['id'] in blocked}
+    from .file_scopes import scopes, conflict
+    ranges = scopes(state["plan"])
+    reserved = {key: ranges[key] for key in blocked if key in ranges}
     waits, ready = {}, []
     for w in waves:
         key = w['id']
         if key in merged:
             continue
-        files = scope(w)
-        conflicts = [owner for owner, paths in reserved.items() if paths & files]
+        files = ranges[key]
+        conflicts = [owner for owner, paths in reserved.items() if conflict(paths, files)]
         if key in blocked:
             waits[key] = dict(reason=lanes[key].get('supervisor_wait') or '等待接管', owners=[key])
         elif key not in eligible:
@@ -81,11 +78,77 @@ def history(core,run):
     return [dict(seq=n,lane=l,kind=k,revision=v,created=t,**json.loads(d)) for n,l,k,v,d,t in rows]
 
 
+_RESET = re.compile(
+    r"try again at\s+(?:(?P<month>[a-z]+)\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+"
+    r"(?P<year>\d{4})\s+)?(?P<hour>1[012]|0?[1-9]):(?P<minute>[0-5]\d)\s*(?P<period>AM|PM)\.?\s*$",
+    re.I)
+_MONTHS = {label: i for i, name in enumerate(
+    "january february march april may june july august september october november december".split(), 1)
+    for label in (name, name[:3])}
+
+
+def quota_window(error, created):
+    """Codex prints host-local time. Anchor to the failure, never to the latest poll."""
+    if not created or not error or "codex cli" not in error.lower() or "hit your usage limit" not in error.lower():
+        return None
+    match = _RESET.search(error)
+    if not match:
+        return None
+    try:
+        start = datetime.fromisoformat(created).astimezone()
+        local = start.replace(tzinfo=None, second=0, microsecond=0)
+        due = local.replace(hour=int(match["hour"]) % 12 + 12 * (match["period"].upper() == "PM"),
+                            minute=int(match["minute"]))
+        if match["month"]:
+            month = _MONTHS.get(match["month"].lower())
+            if not month:
+                return None
+            due = due.replace(year=int(match["year"]), month=month, day=int(match["day"]))
+            if due < local:
+                return None
+        elif due < local:
+            due += timedelta(days=1)
+        retry = (due + timedelta(minutes=1)).astimezone()
+        expires = (retry if match["month"] else start) + timedelta(days=1)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return retry, expires
+
+
+def provider_wait(state, error):
+    """Only failed provider calls on enrolled runs can schedule their own retry."""
+    if not (state.get("auto_supervise") and state.get("turbo") and state.get("coordinated")
+            and state.get("executions") and not state.get("pause_requested")
+            and state.get("step_remaining") is None and not state.get("baseline_revision")):
+        return None
+    node = state["executions"][-1]
+    if (node.get("status") != "failed" or node.get("stage_id") != state["stage"]
+            or node.get("error") != error):
+        return None
+    window = quota_window(error, node.get("ended_at"))
+    if not window:
+        return None
+    retry, expires = window
+    # An undated clock repeated just after a probe must not roll over into
+    # another day of waiting for the same operation.
+    reset = _RESET.search(error)
+    stamp = retry.isoformat() if reset["month"] else retry.strftime("%H:%M")
+    key = digest([state["stage"], node["key"], stamp])
+    if any(item.get("quota_key") == key for item in state.get("supervisor_actions", [])):
+        return None
+    return dict(category="quota", provider="codex", key=key, stage=state["stage"], node=node["node_id"],
+                execution_id=node["id"], retry_at=retry.isoformat(), expires_at=expires.isoformat())
+
+
 def classify(message):
     msg=str(message).lower()
+    if re.search(r"\binsufficient_balance\b", msg, re.ASCII):
+        return "billing", "配置"
     for category,owner,markers in [
         ('high_risk','人工复核',['高风险审查退回','高风险操作等待用户审批']),
-        ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
+        ('quota','等待模型额度恢复',['hit your usage limit', 'usage limit reached', 'quota exceeded']),
+        ('billing','配置',['http 402','insufficient account balance']),
+        ('repair_exhausted','等待新证据',['相同输入的重写已被拒绝']),
         ('transient','重试',['enotfound','eai_again','getaddrinfo failed','temporary failure in name resolution',
                             'name or service not known','econnreset','econnrefused','etimedout',
                             "can't reach the api server",'connection refused','network is unreachable',
@@ -345,7 +408,7 @@ def _review(core,state,changes,tests,metrics):
                                ('owner','reason','suggestion','retest') if item.get(k)))
         category = {'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}
         label = '高风险审查退回' if findings else category.get(failed.get('owner'), '审查未通过')
-        allow_dev_retry = bool(state['options'].get('milestones') or (
+        allow_dev_retry = bool(state['options'].get('turbo') or state['options'].get('milestones') or (
             state['design'].get('engineering_v2') and state['options'].get('recovery')
         ))
         if not static_findings and repairable_review(reviews, allow_dev_retry):
@@ -422,7 +485,8 @@ def recover_commit(core,state,box,head):
     run,lane=state['run_id'],state['lane']['id']
     subject=box.git('log','-1','--format=%s')
     match=re.fullmatch(r'Verified workstream '+re.escape(lane)+r' \[([0-9a-f]{64})\]',subject)
-    if not match or box.git('status','--porcelain'):
+    from .sandbox import is_workspace_dirty
+    if not match or is_workspace_dirty(box):
         return
     revision=match.group(1)
     events=[x for x in history(core,run) if x['lane']==lane and x['revision']==revision]
@@ -481,6 +545,26 @@ def integration_evidence(core,state,root):
     if set(proofs)!={w['id'] for w in state['plan']['workstreams']}:
         raise ValueError('存在未验收的泳道')
     return proofs
+
+def verify_deferred_cases(core, run, summary):
+    """Require positive, named results for all cases moved to integration."""
+    with core.db() as db:
+        rows = db.execute("""SELECT body FROM execution_events WHERE run_id=? AND type='node.status'
+                            AND json_extract(body,'$.node')='gate_node'
+                            AND json_extract(body,'$.status')='passed'""", (run,)).fetchall()
+    pending = set()
+    files = set()
+    for raw, in rows:
+        gate = json.loads(raw).get('test_summary') or {}
+        pending.update(gate.get('pending_integration_cases', []))
+        files.update(p for p in gate.get('deferred_tests', []) if p.split('/')[-1].startswith('test_'))
+    passed = set(re.findall(r'^PASSED (\S+)', summary.get('stdout', ''), re.M))
+    missing = sorted((pending - passed) | (files - {case.split('::')[0] for case in passed}))
+    summary['deferred_retests'] = dict(required=sorted(pending), files=sorted(files), missing=missing)
+    if missing:
+        summary.update(exit_code=summary.get('exit_code') or 1,
+                       stderr=summary.get('stderr', '') + '\n缺少延期复验结果：' + ', '.join(missing))
+
 
 def missing_retests(core,run,lane,summary):
     """A passing subset cannot close a named pytest failure."""

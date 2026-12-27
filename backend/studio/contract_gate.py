@@ -162,7 +162,9 @@ def _review_rows(stage, data, pairs, reviewer):
         "architecture 审查方案是否明确设计了该行为和边界，planning 审查是否有对应任务与可验收目标。这两个阶段只核对设计与验收方案，不要求已执行测试、实际运行结果、文件行号或覆盖率实测。"
         "coding 检查所属实现源码是否落实相应行为与边界（不要在 coding 阶段要求提供 test_ac_* 测试实现或浏览器/运行执行结果，那些属于后续 tests/acceptance 阶段；"
         "对于依赖运行时数据量、真实视口渲染像素或浏览器 200% 缩放的 UI 验收项，只要源码已具备对应的网格/卡片高度/骨架屏/<=1024px 响应断点与按钮最小尺寸规则即判通过，禁止要求前端写死假数据或声明虚构的缩放语法），"
-        "tests 检查每个指定测试的有效断言、真实浏览器/真实进程/静态扫描等方法，"
+        "tests 检查每个指定测试的有效断言、真实浏览器/真实进程/静态扫描等方法。"
+        "不得要求契约未提供的具体常量、字段值或额外业务规则；固定标识可验证跨请求一致性与跨租户拒绝，不能虚构具体字面值。"
+        "独立测试材料未出现实现时不得猜测内部字段或调用方式，"
         "acceptance 检查最终代码、测试和实测结果是否共同证明满足，缺证或冲突一律判失败。"
     )
     payload = dict(stage=stage, checks=[
@@ -349,6 +351,8 @@ def final_review(doc, root, report, provider):
     smoke = report["smoke_scenarios"]
     facts = dict(files=files, passed_cases=sorted(cases), coverage=summary.get("coverage"),
                  smoke=[(s["name"], s["passed"]) for s in smoke], commit=report["commit_sha"])
+    if report.get("visual_review"):
+        facts["visual_review"] = report["visual_review"]
     matrix = audit(doc, "acceptance", facts, provider=provider)
     test_code = "\n".join(body for path, body in files.items() if Path(path).name.startswith("test_"))
     import ast

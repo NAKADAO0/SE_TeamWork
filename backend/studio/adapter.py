@@ -58,6 +58,9 @@ def pm_handoff(state):
     packet = {"run_id": state["id"], "project_input": state["source"],
               "input_brief": {k: brief[k] for k in ("summary", "confirmed_facts", "assumptions", "open_questions") if k in brief},
               "proposals": []}
+    if (state.get("project_template") or {}).get("template_id") == "threejs-web":
+        from .templates import template_prompt_context
+        packet["web_plan"] = template_prompt_context(state, "planning")
     for stage in ("requirements", "product"):
         info = state["stages"].get(stage, {})
         artifact = next((a for a in reversed(state["artifacts"]) if a["stage_id"] == stage and not a.get("superseded")), None)

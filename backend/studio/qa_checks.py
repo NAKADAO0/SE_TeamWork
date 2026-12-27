@@ -182,7 +182,17 @@ def _qa_debug_context(name, design, pairs, fixtures, scaffolds, notes=None, work
         implementation_contract={a["ac_id"]: notes[a["ac_id"]] for _, a in pairs or []
                                  if notes and a["ac_id"] in notes},
         target_test_file=name,
-        instruction="冻结前仅审查测试设计。按验收条件和 implementation_contract 补强断言，补充约定优先于遗漏字段的旧 DDL。当前是测试先行阶段，下游代码尚未生成，请按约定编写真实调用，不要求源码已存在，不声称运行成功。",
+        instruction=(
+            "冻结前仅审查测试设计。按验收条件和 implementation_contract 补强断言，补充约定优先于遗漏字段的旧 DDL。"
+            "当前是测试先行阶段，下游代码尚未生成，请按约定编写真实调用，不要求源码已存在，不声称运行成功，严禁因 app/main.py 尚未生成而返回 needs_human=true。"
+            "FastAPI 应用入口固定为 app.main:app（启动命令为 [sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(port)]）。"
+            "凡 verify_method 为 live_http_smoke 的测试，严禁使用 FastAPI TestClient；须优先读取 os.environ.get('LIVE_HTTP_BASE_URL')，"
+            "若环境变量未设置则使用独立临时数据库与随机空闲回环端口启动 uvicorn app.main:app 子进程、轮询 /health 就绪并在 finally 中终止子进程，"
+            "通过 httpx.get/Client 或 urllib.request.urlopen（注意 HTTPResponse 使用 .status 或 .getcode()，不存在 .status_code）发真实 HTTP 请求并断言。"
+            "Three.js 的渲染器类名为 THREE.WebGLRenderer（不存在 WebGL2Renderer 类），严禁断言源码包含 WebGL2Renderer。"
+            "若安全契约要求仅从部署层 ASGI scope['auth_context'] 注入可信身份（不接受客户端请求头替代鉴权），则裸 uvicorn 进程仅用于公开端点与未认证 401 验收；"
+            "需要已认证上下文的写操作与持久化恢复测试，须通过包装测试 ASGI 鉴权中间件注入 scope['auth_context']，严禁向无中间件的裸 uvicorn 发 POST 期望 201。"
+        ),
         criteria=[dict(rule=r["id"], requirement=r["requirement"], criterion=a) for r, a in pairs or []],
         design={k: design[k] for k in ("api_contracts", "db_ddl", "interfaces", "entities", "ui_acceptance") if k in design},
         fixtures=fixtures, scaffold_contracts=scaffolds,
@@ -215,6 +225,7 @@ def prepare_tests(
     prior_failure="",
     scaffold_ready=None,
     defer=None,
+    autonomous=False,
 ):
     """QA sees the specification (plus read-only scaffold contracts) only. DEV never supplies acceptance assertions."""
     from .codegen.module_coder import generate, messages
@@ -274,6 +285,9 @@ def prepare_tests(
                 "browser/journey 使用 op=open(target,path)、fill(selector,value)、click(selector)、"
                 "expect(selector 为父容器,text 为可见精确文本)，每个场景必须独立且有断言。"
                 '输出 JSON {"files":[{"path":"相对路径","content":"完整代码"}],"summary":"测试范围"}')
+        if design.get("target_stack",{}).get("frontend") == "threejs":
+            from .web_assets import DIRECTIVE
+            prompt[0]["content"] += DIRECTIVE + " 使用 Playwright 在真实页面核实建模动作的可见结果，禁止凭 DOM 存在即判通过。"
         specs = [c for field in ("scenarios","checks") for c in (multi or {}).get(field,[])
                  if c["spec"] == name and c["driver"] in ("http","browser","journey")]
         if specs:
@@ -296,6 +310,16 @@ def prepare_tests(
                 "禁止输出 id、driver 等元数据，顶层键只能为下列场景的 id 值，每个值是数组。按钮 ID 固定且用途唯一，逐项核对设计。必须包含的场景："+json.dumps(specs,ensure_ascii=False))
         pairs = groups.get(name)
         if pairs:
+            if defer is not None:
+                prompt[0]["content"] += (
+                    "按每项 verify_method 区分：live_http_smoke 严禁使用 FastAPI TestClient，必须使用真实本机 HTTP 请求；"
+                    "FastAPI 入口固定为 app.main:app，优先读取 os.environ.get('LIVE_HTTP_BASE_URL')，若未设置则以临时数据库、"
+                    "动态空闲回环端口启动 [sys.executable, '-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', str(port)] 子进程、"
+                    "轮询 /health 就绪并在 finally 关闭子进程，使用 httpx 或 urllib.request.urlopen（注意 HTTPResponse 只有 .status，无 .status_code）。"
+                    "Three.js 渲染器类名为 THREE.WebGLRenderer（不存在 WebGL2Renderer），禁止断言源码包含 WebGL2Renderer。"
+                    "若项目规则要求仅通过部署层 ASGI scope['auth_context'] 注入可信身份，裸 uvicorn 只测公开端点与 401 拒绝；已认证写操作与持久化恢复测试须通过测试 ASGI 中间件注入 scope['auth_context']。"
+                    "manual_or_browser_check 使用 Playwright 与 Chromium，未实现的页面会在前端合并后复验。"
+                    "每个场景独立建数据；不要让两个夹具在同一数据库重复初始化；逐项按 API 响应结构断言。")
             prompt[0]["content"] += (" 必须逐个编写以下顶层 pytest 函数，每项独立 fixture 和有效 assert，"
                 "不得模拟浏览器或冷启实测，测试覆盖率与全量通过由外部平台统一度量，禁止递归调用 pytest。"
                 + ", ".join(cg.test_name(a["ac_id"]) for _, a in pairs))
@@ -310,6 +334,7 @@ def prepare_tests(
         if on_retry and debug_run_id:
             on_retry(f"独立测试 {name}，恢复检查点或生成初稿")
         for attempt in range(3):
+            used_cache_key = None
             if checkpoint:
                 from .acceptance import fingerprint
                 if attempt == 0 and (pairs or name.endswith("conftest.py")) and doc:
@@ -317,6 +342,7 @@ def prepare_tests(
                     key = "draft:" + fingerprint([design, doc, name, conftest_map])
                 else:
                     key = fingerprint(prompt)
+                used_cache_key = key
                 result = checkpoint(key, lambda: generate(prompt, provider, on_usage))
             else:
                 result = generate(prompt, provider, on_usage)
@@ -332,6 +358,35 @@ def prepare_tests(
                 prompt.append(dict(role="user", content=err_msg + "。请仅返回目标测试文件的完整内容。"))
                 continue
             result = dict(result, files=[matched[0]])
+            if name.endswith(".py") and (autonomous or pairs or name.endswith("conftest.py")):
+                from .qa_incremental import syntax_feedback
+                problem = syntax_feedback(name, matched[0]["content"], attempt)
+                if problem and used_cache_key and debug_core and debug_run_id:
+                    # Never let a previously cached syntax-broken draft poison retries.
+                    with debug_core.db() as _db:
+                        _db.execute(
+                            "DELETE FROM execution_outputs WHERE run_id=? AND key=?",
+                            (debug_run_id, "qa:" + used_cache_key),
+                        )
+                    fresh = generate(prompt, provider, on_usage)
+                    fresh_matched = [f for f in (fresh.get("files") or []) if f.get("path") == name]
+                    if fresh_matched:
+                        result = dict(fresh, files=[fresh_matched[0]])
+                        matched = [fresh_matched[0]]
+                        problem = syntax_feedback(name, matched[0]["content"], attempt)
+                        if not problem:
+                            with debug_core.db() as _db:
+                                _db.execute(
+                                    "INSERT OR REPLACE INTO execution_outputs(run_id,key,output) VALUES (?,?,?)",
+                                    (debug_run_id, "qa:" + used_cache_key, json.dumps(result, ensure_ascii=False)),
+                                )
+                if problem:
+                    if callable(on_retry):
+                        on_retry(problem)
+                    if attempt == 2:
+                        raise ValueError(problem)
+                    prompt.append(dict(role="user", content=problem + "\n注意：顶层 def / @pytest.fixture 必须顶格写（0 缩进），禁止在装饰器下一行多加前导空格。"))
+                    continue
             if specs:
                 try:
                     validate_specs(result["files"][0]["content"],specs)
@@ -356,7 +411,7 @@ def prepare_tests(
                     lambda failed: _qa_debug_context(name, design, failed, conftest_map, scaffold_contracts,
                                                      cg.implementation_notes(doc), workspace_root),
                     lambda source: _self_check_scaffold_test(workspace_root, name, source, files, design),
-                    on_retry or (lambda _: None), debug_core, debug_run_id, defer=defer)
+                    on_retry or (lambda _: None), debug_core, debug_run_id, defer=defer, autonomous=autonomous)
                 result = dict(result, files=[dict(matched[0], content=fixed)])
                 break
             if not multi and not maven and workspace_root:

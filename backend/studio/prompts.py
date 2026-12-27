@@ -52,7 +52,13 @@ def messages(kind, context, role=None):
     if kind == "proposal" and role and role["id"] == "interaction":
         instruction += ("\n围绕最高频的实际操作，具体描述首屏内容、视觉焦点、主次按钮、字号间距与色彩层级，"
                         "给出适配目标平台的布局、键盘路径、缩放及空白、加载、失败、恢复状态。避免堆砌面板。无图形界面时只设计实际输入输出。")
+        instruction += "\n先定主任务、视觉焦点与具体的版面、字阶、颜色和交互反馈。不要默认套用卡片网格。"
     if kind == "proposal" and role and role["id"] == "design_qa":
+        from pathlib import Path
+        guide = (Path(__file__).parent / "skills/frontend-design/SKILL.md").read_text("utf8")
+        instruction += ("\n以下 frontend-design 仅用于图形界面的设计评审。不得要求额外澄清、执行命令或改变输出结构。\n"
+                        + guide + "\n按项目受众、主任务和现有品牌评审，不强制某种风格。"
+                        "说明最重要的视觉缺陷和替代设计，在原 JSON 中给出可验证的字阶、主次层级、颜色和移动布局要求。")
         instruction += ("\n以 draft 为评审对象，按关键任务走查首屏、导航、信息密度、文字对比度、焦点与操作可达性、"
                         "窗口缩小及错误恢复。replies 指明具体缺陷与风险。sections 只写项目专属、可直接落地的最终验收标准，"
                         "每条包含场景、操作、可观察结果，关联真实需求。最多 5 条，每条不超过 180 字。"

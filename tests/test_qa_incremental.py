@@ -196,3 +196,41 @@ def test_qa_repair_budget_is_scoped_to_criterion(monkeypatch):
         assert calls == [(("debug", "WP1:qa_contract:tests/test_auth.py:FLOW-02.1"),)]
     finally:
         active.reset(token)
+
+
+def test_repair_receives_protected_source_without_sibling_tests(monkeypatch):
+    from pathlib import Path
+    def repair(**kwargs):
+        assert kwargs["extra_context"]["readonly_implementation"] == {"app/auth.py":"ROLE = 'reader'"}
+        assert "暴露缺陷" in kwargs["extra_context"]["repair_contract"]
+        assert "app/auth.py" in kwargs["protected_files"]
+        target = Path(kwargs["workdir"]) / "tests/test_books.py"
+        target.write_text("def test_ac_a():\n    assert x == 2\n", encoding="utf8")
+        return {"status":"fixed"}
+    monkeypatch.setattr(qa.debug_agent, "run_debug_agent", repair)
+    context = dict(fixtures={}, workspace_inputs={"app/auth.py":"ROLE = 'reader'", "tests/other.py":"# test"})
+    result = qa._repair("tests/test_books.py", "def test_ac_a():\n    assert x == 1\n",
+                        {"A":"failed"}, context, None, "run")
+    assert "x == 2" in result
+
+
+def test_harness_keeps_assertions_and_scopes_to_acceptance():
+    from backend.studio import qa_harness
+    source = "def test_ac_x():\n    row = page.get_by_role('row').filter(has_text='reader')\n    assert row.is_visible()\n"
+    sibling = source.replace("test_ac_x","test_original")
+    changes = qa_harness.adapt(source+sibling, "element('article', loan.reader_name)")
+    result = qa_harness.apply(source+sibling, changes)
+    assert "article" in result and result.endswith(sibling)
+    assert result.count("assert row.is_visible()") == 2
+    assert not qa_harness.adapt(result, "element('article', loan.reader_name)")
+
+
+def test_harness_opt_in(monkeypatch):
+    from backend.studio import qa_harness
+    name = "tests/test_app.py"
+    state = dict(run_id="r",options=dict(turbo=True,browser_checks={name:{}}))
+    monkeypatch.setenv("WF_QA_HARNESS_FILE",name)
+    monkeypatch.setenv("WF_SUPERVISE_RUN","other")
+    assert not qa_harness.requested(state)
+    monkeypatch.setenv("WF_SUPERVISE_RUN","r")
+    assert qa_harness.requested(state) == name

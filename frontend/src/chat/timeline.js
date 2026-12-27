@@ -465,6 +465,12 @@ export function gate(data) {
   }
   if (status === "ready")
     return row("下一步 · " + stages[stage], button("start", "开始" + stages[stage], true));
+  if (status === "failed" && Date.parse(run.provider_wait?.expires_at) > Date.now()) {
+    const due = new Date(run.provider_wait.retry_at);
+    const label = due.getTime() <= Date.now() ? "正在等待自动重试" : "将在 " + due.toLocaleString() + " 自动重试";
+    return row("等待模型额度恢复，" + h(label),
+      button("pause", "暂停自动重试"), button("resume", "立即重试"));
+  }
   if (status === "failed" || status === "paused")
     return row(
       status === "failed" ? "运行中断，已保留进度" : "已暂停",

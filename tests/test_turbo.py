@@ -284,3 +284,17 @@ def test_recheck_only_unlocated_positive_evidence():
             return json.dumps(dict(rows=[["A",True,"actual quote"]]))
     matrix = cg.audit(doc, "architecture", dict(summary="actual quote correct text"), provider=Client(), turbo=True)
     assert [r["passed"] for r in matrix["rows"]] == [True,False,True]
+
+
+def test_high_risk_rejection_is_repairable_in_turbo(engine):
+    class Reviewer:
+        model = "review"
+        def complete(self, messages):
+            return json.dumps(dict(passed=False, risk="high", reason="login status", owner="DEV",
+                                   suggestion="fix status", retest="check 401"))
+    engine.provider = Reviewer()
+    state, changes = sample()
+    state["options"].update(turbo=True, recovery=True)
+    with pytest.raises(ValueError, match="failed 独立审核退回实现"):
+        recovery.review(engine, state, changes, dict(parent="base"))
+    assert recovery.history(engine, "demo")[-1]["outcome"] == "rejected"

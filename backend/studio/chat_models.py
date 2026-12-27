@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+from . import research
 from ..app.planner.providers import (
     HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, CodexProvider, resolve_codex_bin, OfflineProvider, ReplayProvider,
     resolve_opencode_bin, resolve_agy_bin, chat_factory,
@@ -164,10 +165,13 @@ def summary(store, rid):
 def scope(store, rid):
     config = ledger.load(store, rid)
     token = _active.set((store, rid, config) if config else None)
-    factory = chat_factory.set(provider if config else None)
+    enabled = research.settings(store,rid)
+    search_token = research.current.set(enabled)
+    factory = chat_factory.set(provider if config or enabled else None)
     try:
         yield
     finally:
+        research.current.reset(search_token)
         chat_factory.reset(factory)
         _active.reset(token)
 
@@ -228,11 +232,16 @@ def _build(route, factory):
 
 def provider(node, injected=None, *, selector='', factory=None, repair=False):
     from .execution_limits import active, Resilient
-    if isinstance(injected, Resilient):
+    from . import model_slots
+    if isinstance(injected, (Resilient, model_slots.Client)):
         return injected
     backend = _provider(node, injected, selector, factory, repair)
+    if research.current.get() and not isinstance(backend, (Metered, OfflineProvider, ReplayProvider, research.Enriched)):
+        backend = research.Enriched(backend, "repair" if repair else node)
     limits = active.get()
-    return Resilient(backend, limits, node) if limits else backend
+    if limits:
+        return Resilient(backend, limits, node)
+    return model_slots.Client(backend, node) if model_slots.active.get() else backend
 
 
 def _provider(node, injected, selector, factory, repair):
@@ -262,6 +271,7 @@ class Metered:
         self.repair = repair or node == 'repair'
 
     def complete(self, messages, **kwargs):
+        messages = research.augment(messages, 'repair' if self.repair else self.node)
         route = _resolve(self.config, self.node, self.selector)
         budget = self.config['budget']
         prices = route['prices']

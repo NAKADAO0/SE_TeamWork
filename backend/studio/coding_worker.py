@@ -423,15 +423,17 @@ def request_files(core,rid,req,model,script,invoke,cancelled):
         from .execution_limits import Resilient, active
         model.timeout = req["remaining_s"]
         limits = active.get()
-        client = Resilient(model, limits, "worker", deadline=time.monotonic()+model.timeout) if limits else model
+        from . import model_slots
+        client = Resilient(model, limits, "worker", deadline=time.monotonic()+model.timeout) if limits else model_slots.Client(model, "worker")
+        from . import research
         raw = client.complete(
-            [
+            research.augment([
                 {
                     "role": "user",
                     "content": '按任务实现业务文件，仅输出 JSON {"files":{"相对路径":"完整内容"}}，禁止命令与工具。'
                     + json.dumps(req, ensure_ascii=False),
                 }
-            ],
+            ],"coding"),
             cli_env={
                 k: v
                 for k, v in os.environ.items()

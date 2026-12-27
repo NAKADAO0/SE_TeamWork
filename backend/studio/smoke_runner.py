@@ -3,6 +3,7 @@ import json
 import subprocess
 import secrets
 import sys
+import tempfile
 from .sandbox import clean_env, kill_tree
 
 SCRIPT = r'''
@@ -25,7 +26,13 @@ with TestClient(app) as client:
         passed=True; details=[]
         for step in scenario.get('steps',[]):
             path=substitute(step['path'])
+            cookies = dict(client.cookies)
+            if step.get('anonymous'):
+                client.cookies.clear()
             response=client.request(step['method'],path,json=substitute(step.get('json',step.get('body',step.get('request_body')))),headers=substitute(step.get('headers',{})))
+            if step.get('anonymous'):
+                client.cookies.clear()
+                client.cookies.update(cookies)
             ok=response.status_code==step['expect_status']
             expected=step.get('assert_json',step.get('expect_json',{}))
             if ok and expected:
@@ -36,6 +43,11 @@ with TestClient(app) as client:
                 data=response.json()
                 if isinstance(data,dict):
                     variables.update({k:v for k,v in data.items() if isinstance(v,(str,int,float,bool))})
+                    if ok and 200 <= response.status_code < 300:
+                        for key, item in data.items():
+                            if (isinstance(item, dict) and type(item.get('id')) in (str, int)
+                                    and key + '_id' not in data):
+                                variables[key + '_id'] = item['id']
                     for i,item in enumerate(data.get('options',[])):
                         if isinstance(item,dict) and 'id' in item:variables[f'option_{i}_id']=item['id']
             except (ValueError,AttributeError,TypeError): pass
@@ -53,8 +65,14 @@ print('SMOKE_RESULT='+json.dumps(results))
 
 
 def run_smoke(sandbox, scenarios, timeout):
+    with tempfile.TemporaryDirectory(prefix="studio-smoke-") as home:
+        return _run_smoke(sandbox, scenarios, timeout, home)
+
+
+def _run_smoke(sandbox, scenarios, timeout, home):
     proc = sandbox.spawn([sys.executable, '-c', SCRIPT, json.dumps(scenarios)], cwd=sandbox.root,
-                            env=dict(clean_env(), APP_SECRET_KEY=secrets.token_hex(32),
+                            env=dict(clean_env(), HOME=home, USERPROFILE=home, STUDIO_APP_DATA=home,
+                                     APP_SECRET_KEY=secrets.token_hex(32),
                                      DATABASE_PATH=str(sandbox.root / (secrets.token_hex(12)+".sqlite3"))),
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=sys.platform != 'win32', creationflags=subprocess.CREATE_NEW_PROCESS_GROUP if sys.platform == 'win32' else 0)

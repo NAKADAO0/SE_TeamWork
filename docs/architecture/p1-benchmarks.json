@@ -1,0 +1,272 @@
+{
+  "chain": {
+    "runs": [
+      {
+        "mode": "p1",
+        "seconds": 17.941,
+        "tests": 3,
+        "calls": 4,
+        "reused": 2,
+        "events": [
+          {
+            "event": "draft.started",
+            "parent": "WP1",
+            "lane": "WP3",
+            "digest": "a3e365389edd2b28da2e433be99af1a7423fcbecda5183da6862cd09be83dc8a"
+          },
+          {
+            "event": "draft.reused",
+            "lane": "WP3",
+            "digest": "a3e365389edd2b28da2e433be99af1a7423fcbecda5183da6862cd09be83dc8a"
+          },
+          {
+            "event": "draft.started",
+            "parent": "WP3",
+            "lane": "WP4",
+            "digest": "791ba385432016c9f4a464a33589f3b7754664b1b15654ece9572389c92c475b"
+          },
+          {
+            "event": "draft.reused",
+            "lane": "WP4",
+            "digest": "791ba385432016c9f4a464a33589f3b7754664b1b15654ece9572389c92c475b"
+          }
+        ],
+        "slots": {
+          "count": 4,
+          "peak": 1,
+          "capacity": 2,
+          "wait_ms": 2.74
+        }
+      },
+      {
+        "mode": "p0",
+        "seconds": 24.438,
+        "tests": 3,
+        "calls": 4,
+        "reused": 0,
+        "events": [],
+        "slots": null
+      },
+      {
+        "mode": "p0",
+        "seconds": 24.015,
+        "tests": 3,
+        "calls": 4,
+        "reused": 0,
+        "events": [],
+        "slots": null
+      },
+      {
+        "mode": "p1",
+        "seconds": 18.443,
+        "tests": 3,
+        "calls": 4,
+        "reused": 2,
+        "events": [
+          {
+            "event": "draft.started",
+            "parent": "WP1",
+            "lane": "WP3",
+            "digest": "a3e365389edd2b28da2e433be99af1a7423fcbecda5183da6862cd09be83dc8a"
+          },
+          {
+            "event": "draft.reused",
+            "lane": "WP3",
+            "digest": "a3e365389edd2b28da2e433be99af1a7423fcbecda5183da6862cd09be83dc8a"
+          },
+          {
+            "event": "draft.started",
+            "parent": "WP3",
+            "lane": "WP4",
+            "digest": "791ba385432016c9f4a464a33589f3b7754664b1b15654ece9572389c92c475b"
+          },
+          {
+            "event": "draft.reused",
+            "lane": "WP4",
+            "digest": "791ba385432016c9f4a464a33589f3b7754664b1b15654ece9572389c92c475b"
+          }
+        ],
+        "slots": {
+          "count": 4,
+          "peak": 1,
+          "capacity": 2,
+          "wait_ms": 2.87
+        }
+      },
+      {
+        "mode": "p1",
+        "seconds": 20.434,
+        "tests": 3,
+        "calls": 4,
+        "reused": 2,
+        "events": [
+          {
+            "event": "draft.started",
+            "parent": "WP1",
+            "lane": "WP3",
+            "digest": "a3e365389edd2b28da2e433be99af1a7423fcbecda5183da6862cd09be83dc8a"
+          },
+          {
+            "event": "draft.reused",
+            "lane": "WP3",
+            "digest": "a3e365389edd2b28da2e433be99af1a7423fcbecda5183da6862cd09be83dc8a"
+          },
+          {
+            "event": "draft.started",
+            "parent": "WP3",
+            "lane": "WP4",
+            "digest": "791ba385432016c9f4a464a33589f3b7754664b1b15654ece9572389c92c475b"
+          },
+          {
+            "event": "draft.reused",
+            "lane": "WP4",
+            "digest": "791ba385432016c9f4a464a33589f3b7754664b1b15654ece9572389c92c475b"
+          }
+        ],
+        "slots": {
+          "count": 4,
+          "peak": 1,
+          "capacity": 2,
+          "wait_ms": 3.01
+        }
+      },
+      {
+        "mode": "p0",
+        "seconds": 25.065,
+        "tests": 3,
+        "calls": 4,
+        "reused": 0,
+        "events": [],
+        "slots": null
+      }
+    ],
+    "medians": {
+      "p0": 24.438,
+      "p1": 18.443,
+      "reduction_pct": 24.53
+    }
+  },
+  "mixed": {
+    "runs": [
+      {
+        "mode": "p1",
+        "seconds": 19.294,
+        "tests": 3,
+        "calls": 5,
+        "reused": 0,
+        "events": [],
+        "slots": {
+          "count": 5,
+          "peak": 2,
+          "capacity": 2,
+          "wait_ms": 3.14
+        }
+      },
+      {
+        "mode": "p0",
+        "seconds": 19.018,
+        "tests": 3,
+        "calls": 5,
+        "reused": 0,
+        "events": [],
+        "slots": null
+      },
+      {
+        "mode": "p0",
+        "seconds": 21.411,
+        "tests": 3,
+        "calls": 5,
+        "reused": 0,
+        "events": [],
+        "slots": null
+      },
+      {
+        "mode": "p1",
+        "seconds": 19.694,
+        "tests": 3,
+        "calls": 5,
+        "reused": 0,
+        "events": [],
+        "slots": {
+          "count": 5,
+          "peak": 2,
+          "capacity": 2,
+          "wait_ms": 2.85
+        }
+      },
+      {
+        "mode": "p1",
+        "seconds": 19.236,
+        "tests": 3,
+        "calls": 5,
+        "reused": 0,
+        "events": [],
+        "slots": {
+          "count": 5,
+          "peak": 2,
+          "capacity": 2,
+          "wait_ms": 2.9
+        }
+      },
+      {
+        "mode": "p0",
+        "seconds": 18.863,
+        "tests": 3,
+        "calls": 5,
+        "reused": 0,
+        "events": [],
+        "slots": null
+      }
+    ],
+    "medians": {
+      "p0": 19.018,
+      "p1": 19.294,
+      "reduction_pct": -1.45
+    }
+  },
+  "repairs": {
+    "runs": [
+      {
+        "mode": "p1",
+        "seconds": 0.883,
+        "calls": 4,
+        "repaired": 4
+      },
+      {
+        "mode": "p0",
+        "seconds": 1.702,
+        "calls": 4,
+        "repaired": 4
+      },
+      {
+        "mode": "p0",
+        "seconds": 1.706,
+        "calls": 4,
+        "repaired": 4
+      },
+      {
+        "mode": "p1",
+        "seconds": 0.907,
+        "calls": 4,
+        "repaired": 4
+      },
+      {
+        "mode": "p1",
+        "seconds": 0.873,
+        "calls": 4,
+        "repaired": 4
+      },
+      {
+        "mode": "p0",
+        "seconds": 1.701,
+        "calls": 4,
+        "repaired": 4
+      }
+    ],
+    "medians": {
+      "p0": 1.702,
+      "p1": 0.883,
+      "reduction_pct": 48.12
+    }
+  }
+}
