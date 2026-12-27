@@ -40,6 +40,9 @@ def messages(task, context, constraints, design, feedback=None):
                        '仅对 allowed_files 列出的文件各返回一个对象。若为测试包，测试 FastAPI TestClient 对外接口，'
                        '避免猜测未定义的内部符号、CSS类名和文案细节。界面确保键盘可达、中文、配色对比度，'
                        '不要加载外部资源。')
+    if design.get("target_stack",{}).get("frontend") == "threejs":
+        from ..web_assets import DIRECTIVE
+        asset_rule += DIRECTIVE
     if context.get("frozen_contract"):
         asset_rule += (" 严格按 context.frozen_contract 的接口、状态码、导入路径实现，优先于不一致的旧任务说明。测试与基座已冻结，禁止修改。"
                        " 每个函数都必须有实际调用者。不得重复实现权限校验、审计或已有的工具函数。只实现当前文件职责，保留所有权限和事务保护。"
@@ -83,7 +86,8 @@ def generate(conversation, provider=None, on_usage=lambda _: None):
         payload = {}
     task = payload.get('task')
     contract = isinstance(task, dict) and task.get('id') == 'BP-CONTRACT'
-    provider = chat_models.provider('contract' if contract else 'coding', provider,
+    node = "contract" if contract or (isinstance(task, dict) and task.get("id") == "QA") else "coding"
+    provider = chat_models.provider(node, provider,
                                     factory=HttpProvider.from_env, repair=bool(payload.get('feedback')))
     from ..runtime import extract_json
     conversation = list(conversation)

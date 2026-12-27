@@ -1,0 +1,358 @@
+{
+  "run": "RUN-2a666a98a6e9",
+  "deps": {
+    "WP1": [],
+    "WP2": [
+      "WP1"
+    ],
+    "WP3": [],
+    "WP4": [
+      "WP3"
+    ],
+    "WP5": [
+      "WP3"
+    ],
+    "WP6": [
+      "WP3",
+      "WP5"
+    ],
+    "WP7": [
+      "WP2",
+      "WP3"
+    ],
+    "WP8": [
+      "WP2",
+      "WP3",
+      "WP4",
+      "WP6",
+      "WP7"
+    ]
+  },
+  "tasks": {
+    "T-MSG-01": [
+      "implementation",
+      [
+        "requirements.txt",
+        "app/__init__.py"
+      ],
+      []
+    ],
+    "T-MSG-02": [
+      "implementation",
+      [
+        "app/main.py",
+        "app/config.py"
+      ],
+      []
+    ],
+    "T-MSG-03": [
+      "verification",
+      [],
+      [
+        "tests/conftest.py",
+        "tests/test_health_and_static.py",
+        "tests/test_coverage_gate.py",
+        "tests/test_static_scans.py"
+      ]
+    ],
+    "T-MSG-04": [
+      "implementation",
+      [
+        "static/index.html",
+        "static/css/app.css",
+        "static/js/main.js",
+        "static/js/state.js",
+        "static/js/viewport.js"
+      ],
+      []
+    ],
+    "T-MSG-05": [
+      "verification",
+      [],
+      [
+        "tests/smoke/test_r1_workspace.py"
+      ]
+    ],
+    "T-MSG-06": [
+      "implementation",
+      [
+        "static/js/furniture.js"
+      ],
+      []
+    ],
+    "T-MSG-07": [
+      "verification",
+      [],
+      [
+        "tests/smoke/test_r2_furniture.py"
+      ]
+    ],
+    "T-MSG-08": [
+      "implementation",
+      [
+        "static/js/environment.js"
+      ],
+      []
+    ],
+    "T-MSG-09": [
+      "implementation",
+      [
+        "static/js/devices.js"
+      ],
+      []
+    ],
+    "T-MSG-10": [
+      "verification",
+      [],
+      [
+        "tests/smoke/test_r3_r4_environment_devices.py"
+      ]
+    ],
+    "T-MSG-11": [
+      "implementation",
+      [
+        "app/db.py",
+        "app/auth_context.py",
+        "app/schemas.py",
+        "app/repositories/plans.py",
+        "app/services/plans.py",
+        "app/routes/plans.py"
+      ],
+      []
+    ],
+    "T-MSG-12": [
+      "implementation",
+      [
+        "static/js/plans.js"
+      ],
+      []
+    ],
+    "T-MSG-13": [
+      "verification",
+      [],
+      [
+        "tests/test_plans_api.py"
+      ]
+    ],
+    "T-MSG-14": [
+      "verification",
+      [],
+      [
+        "tests/test_plan_recovery.py",
+        "tests/smoke/test_r5_plan_recovery.py"
+      ]
+    ],
+    "T-MSG-15": [
+      "integration",
+      [],
+      []
+    ]
+  },
+  "lanes": {
+    "WP1": [
+      "T-MSG-01"
+    ],
+    "WP2": [
+      "T-MSG-02",
+      "T-MSG-03"
+    ],
+    "WP3": [
+      "T-MSG-04",
+      "T-MSG-05"
+    ],
+    "WP4": [
+      "T-MSG-06",
+      "T-MSG-07"
+    ],
+    "WP5": [
+      "T-MSG-08"
+    ],
+    "WP6": [
+      "T-MSG-09",
+      "T-MSG-10"
+    ],
+    "WP7": [
+      "T-MSG-11",
+      "T-MSG-12",
+      "T-MSG-13",
+      "T-MSG-14"
+    ],
+    "WP8": [
+      "T-MSG-15"
+    ]
+  },
+  "deferred": [
+    "tests/smoke/test_r1_workspace.py",
+    "tests/smoke/test_r2_furniture.py",
+    "tests/smoke/test_r3_r4_environment_devices.py",
+    "tests/smoke/test_r5_plan_recovery.py",
+    "tests/test_coverage_gate.py",
+    "tests/test_health_and_static.py",
+    "tests/test_plan_recovery.py",
+    "tests/test_plans_api.py",
+    "tests/test_static_scans.py"
+  ],
+  "events": [
+    [
+      12082,
+      "WP3",
+      1,
+      0,
+      1,
+      null,
+      "tests/smoke/test_r1_workspace.py:161: PY-QA-WEAK-01 [PY-QA-WEAK-01] 测试 `test_ac_f",
+      []
+    ],
+    [
+      12107,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12129,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12207,
+      "WP3",
+      1,
+      2,
+      39,
+      0.0,
+      "测试未全部通过，失败 39，跳过 0，通过 2",
+      [
+        "E       ModuleNotFoundError: No module named 'app.main'",
+        "E         E       ModuleNotFoundError: No module named 'app.main'",
+        "E       ModuleNotFoundError: No module named 'live_http_smoke'",
+        "E         app/schemas.py:33: inconsistent or excessive indentation",
+        "E         Left contains 11 more items, first extra item: 'app/schemas.py:33: inconsistent or excessive indentation'"
+      ]
+    ],
+    [
+      12232,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12254,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12286,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "修改超出任务契约",
+      []
+    ],
+    [
+      12329,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "修改超出任务契约",
+      []
+    ],
+    [
+      12368,
+      "WP2",
+      1,
+      1,
+      8,
+      44.73684210526316,
+      "测试未全部通过，失败 8，跳过 0，通过 1",
+      [
+        "E         E               RuntimeError: Could not determine home directory.",
+        "E               RuntimeError: Could not determine home directory.",
+        "E         app/schemas.py:33: inconsistent or excessive indentation",
+        "E         Left contains 11 more items, first extra item: 'app/schemas.py:33: inconsistent or excessive indentation'"
+      ]
+    ],
+    [
+      12393,
+      "WP3",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12403,
+      "WP2",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12425,
+      "WP2",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12465,
+      "WP2",
+      -1,
+      0,
+      0,
+      null,
+      "修改超出任务契约",
+      []
+    ],
+    [
+      12490,
+      "WP2",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ],
+    [
+      12512,
+      "WP2",
+      -1,
+      0,
+      0,
+      null,
+      "未得到可执行的局部修改，或修改数量超限",
+      []
+    ]
+  ]
+}

@@ -4,7 +4,7 @@ import re
 import json
 import os
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from contextvars import copy_context
 from threading import Lock, BoundedSemaphore
 
@@ -23,7 +23,8 @@ def isolated(provider):
 
 
 def underlying(provider):
-    if isinstance(provider, Resilient):
+    from .model_slots import Client
+    if isinstance(provider, (Resilient, Client)):
         provider = provider.backend
     return getattr(provider, "backend", provider)
 
@@ -189,6 +190,7 @@ def execute(provider, jobs, metrics, call, *, on_result=None):
             timing['wall_ms'] = round((time.monotonic()-start)*1000, 3)
 
     futures = {}
+    reviewer_failed = False
     try:
         if not safe or size == 1:
             results = {}
@@ -199,15 +201,32 @@ def execute(provider, jobs, metrics, call, *, on_result=None):
                 if on_result:
                     on_result(i, results[i])
             return results
-        for i in jobs:
-            futures[i] = pool.submit(copy_context().run, invoke, i, time.monotonic())
+        pending = iter(jobs)
         results = {}
-        for i, future in futures.items():
-            results[i] = future.result()
-            if on_result:
-                on_result(i, results[i])
+        while True:
+            for i in pending:
+                futures[pool.submit(copy_context().run, invoke, i, time.monotonic())] = i
+                if len(futures) == size:
+                    break
+            if not futures:
+                break
+            done, _ = wait(futures, return_when=FIRST_COMPLETED)
+            # Persist successes before propagating a concurrent provider error.
+            for future in sorted(done, key=lambda f: f.exception() is not None):
+                i = futures.pop(future)
+                reviewer_failed = future.exception() is not None
+                results[i] = future.result()
+                if on_result:
+                    on_result(i, results[i])
         return results
     finally:
-        for future in futures.values():
-            future.exception()
+        running = [future for future in futures if not future.cancel()]
+        if running:
+            # An in-flight reviewer can still write metering data. Drain it before
+            # releasing the run lock, without admitting further queued chunks.
+            wait(running)
+            if reviewer_failed and on_result:
+                for future in running:
+                    if future.exception() is None:
+                        on_result(futures[future], future.result())
         metrics['queue_ms'] = sum(t.get('queue_ms', 0) for t in metrics['chunks'])

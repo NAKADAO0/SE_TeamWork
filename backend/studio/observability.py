@@ -4,8 +4,8 @@ from __future__ import annotations
 import os
 from datetime import datetime
 
-_PLATFORM_CATEGORIES = {"environment", "transient", "review_transport", "billing"}
-_MODEL_CATEGORIES = {"code", "test", "contract", "high_risk", "unknown"}
+_PLATFORM_CATEGORIES = {"environment", "transient", "review_transport", "billing", "quota"}
+_MODEL_CATEGORIES = {"code", "test", "contract", "high_risk", "unknown", "repair_exhausted"}
 
 
 def _parse_iso(value: str | None) -> float | None:

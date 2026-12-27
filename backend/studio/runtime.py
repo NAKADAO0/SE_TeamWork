@@ -47,6 +47,11 @@ def checkpoint(store, rid):
     return state
 
 
+def _model_scope(store, rid, state):
+    cfg = (state.get("project_rules") or {}).get("web_search") or state.get("search_config") or {}
+    return chat_models.scope(store,rid) if chat_enabled() or cfg.get("enabled") else nullcontext()
+
+
 def operation(store, rid, key, node, invoke, role=None):
     state = checkpoint(store, rid)
     if state.get("coordinated") and state["stage"] in ("input", "requirements", "product") and not role:
@@ -75,7 +80,7 @@ def operation(store, rid, key, node, invoke, role=None):
     db.change(store, rid, "node.started", {"node_id": node, "node_execution_id": execution_id, "role": role}, started)
     started = time.monotonic()
     try:
-        with chat_models.scope(store, rid) if chat_enabled() else nullcontext():
+        with _model_scope(store, rid, state):
             output = invoke()
         if chat_enabled() and output in (None, {}, [], ""):
             raise ValueError("节点未产生有效结果")
@@ -367,6 +372,7 @@ def route_requirement_details(value, kind, context):
 
 
 def model_turn(store, rid, kind, context, role=None, snapshot=None):
+    state = snapshot or {}
     if context.get("roundtable"):
         role_id = role["id"] if role else {"synthesis": "@host", "review": "@reviewer"}.get(kind)
         state = snapshot or db.read(store, rid)
@@ -374,10 +380,13 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
             role = document_role(context["stage"], role_id == "@host")
             role_id = role["id"]
         context = model_context(state, context, role_id)
+        if (state.get("project_template") or {}).get("template_id") == "threejs-web":
+            from .templates import template_prompt_context
+            context["web_design"] = template_prompt_context(state, context["stage"])
         if any(item.get('sections') for item in state.get('input_attachments',[])):
             from .spec_sections import excerpts
             context['original_passages']=excerpts(state,context,role_id)
-    with chat_models.scope(store, rid) if chat_enabled() else nullcontext():
+    with _model_scope(store, rid, state):
         value = call_model(kind, context, role) if role else call_model(kind, context)
     if context.get("stage") == "requirements" and kind in ("synthesis", "review"):
         route_requirement_details(value, kind, context)
@@ -953,6 +962,10 @@ def detailed_design_work(store, rid):
     epoch = state.get("planning_epoch", 1)
     from .templates import template_prompt_context
     tpl_directives = template_prompt_context(state, "detailed_design")
+    from .web_assets import DIRECTIVE, TEMPLATE
+    three = (state.get("project_template") or {}).get("template_id") == TEMPLATE
+    if three:
+        tpl_directives += DIRECTIVE
     context = dict(
         design_spec=state["spec"],
         approved_proposals=pm_handoff(state),
@@ -969,6 +982,8 @@ def detailed_design_work(store, rid):
 
     def write_design():
         doc = call_model("detailed_design", context, member("architect"))
+        if three:
+            doc["target_stack"]["frontend"] = "threejs"
         checks = (context["approved_proposals"] or {}).get("ui_acceptance")
         if checks:
             doc["ui_acceptance"] = checks
@@ -1027,7 +1042,7 @@ def _patch_plan_with_cli(store, ref, plan, doc, errors):
     """Apply targeted CLI patches to an existing plan instead of regenerating from scratch."""
     if not ref or not isinstance(plan, dict) or not plan.get("tasks") or not errors:
         return None, None
-    provider = HttpProvider.from_env()
+    provider = chat_models.provider("repair",factory=HttpProvider.from_env)
     ws_summary = [
         {"id": w.get("id"), "title": w.get("title"), "owned_files": w.get("owned_files") or []}
         for w in ((doc or {}).get("workstreams") or [])
@@ -1089,19 +1104,98 @@ def _patch_plan_with_cli(store, ref, plan, doc, errors):
     if not changed:
         return None, None
 
-    pid, old_rev = ref["plan_id"], int(ref["revision"])
-    new_rev = old_rev + 1
-    with db.transaction(store) as conn:
-        row = conn.execute("SELECT document FROM revisions WHERE plan_id=? AND revision=?", (pid, old_rev)).fetchone()
-        orig_doc = json.loads(row[0]) if row else {}
-        new_doc = dict(orig_doc, tasks=patched["tasks"], workstreams=patched.get("workstreams", orig_doc.get("workstreams", [])), revision=new_rev)
-        conn.execute("UPDATE plans SET revision=? WHERE id=?", (new_rev, pid))
-        conn.execute("INSERT INTO revisions VALUES (?,?,?)", (pid, new_rev, json.dumps(new_doc, ensure_ascii=False)))
-        for kind in ("execution", "confirmation"):
-            arow = conn.execute("SELECT body FROM artifacts WHERE plan_id=? AND revision=? AND kind=?", (pid, old_rev, kind)).fetchone()
-            if arow:
-                conn.execute("INSERT OR REPLACE INTO artifacts VALUES (?,?,?,?)", (pid, new_rev, kind, arow[0]))
-    return {"plan_id": pid, "revision": new_rev}, patched
+    return _save_candidate(store, ref, patched)
+
+
+def _save_candidate(store, ref, draft):
+    # A revision never inherits validation or execution artifacts of the previous plan.
+    result = store.append(ref["plan_id"], int(ref["revision"]), draft)
+    updated = dict(plan_id=result["plan_id"],revision=result["revision"])
+    return updated, store.read(updated["plan_id"],updated["revision"])["plan"]
+
+
+def normalize_verification(plan, doc):
+    """Separate test authorship from integration and specify concrete HTTP checks."""
+    new = copy.deepcopy(plan)
+    tasks = new["tasks"]
+    owners = {}
+    for t in tasks:
+        if t.get("kind")=="verification":
+            for path in t.get("test_files",[]):
+                owners.setdefault(path,[]).append(t["id"])
+    for t in tasks:
+        if t.get("kind")!="integration":
+            continue
+        shared = [p for p in t.get("test_files",[]) if len(owners.get(p,[]))==1]
+        if shared:
+            t["test_files"] = [p for p in t["test_files"] if p not in shared]
+            note = "集成时运行独立验证任务维护的测试，不重复编写：" + "、".join(shared)
+            if note not in t.setdefault("acceptance",[]):
+                t["acceptance"].append(note)
+    for rule, ac in cg.criteria(doc):
+        if ac.get("verify_method")!="live_http_smoke" or not ac.get("when") or not ac.get("then"):
+            continue
+        ids = {tid for w in new.get("workstreams",[]) if w["id"]==rule.get("workstream") for tid in w["task_ids"]}
+        possible = [t for t in tasks if t["id"] in ids and t.get("kind") in ("integration","verification")]
+        if not possible:
+            possible = [t for t in tasks if t.get("kind")=="integration"]
+        if len(possible)!=1:
+            continue
+        check = (f"真实 HTTP 验证 {cg.test_name(ac['ac_id'])}：{ac['when']} → {ac['then']}；"
+                 "记录响应与操作前后的状态，按契约校验副作用。")
+        items = possible[0].setdefault("acceptance",[])
+        if check not in items:
+            items.append(check)
+    return new
+
+
+def _prepare_audit(store, ref, plan, state, doc):
+    if state.get("auto_supervise") and state.get("turbo"):
+        normalized = normalize_verification(plan,doc)
+        if normalized != plan:
+            # Replay the exact revision if the subsequent independent review
+            # failed. Re-appending to the original revision would conflict.
+            key = f"planning:{state.get('planning_epoch', 1)}:normalize:{cg.fingerprint([ref, normalized, doc])}"
+            updated = operation(store, state["id"], key, "plan",
+                                lambda: _save_candidate(store, ref, normalized)[0])
+            return updated, store.read(updated["plan_id"], updated["revision"])["plan"]
+    return ref, plan
+
+
+def patch_plan(store, rid, prefix, ref, plan, doc, errors):
+    """Checkpoint both successful and empty patch results. Never spend a fallback
+    generation when the provider is unavailable or the run was paused."""
+    from .recovery import classify
+    key = prefix + ":patch:" + cg.fingerprint([ref, cg.artifact("planning", plan), doc, errors])
+    def invoke():
+        try:
+            updated, _ = _patch_plan_with_cli(store, ref, plan, doc, errors)
+        except (Paused, chat_models.Blocked):
+            raise
+        except Exception as exc:
+            if classify(exc)[0] in ("quota", "billing"):
+                raise
+            return dict(ref=None, reason=str(exc)[:400])
+        return dict(ref=updated)
+    updated = operation(store, rid, key, "plan", invoke)["ref"]
+    if not updated:
+        return None, None
+    return updated, store.read(updated["plan_id"], updated["revision"])["plan"]
+
+
+def audit_plan(store, rid, state, doc, plan):
+    """Reject conflicting writers before paying for an independent semantic review."""
+    errors = cg.ownership_errors(doc, plan)
+    digest = cg.fingerprint(cg.artifact("planning", plan))
+    if errors:
+        return dict(stage="planning", version=cg.VERSION, contract=cg.fingerprint(doc),
+                    artifact=digest, rows=[], structural_errors=errors), errors
+    # A new revision number alone is not new evidence. Retry failed calls, but
+    # do not buy a different verdict on the same material within a planning epoch.
+    audit_key = f"planning:{state.get('planning_epoch', 1)}:audit:{cg.fingerprint(doc)}:{digest}"
+    matrix = operation(store, rid, audit_key, "review",
+                       lambda: cg.audit(doc, "planning", plan, **audit_options(state)))
+    return matrix, cg.failures(matrix)
 
 
 def planning_work(store, rid, adapter):
@@ -1130,16 +1224,12 @@ def planning_work(store, rid, adapter):
         seed_plan = last_fb["previous_plan"]
         seed_errors = last_fb["mandatory_corrections"]
         for p_idx in range(3):
-            p_key = prefix + f":patch:{cg.fingerprint(doc)}:{p_idx}"
-            try:
-                p_ref, p_plan = _patch_plan_with_cli(store, seed_ref, seed_plan, doc, seed_errors)
-            except Exception:
-                p_ref, p_plan = None, None
+            p_ref, p_plan = patch_plan(store, rid, prefix, seed_ref, seed_plan, doc, seed_errors)
             if not p_ref or not p_plan:
                 break
             ref, plan = p_ref, p_plan
-            matrix = operation(store, rid, p_key+":audit", "review", lambda: cg.audit(doc, "planning", plan, **audit_options(state)))
-            errors = cg.ownership_errors(doc, plan) + cg.failures(matrix)
+            ref, plan = _prepare_audit(store,ref,plan,state,doc)
+            matrix, errors = audit_plan(store, rid, state, doc, plan)
             db.change(store, rid, "contract.planning", {"mode": "incremental_patch", "attempt": p_idx+1, "errors": errors},
                       lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
             if not errors:
@@ -1150,10 +1240,7 @@ def planning_work(store, rid, adapter):
         for attempt in range(3):
             key = prefix+":plan" + (f":{cg.fingerprint(doc)}:{attempt}" if doc else "")
             if doc and ref and plan and errors and attempt > 0:
-                try:
-                    p_ref, p_plan = _patch_plan_with_cli(store, ref, plan, doc, errors)
-                except Exception:
-                    p_ref, p_plan = None, None
+                p_ref, p_plan = patch_plan(store, rid, prefix, ref, plan, doc, errors)
                 if p_ref and p_plan:
                     ref, plan = p_ref, p_plan
                 else:
@@ -1164,8 +1251,8 @@ def planning_work(store, rid, adapter):
                 if not doc:
                     break
                 plan = store.read(ref["plan_id"], ref["revision"])["plan"]
-            matrix = operation(store, rid, key+":audit", "review", lambda: cg.audit(doc, "planning", plan, **audit_options(state)))
-            errors = cg.ownership_errors(doc, plan) + cg.failures(matrix)
+            ref, plan = _prepare_audit(store,ref,plan,state,doc)
+            matrix, errors = audit_plan(store, rid, state, doc, plan)
             db.change(store, rid, "contract.planning", {"attempt":attempt+1,"errors":errors},
                       lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
             if not errors:
@@ -1224,7 +1311,7 @@ def _debug_stage(store, rid, stage, errors):
 
 def work(store, rid, adapter):
     try:
-        from .supervisor import turbo_next
+        from .supervisor import enabled_for, turbo_next
         # Delegation, intake with requirements, product, design, architecture and planning.
         for _ in range(6):
             state = checkpoint(store, rid)
@@ -1255,10 +1342,21 @@ def work(store, rid, adapter):
                   lambda s: s.update(status="paused", error=exc.code, pause_requested=False))
     except Exception as exc:
         reason = str(exc.detail) if isinstance(exc, HTTPException) else str(exc)
-        if (locals().get("state") or {}).get("stage") in ("architecture", "detailed_design", "planning", "confirmation"):
+        from . import recovery
+        category, owner = recovery.classify(reason)
+        if (category not in ("quota", "billing") and
+                (locals().get("state") or {}).get("stage") in ("architecture", "detailed_design", "planning", "confirmation")):
             if not reason.startswith("任务规则校验未通过"):
                 _debug_stage(store, rid, state["stage"], reason)
-        db.change(store, rid, "run.failed", {"reason": reason}, lambda s: s.update(status="failed", error=reason, pause_requested=False))
+        payload = dict(reason=reason, category=category, owner=owner)
+        def failed(s):
+            s.pop("provider_wait", None)
+            wait = recovery.provider_wait(s, reason) if category == "quota" and enabled_for(s) else None
+            if wait:
+                s["provider_wait"] = wait
+                payload["retry_at"] = wait["retry_at"]
+            s.update(status="paused" if s.get("pause_requested") else "failed", error=reason, pause_requested=False)
+        db.change(store, rid, "run.failed", payload, failed)
 
 def _turbo_advance(s):
     stage = s["stage"]
@@ -1342,7 +1440,13 @@ def patch_architecture(draft, feedback, design):
               "用尽量短的文字写清具体可测行为。不能变更需求、跳过安全约束或代答未决问题。"
               "无法仅靠补充解决时返回空 append。不要重写全文。")
     clarification = feedback.get("contract_clarification")
-    if clarification:
+    if feedback.get("contract_changes"):
+        data["contract_changes"] = feedback["contract_changes"]
+        data["resolved_requests"] = feedback.get("resolved_requests", [])
+        data["questions"] = draft.get("questions", [])
+        prompt += ("同步后的派生规则以 contract_changes 为准。resolved_requests 已有明确接口依据，"
+                   "不得重新列为待定或引入旧错误码。其他未决事项保持原样。")
+    elif clarification:
         data["questions"] = draft.get("questions", [])
         data["requests"] = draft.get("decision_requests", [])
         data["disagreements"] = [d for d in draft.get("disagreements", []) if "登录" in d]
@@ -1363,7 +1467,7 @@ def patch_architecture(draft, feedback, design):
         if not isinstance(text, str) or not text.strip() or len(text) > 2000:
             raise ValueError("架构补充内容无效")
         index[key]["description"] += " " + text.strip()
-    if (clarification and obj.get("resolved_login") is True and isinstance(obj.get("evidence"), str)
+    if (clarification and not feedback.get("contract_changes") and obj.get("resolved_login") is True and isinstance(obj.get("evidence"), str)
             and obj["evidence"].strip() and all("登录" in q for q in draft.get("questions", []))
             and all("登录" in q["question"] for q in draft.get("decision_requests", []))
             and all(word in " ".join(updates.values()) for word in ("login", "401", "作用域"))):

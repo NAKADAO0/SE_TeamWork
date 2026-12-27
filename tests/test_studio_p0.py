@@ -146,7 +146,10 @@ def test_draft_replay_and_external_write(engine, monkeypatch):
     root.commit("base")
     box = root.worktree("L")
     calls = []
-    monkeypatch.setattr(engine, "_context", lambda s: dict(context={}))
+    def context(s, sandbox):
+        assert sandbox is box and s["lane"]["allowed_files"] == ["x.py"]
+        return dict(context={})
+    monkeypatch.setattr(engine, "_context", context)
     monkeypatch.setattr(module_coder, "messages", lambda *a: [dict(content="")])
     def generate(*args):
         calls.append(1)

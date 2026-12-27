@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>形体实验室 · Three.js 验收样例</title>
+<style>
+* { box-sizing: border-box }
+body { margin:0; background:#e6ecef; color:#142833; font:15px/1.5 system-ui,sans-serif }
+header,footer { display:flex; align-items:center; padding:14px clamp(12px,3vw,48px); gap:10px }
+header { background:white; border-bottom:1px solid #cad6db }
+strong { font-size:clamp(15px,2vw,20px); margin-right:auto }
+button { font:inherit; font-weight:550; background:transparent; color:inherit; border:1px solid #9cafb6; border-radius:6px; padding:8px 12px; cursor:pointer }
+button:last-child { background:#075f62; color:white; border-color:#075f62 }
+button:hover { filter:brightness(.9) }
+button:focus-visible { outline:3px solid #d65c37; outline-offset:3px }
+canvas { display:block }
+footer { justify-content:space-between; gap:4px; font-size:13px; color:#3c555e }
+@media (max-width:500px) { button { padding:8px; font-size:13px } footer { font-size:12px } }
+</style>
+<header>
+  <strong>形体实验室</strong>
+  <button id="add">添加立方体</button>
+  <button id="export">导出 GLB</button>
+</header>
+<main></main>
+<footer><span>拖动旋转视角，滚轮或双指缩放</span><output>1 个对象</output></footer>
+<script type="importmap">
+{"imports":{"three":"/static/vendor/three/three.module.min.js","three/addons/":"/static/vendor/three/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three'
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js'
+import {TransformControls} from 'three/addons/controls/TransformControls.js'
+import {GLTFExporter} from 'three/addons/exporters/GLTFExporter.js'
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js'
+
+const palette = await (await fetch('/api/palette')).json()
+const scene = new THREE.Scene()
+const camera = new THREE.PerspectiveCamera(42, 1, .01, 100)
+camera.position.set(3.5, 3, 5)
+const renderer = new THREE.WebGLRenderer({antialias:true})
+document.querySelector('main').append(renderer.domElement)
+scene.background = new THREE.Color('#e6ecef')
+const mesh = new THREE.Mesh(
+  new THREE.TorusKnotGeometry(1,.28,160,30),
+  new THREE.MeshStandardMaterial({color:palette.knot,roughness:.35})
+)
+const objects = new THREE.Group()
+objects.add(mesh)
+const key = new THREE.DirectionalLight(0xffeed0,3.2)
+key.position.set(2,4,1)
+scene.add(objects,key,new THREE.HemisphereLight(0xffffff,0x778899,1.7))
+const orbit = new OrbitControls(camera,renderer.domElement)
+const gizmo = new TransformControls(camera,renderer.domElement)
+scene.add(gizmo.getHelper())
+gizmo.addEventListener('dragging-changed',e=>orbit.enabled=!e.value)
+function render() { renderer.render(scene,camera) }
+function resize() {
+  const height = Math.max(140,innerHeight-document.querySelector('header').offsetHeight-document.querySelector('footer').offsetHeight)
+  renderer.setSize(innerWidth,height)
+  camera.aspect = innerWidth/height
+  camera.position.setLength(7 / Math.min(1,camera.aspect))
+  camera.updateProjectionMatrix()
+  render()
+}
+orbit.addEventListener('change',render)
+gizmo.addEventListener('change',render)
+addEventListener('resize',resize)
+document.querySelector('#add').onclick=()=>{
+  const cube = new THREE.Mesh(new THREE.BoxGeometry(),new THREE.MeshStandardMaterial({color:palette.cube}))
+  cube.position.x=1.3
+  objects.add(cube)
+  gizmo.attach(cube)
+  document.querySelector('output').value=objects.children.length+' 个对象'
+  render()
+}
+document.querySelector('#export').onclick=async()=>{
+  const buf=await new GLTFExporter().parseAsync(objects,{binary:true})
+  const copy=await new GLTFLoader().parseAsync(buf,'')
+  let meshes=0
+  copy.scene.traverse(o=>{ if(o.isMesh) meshes++ })
+  document.body.dataset.meshes=meshes
+  const link=document.createElement('a')
+  link.href=URL.createObjectURL(new Blob([buf],{type:'model/gltf-binary'}))
+  link.download='scene.glb'
+  link.click()
+  setTimeout(()=>URL.revokeObjectURL(link.href),2000)
+}
+resize()
+</script>
+</html>

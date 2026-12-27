@@ -387,6 +387,7 @@ async function refresh(id, force = false) {
   const stamp = ++serial;
   clearTimeout(timer);
   let poll = false;
+  let pollDelay = 3000;
   try {
     const path = pathOf(id);
     const run = await api(path);
@@ -434,8 +435,11 @@ async function refresh(id, force = false) {
       const q = new URLSearchParams(location.search);
       openCanvas(["l2", "l3"].includes(q.get("view")) ? q.get("view") : "l1", q.get("lane"));
     }
+    const waiting = run.status === "failed" && Date.parse(run.provider_wait?.expires_at) > Date.now();
+    if (waiting && Date.parse(run.provider_wait.retry_at) - Date.now() > 30000) pollDelay = 30000;
     poll =
       ["running", "pausing", "confirming"].includes(run.status) ||
+      waiting ||
       execution?.status === "running" ||
       review?.current?.status === "checking" ||
       runningUntil > Date.now();
@@ -445,7 +449,7 @@ async function refresh(id, force = false) {
     error(e);
     poll = true;
   } finally {
-    if (stamp === serial && poll) schedule(id);
+    if (stamp === serial && poll) schedule(id, pollDelay);
   }
 }
 function dismiss() {
@@ -549,7 +553,15 @@ async function submit() {
   if (!note || !mode) return;
   if (mode === "create") {
     const chosenTemplate = $("template-picker")?.value || "";
-    const payload = { source: note, turbo: document.getElementById("studio-turbo")?.checked ?? true, roundtable: true, coordinated: true, attachments, ...runSettings.payload() };
+    const payload = {
+      source: note, roundtable: true, coordinated: true, attachments,
+      turbo: document.getElementById("studio-turbo")?.checked ?? true,
+      ...runSettings.payload(),
+    };
+    if ($("studio-visual")?.checked) payload.visual_review = true;
+    if ($("studio-search")?.checked) {
+      payload.web_search = { enabled: true, mode: "auto", max_keyword: 2, limit: 2 };
+    }
     if (chosenTemplate) payload.template_id = chosenTemplate;
     const r = await api("/studio/runs", payload);
     const path = directory;
@@ -749,7 +761,7 @@ function openConfig(level) {
     e.preventDefault();
     const nodes = {};
     for (const f of e.target.querySelectorAll("input[data-node]")) {
-      (nodes[f.dataset.node] ??= {})[f.name] = f.valueAsNumber;
+      (nodes[f.dataset.node] ??= {})[f.name] = f.type === "checkbox" ? f.checked : f.valueAsNumber;
     }
     transact(async () => {
       await api(data.path + "/orchestration-dsl", { nodes }, false, false, "PUT");

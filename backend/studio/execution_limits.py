@@ -80,9 +80,13 @@ class Resilient:
                 if remaining <= 0 or (kwargs.get("cancel") and kwargs["cancel"]()):
                     raise ValueError("cancelled or stale")
                 self.backend.timeout = remaining
-            self.limits.call()
+            from .model_slots import slot
             try:
-                return self.backend.complete(messages, **kwargs)
+                with slot(self.backend, self.node, kwargs.get("cancel"), self.deadline):
+                    if self.deadline is not None:
+                        self.backend.timeout = max(0.001, self.deadline - time.monotonic())
+                    self.limits.call()
+                    return self.backend.complete(messages, **kwargs)
             except Exception as exc:
                 if classify(exc)[0] != "transient":
                     raise

@@ -16,6 +16,35 @@ def test_provider_metadata_does_not_discard_good_source():
         CodeOutput.model_validate({"files": [{"path": "x.py", "content": "x=1"}] * 2})
 
 
+def test_external_coverage_assertion_runs_after_real_cases(tmp_path):
+    (tmp_path / "app").mkdir()
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "app/__init__.py").touch()
+    (tmp_path / "app/value.py").write_text(
+        "def value(flag):\n    if flag:\n        return 1\n    return 2\n"
+    )
+    (tmp_path / "tests/test_a_coverage_gate.py").write_text(
+        "import os\nimport coverage\nfrom pathlib import Path\n"
+        "def test_fastapi_branch_coverage_gate():\n"
+        "    path = Path(os.environ['COVERAGE_FILE'])\n"
+        "    assert path.is_file()\n"
+        "    measured = coverage.Coverage(data_file=str(path), config_file=False)\n"
+        "    measured.load()\n"
+        "    assert measured.get_data().has_arcs()\n"
+        "    assert measured.report() == 100\n"
+    )
+    (tmp_path / "tests/test_z_value.py").write_text(
+        "from app.value import value\n"
+        "def test_value():\n    assert value(True) == 1\n    assert value(False) == 2\n"
+    )
+
+    result = Sandbox(tmp_path).run("python -m pytest -q", 30, measure_coverage=True)
+
+    assert result["exit_code"] == 0, result
+    assert result["passed"] == 2 and result["failed"] == 0 and result["skipped"] == 0
+    assert result["coverage"] == 100
+
+
 def test_no_weakening_and_contract_changes_are_detected(tmp_path):
     design = {"target_stack": {"backend": "fastapi"}, "api_contracts": [{"path": "/a"}]}
     policy = project_policy(design, overrides={"detailed_rules": [

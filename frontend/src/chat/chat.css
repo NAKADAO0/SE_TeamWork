@@ -435,6 +435,7 @@ h1 {
   margin-top: 11px;
 }
 #composer {
+  container-type: inline-size;
   padding: 13px 16px 11px;
   border-radius: 18px;
   border: 1px solid #d9dfee;
@@ -1640,3 +1641,65 @@ dialog::backdrop,
   margin: 6px 0;
 }
 
+
+/* Creation settings are independent of the controls used to reply in a run. */
+.run-capabilities {
+  display: none;
+}
+.home .run-capabilities {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 18px;
+  padding: 3px 2px 8px;
+  margin-bottom: 9px;
+  border-bottom: 1px solid var(--line);
+}
+.run-capabilities label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  cursor: pointer;
+  font-size: 13px;
+  color: #53607b;
+  white-space: nowrap;
+}
+.run-capabilities input {
+  margin: 0;
+  width: 15px;
+  height: 15px;
+  accent-color: var(--accent);
+}
+.run-capabilities label:has(:checked) {
+  color: var(--accent);
+  font-weight: 600;
+}
+@container (max-width: 590px) {
+  .tools {
+    gap: 7px;
+  }
+  .tools .shortcut, .tools .mode {
+    display: none;
+  }
+  #template-picker {
+    min-width: 0;
+    flex: 1 1 120px;
+  }
+  #send {
+    margin-left: auto;
+    flex-shrink: 0;
+  }
+  #start-dir {
+    white-space: nowrap;
+    flex-shrink: 0;
+  }
+}
+@container (max-width: 360px) {
+  .home .run-capabilities {
+    gap: 3px 11px;
+  }
+  .run-capabilities label {
+    font-size: 12px;
+  }
+}

@@ -280,3 +280,72 @@ def test_unowned_duplicate_is_one_joint_wait(engine, batch):
     s["lanes"]["C"] = dict(status="merged")
     s["lanes"]["D"] = dict(status="merged")
     assert routed(engine, s) == "human"
+
+
+def test_quota_resume_deadline():
+    from datetime import datetime, timedelta
+    start = datetime.now().astimezone().replace(hour=23, minute=55, second=0, microsecond=0)
+    error = "Codex CLI ERROR: you hit your usage limit. try again at 12:05 AM."
+    due = start + timedelta(minutes=11)
+    assert not sup.quota_due(error, start.isoformat(), due - timedelta(seconds=1))
+    assert sup.quota_due(error, start.isoformat(), due)
+    assert not sup.quota_due(error, start.isoformat(), due + timedelta(days=1))
+    assert not sup.quota_due("other error", start.isoformat(), due)
+
+
+def test_quota_resume_guards(engine, monkeypatch):
+    from unittest.mock import Mock
+    store = Mock()
+    rid = "quota-test"
+    caps = dict(calls=200, task_calls=25, generations=3, debug=6, identical=2)
+    state = dict(checkpoint_id="cp", execution_limits=dict(caps=caps), waiting={"WP5": {}})
+    monkeypatch.setattr(sup, "quota_due", lambda *args: True)
+    with engine.db() as db:
+        db.execute("INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)", (rid,"execution.error","{}"))
+        db.execute("INSERT INTO execution_pause(run_id,requested) VALUES(?,1)", (rid,))
+    assert not sup.resume_quota(store, engine, rid, state)
+    with engine.db() as db:
+        db.execute("UPDATE execution_pause SET requested=0 WHERE run_id=?", (rid,))
+    assert sup.resume_quota(store, engine, rid, state)
+    assert store.supervised_launch.call_args.args[1].execution_limits.calls == 200
+    assert not sup.resume_quota(store, engine, rid, state)
+    store.supervised_launch.assert_called_once()
+
+
+def test_traceback_owner_only_unique_merged_source():
+    state = dict(plan=dict(tasks=[dict(id="t", target_files=["app/routes.py"])],
+                           workstreams=[dict(id="a", task_ids=["t"])]),
+                 lanes={"a": dict(status="merged")})
+    trace = r"app\routes.py:291: in add_loan"
+    assert sup.traceback_owner(state, trace) == ("a", "t", "app/routes.py")
+    assert not sup.traceback_owner(state, "tests/test_auth.py:14: in test_auth")
+    state["lanes"]["a"]["status"] = "pending"
+    assert not sup.traceback_owner(state, trace)
+
+
+def test_refresh_requires_current_frozen_content(tmp_path):
+    from backend.studio.acceptance import fingerprint
+    state = dict(design={}, options=dict(baseline=dict(files={"check.py": fingerprint("ok")})))
+    old = dict(options=dict(baseline=dict(files={})))
+    assert not sup.baseline_synced(tmp_path, state, old)
+    (tmp_path / "check.py").write_text("ok")
+    assert sup.baseline_synced(tmp_path, state, old)
+    assert not sup.baseline_synced(tmp_path, state, state)
+
+
+def test_paired_targets_require_merged_service_and_transaction_advice():
+    state = dict(plan=dict(tasks=[dict(id=k,target_files=["app/"+k+".py"]) for k in ("api","svc")],
+                           workstreams=[dict(id=k,task_ids=[k]) for k in ("api","svc")]),
+                 lanes={"svc":dict(status="merged")})
+    item = dict(owner="DEV",file="app/api.py",reason="svc.read()",suggestion="事务内返回")
+    assert sup.paired_targets(state,"api",item)[1][2] == "app/svc.py"
+    assert not sup.paired_targets(state,"api",dict(item,suggestion=""))
+
+
+def test_paired_followup_once():
+    target = dict(kind="takeover",seq=5,actor="superagent",file="app/api.py",lane="b",revision="r")
+    history = [target,dict(kind="paired_repair",seq=6,lane="a")]
+    assert sup.paired_followup(history, "assert 400 == 201") == target
+    assert not sup.paired_followup(history, "assert 200 == 403")
+    history.append(dict(kind="paired_followup",revision="r"))
+    assert not sup.paired_followup(history, "assert 400 == 201")

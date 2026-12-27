@@ -35,6 +35,8 @@ class InputAttachment(BaseModel):
 
 
 class NewRun(BaseModel):
+    visual_review: bool = False
+    web_search: dict[str, Any] | None = None
     chat_governance: dict | None = None
     repository: chat_delivery.ImportBody | None = None
     source: str = Field(min_length=1, max_length=60000)
@@ -267,6 +269,13 @@ def studio_router(store, workflow, delivery):
     @router.post("/runs", status_code=201)
     def create(body: NewRun, background: BackgroundTasks, request: Request):
         config = None
+        cfg = None
+        if body.web_search is not None:
+            chat_control.require_local(request)
+            try:
+                cfg = validate_rule_overrides({"web_search": body.web_search})["web_search"]
+            except ValueError as exc:
+                raise HTTPException(422, str(exc)) from exc
         if body.chat_governance is not None or body.repository is not None:
             if not chat_enabled():
                 raise HTTPException(422, "项目对话未启用")
@@ -326,15 +335,27 @@ def studio_router(store, workflow, delivery):
         bind = chat_delivery.attach(store, {}, body.repository, prepare=True) if body.repository else None
         state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting,
                           input_attachments=attachments, project_template=project_template)
+        if body.visual_review:
+            state = db.change(store, state["id"], "visual.enabled", mutate=lambda s:s.update(visual_review=True))
+        if cfg:
+            state = db.change(store, state["id"], "search.configured", cfg, lambda s: s.update(search_config=cfg))
         if start_meeting and body.turbo:
-            state = db.change(store, state["id"], "turbo.enabled", mutate=lambda s: s.update(turbo=True))
+            state = db.change(store, state["id"], "turbo.enabled", mutate=lambda s: s.update(turbo=True, auto_supervise=True))
         if bind:
             state = db.change(store, state["id"], "repository.pinned", mutate=bind)
         if config:
             chat_models.configure(store, state["id"], config)
         if start_meeting:
             background.add_task(work, store, state["id"], adapter)
+            if body.turbo and hasattr(store, "register_supervision"):
+                store.register_supervision(state["id"])
         return state
+
+    @router.get("/runs/{rid}/research")
+    def search_history(rid: str):
+        from .research import history
+        db.read(store,rid)
+        return {"records": history(store,rid)}
 
     @router.post("/runs/{rid}/messages")
     def post_message(rid: str, body: RoundtableMessage):
@@ -692,7 +713,14 @@ def studio_router(store, workflow, delivery):
 
     @router.get("/runs/{rid}")
     def read(rid: str, sequence: int | None = Query(default=None, ge=1)):
-        return db.read(store, rid, sequence)
+        state = db.read(store, rid, sequence)
+        if sequence is None and state.get("provider_wait"):
+            from .supervisor import enabled_for
+            from .recovery import provider_wait
+            if (not enabled_for(state) or state["status"] != "failed"
+                    or state["provider_wait"] != provider_wait(state, state.get("error"))):
+                state.pop("provider_wait")
+        return state
 
     @router.get("/runs/{rid}/events")
     def events(rid: str, after: int = Query(default=0, ge=0)):
@@ -744,12 +772,16 @@ def studio_router(store, workflow, delivery):
         def mutate(s):
             nonlocal launch
             if action == "pause":
+                if status == "failed" and s.pop("provider_wait", None):
+                    s.update(status="paused", pause_requested=False)
+                    return
                 if status != "running":
                     raise HTTPException(409, "只有运行中才能请求暂停")
                 s.update(pause_requested=True, status="pausing")
             elif action in ("start", "resume", "step"):
                 if status not in ("ready", "paused", "failed"):
                     raise HTTPException(409, "当前状态不能启动或继续")
+                s.pop("provider_wait", None)
                 s.update(status="running", pause_requested=False, error=None, step_remaining=1 if action == "step" else None)
                 launch = True
             elif action == "confirm":

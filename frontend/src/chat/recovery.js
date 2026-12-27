@@ -145,6 +145,28 @@ export function suggestRecoveryNotes({ lane, task, events = [], execution = {} }
   return out.slice(0, 3);
 }
 
+export function timingHtml(timing) {
+  const stages = Object.entries(timing?.stages || {});
+  if (!stages.length) return "";
+  const names = new Map(Object.entries({
+    contract: "基座与契约", dispatch: "调度", module_sandbox_worker: "泳道执行",
+    context_node: "上下文", generator_node: "代码生成", gate_node: "质量门禁",
+    reflection_node: "失败分析", merge: "合并", regression: "里程碑回归",
+    milestone_repair: "里程碑修复", integration: "集成验收",
+    integration_repair: "集成修复", qa_rework: "验收返工",
+  }));
+  const seconds = (ms) => ms == null ? "—" : (Number(ms) / 1000).toFixed(2) + " 秒";
+  const lanes = Object.entries(timing.lanes || {}).sort(([, a], [, b]) =>
+    ((b.ready_wait_ms || 0) + (b.merge_wait_ms || 0)) -
+    ((a.ready_wait_ms || 0) + (a.merge_wait_ms || 0)));
+  return `<details><summary>编排耗时与等待 · ${lanes.length} 条泳道</summary>
+    <p>按累计等待时间排序。就绪等待从调度器发现可执行任务时开始，等待合并从泳道结束时开始。</p>
+    ${lanes.map(([id, t]) => `<div class="rc-row"><b>${escape(id)}</b><span>就绪等待 ${seconds(t.ready_wait_ms)} · 执行 ${seconds(t.duration_ms)} · 等待合并 ${seconds(t.merge_wait_ms)}</span></div>`).join("")}
+    <p>各阶段按已结束的调用累计。并发和嵌套阶段的时间有重叠。</p>
+    ${stages.map(([key, t]) => `<div class="rc-row"><b>${escape(names.get(key) || key)}</b><span>${escape(t.count)} 次 · 累计 ${seconds(t.total_ms)} · 最长 ${seconds(t.max_ms)}</span></div>`).join("")}
+  </details>`;
+}
+
 export function recoveryPanel({ execution: s, path }, api, refresh) {
   if (!s?.options?.recovery) return;
   const box = document.createElement("dialog");
@@ -181,6 +203,9 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   box.innerHTML = `<header><div><small>SE STUDIO　/　执行记录</small><h2>证据与接管</h2></div><button id="rc-close">关闭</button></header>
   <p>检查点　${escape(s.checkpoint_id)} · ${escape(s.status)}</p>
   ${metricsHtml}
+  ${timingHtml(s.timing)}
+  ${s.model_slots?.count ? `<p>模型并发峰值 ${escape(s.model_slots.peak)} / ${escape(s.model_slots.capacity)} · 累计排队 ${(s.model_slots.wait_ms / 1000).toFixed(2)} 秒</p>` : ""}
+  ${s.draft_stats?.started ? `<p>提前开发 ${escape(s.draft_stats.started)} 项 · 已复用 ${escape(s.draft_stats.reused)} 项 · 已丢弃 ${escape(s.draft_stats.discarded)} 项</p>` : ""}
   ${s.review_stats ? '<p>代码审查共 ' + s.review_stats.total + ' 片，复用 ' + s.review_stats.hits + ' 片，重新审查 ' + s.review_stats.misses + ' 片。网络重试 ' + (s.execution_limits?.transport_retries || 0) + ' 次。</p>' : ''}
   <button id="rc-origin">查看文件来源</button><section id="rc-audit"></section>
   ${s.budget_stop ? '<h3>预算暂停</h3><pre>' + pretty(s.budget_stop) + '</pre>' : ''}
@@ -425,6 +450,7 @@ export async function policyPanel(path, api, refresh) {
   const locked = Boolean(rulesResp.locked || (!flow.legacy && flow.locked));
   const mandatory = new Set(rulesResp.mandatory_ids || []);
   const search = ruleBook.web_search || { enabled: false, mode: "auto", max_keyword: 1, limit: 1 };
+  const records = search.enabled ? (await api(path + "/research").catch(() => ({}))).records || [] : [];
   const doc = ruleBook.structured;
   const filename = doc && doc.schema_version.split("/")[0]
     .replace(/[^a-zA-Z0-9_-]/g, "_").replace(/(?<!project)-rules$/, "-project-rules") + ".structured.json";
@@ -468,10 +494,13 @@ export async function policyPanel(path, api, refresh) {
       ${Object.entries(flow.engineering.coverage).map(([id, cases]) => `<p>${escape(id)} → ${cases.map(escape).join("、")}</p>`).join("")}
       <p>${flow.engineering.blockers.map(escape).join("；")}</p></section>` : ""}
     <p>强制验收 · 禁止空测试与跳过，全部冒烟场景必须通过${ruleBook.standard?.coverage_floor ? "，覆盖率至少 " + Number(ruleBook.standard.coverage_floor) + "%" : ""}。</p>
-    <details><summary>联网搜索 · 仅预留配置，当前关闭</summary>
-      <p>不会调用搜索服务或上传项目资料。检索资料不能改变已冻结的验收标准。</p>
+    <details><summary>联网搜索 · ${search.enabled ? "已开启" : "已关闭"}</summary>
+      <p>仅发送公共主题词，按阶段缓存。未配置全网服务时查询 MDN、npm 和 Stack Overflow。资料不改变验收标准。</p>
+      ${records.map(row => `<p>${escape(row.step)} · ${escape(row.topic)} · ${escape(row.status)}
+        ${row.results.filter(it => it.url.startsWith("https://")).map(it => `<br><a target="_blank" rel="noopener noreferrer" href="${escape(it.url)}">${escape(it.title)}</a>`).join("")}</p>`).join("")}
       <fieldset id="search-config" ${locked ? "disabled" : ""}>
-        <label>预设模式 <select name="mode">
+        <label><input type="checkbox" name="enabled" ${search.enabled ? "checked" : ""}>启用搜索</label>
+        <label>检索模式 <select name="mode">
           <option value="auto" ${search.mode === "auto" ? "selected" : ""}>自动判断</option>
           <option value="force" ${search.mode === "force" ? "selected" : ""}>强制搜索</option>
         </select></label>
@@ -647,6 +676,7 @@ export async function policyPanel(path, api, refresh) {
 
     const syncDraftFromDom = () => {
       const config = box.querySelector("#search-config");
+      search.enabled = config.querySelector('[name="enabled"]').checked;
       search.mode = config.querySelector('[name="mode"]').value;
       for (const key of ["max_keyword", "limit"]) search[key] = Number(config.querySelector('[name="' + key + '"]').value);
       for (const cb of box.querySelectorAll("[data-rule-enabled]")) {

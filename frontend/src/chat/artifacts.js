@@ -291,6 +291,17 @@ function renderTestsReport(doc, { run, execution, release }) {
   const approved = Boolean(release?.approval || st?.published);
   const overviewHtml = `
     <div class="report-panel" data-report-panel="overview">
+      ${r.visual_review ? `<h3>视觉验收 · ${r.visual_review.passed ? '通过' : '未通过'}</h3>
+        <p>${h((r.visual_review.issues || []).join("；"))}</p>
+        <div style="display:flex;gap:12px;flex-wrap:wrap">
+        ${(r.visual_review.views || []).map(view => {
+          const url = "/studio/runs/" + encodeURIComponent(run.id) + "/visual/" + encodeURIComponent(view.screenshot);
+          return `<figure style="margin:0;max-width:280px">
+            ${view.screenshot ? `<a href="${url}" target="_blank" rel="noopener"><img style="max-width:100%;max-height:185px" src="${url}" alt="首页截图"></a>` : ""}
+            <figcaption>${h(view.size.join(" × "))} · ${h(view.issues.join("；") || "通过")}
+            ${view.metrics ? `<br>小尺寸控件 ${Number(view.metrics.tiny)} · 缺少标签 ${Number(view.metrics.unlabeled)}` : ""}</figcaption>
+          </figure>`;
+        }).join("")}</div>` : ""}
       <div class="obs-badges">
         <span class="${r.passed ? "badge-ok" : "badge-bad"}">${r.passed ? "集成验收通过" : "集成验收未通过"}</span>
         ${st ? `<span class="${st.build_passed ? "badge-ok" : "badge-bad"}">构建${st.build_passed ? "通过" : "未通过"}</span>` : ""}
