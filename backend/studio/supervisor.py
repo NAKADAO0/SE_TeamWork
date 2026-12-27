@@ -670,6 +670,7 @@ def login_clarification(state):
 def prepare_architecture_repair(state):
     cur = state["stages"]["architecture"]
     feedback = deepcopy(cur["review"])
+    cur["repair_rules_digest"] = (state.get("project_rules") or {}).get("digest")
     clarification = login_clarification(state)
     if clarification:
         feedback["contract_clarification"] = clarification
@@ -823,6 +824,9 @@ def refresh_generated_rules(state):
     state["project_rules"] = updated
     prepare_architecture_repair(state)
     review = state["stages"]["architecture"]["repair_review"]
+    # Keep the original review in history. Only the refreshed prompt drops obsolete assertions.
+    review["issues"] = [i for i in review.get("issues",[])
+                        if "响应符合 {}" not in json.dumps(i,ensure_ascii=False)]
     review["contract_clarification"] = ("按新生成的登录不变量和已确认接口契约复核。登录时校验口令、"
         "固定租户与作用域；不依赖既有会话。空的 assert_json 表示不校验 JSON 字段，"
         "不是返回空对象。架构阶段设计验收方法，测试结果只在执行阶段产生。")
@@ -908,6 +912,9 @@ def supervise_budget(store, rid):
         return False
     stop = state.get("budget_stop") or {}
     caps = (state.get("execution_limits") or {}).get("caps") or {}
+    with core.db() as db:
+        if db.execute("SELECT 1 FROM execution_pause WHERE run_id=? AND requested<>0",(rid,)).fetchone():
+            return False
     if stop.get("reason") != "task_calls" or stop.get("limit") != caps.get("task_calls"):
         return False
     if any(e.get("kind") == "supervisor_budget" and e.get("scope") == stop.get("scope")
@@ -918,6 +925,8 @@ def supervise_budget(store, rid):
     if len(task.get("target_files", [])) < 2:
         return False
     updated = dict(caps, task_calls=min(caps["task_calls"] + 10, 40))
+    if updated["task_calls"] <= caps["task_calls"]:
+        return False
     recovery.record(core, rid, "supervisor", "supervisor_budget", stop["scope"],
                     dict(scope=stop["scope"], previous=caps["task_calls"],
                          limit=updated["task_calls"], actor="superagent"))

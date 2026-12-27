@@ -125,7 +125,7 @@ function syncStream(run, execution) {
     stateText: "SSE 实时连接",
     events: [],
   };
-  const es = new EventSource(pathOf(run.id) + "/orchestration-stream");
+  const es = new EventSource(pathOf(run.id) + `/orchestration-stream?compact=true&after=${execution.last_seq || 0}`);
   liveSource = es;
   const parse = (ev) => {
     try {
@@ -136,16 +136,35 @@ function syncStream(run, execution) {
   };
   es.onopen = () => {
     if (liveStream && liveSource === es) {
+      clearTimeout(timer);
       liveStream.stateText = "SSE 已连接";
       renderLiveStream();
     }
   };
   es.onerror = () => {
     if (liveStream && liveSource === es) {
+      schedule(run.id);
       liveStream.stateText = "重连中…";
       renderLiveStream();
     }
   };
+  es.addEventListener("execution.idle", () => {
+    if (liveSource !== es) return;
+    closeStream();
+    schedule(run.id, 0);
+  });
+  for (const [kind, label] of Object.entries({
+    "supervision.started": "监督器正在分析阻塞",
+    "supervision.repair": "已安排修复，等待独立复验",
+    "supervision.incident": "监督器已记录阻塞原因",
+    "candidate.local": "已生成本地候选包",
+    "candidate.blocked": "候选包校验未通过",
+  })) {
+    es.addEventListener(kind, (ev) => {
+      if (liveSource !== es) return;
+      pushLiveEvent([label, parse(ev).reason].filter(Boolean).join(" · "));
+    });
+  }
   for (const kind of ["stop.requested", "pause.requested", "budget.stop", "tool.denied"]) {
     es.addEventListener(kind, (ev) => {
       if (liveSource !== es) return;
@@ -390,7 +409,8 @@ async function refresh(id, force = false) {
   let pollDelay = 3000;
   try {
     const path = pathOf(id);
-    const run = await api(path);
+    const lightweight = !force && data.run?.id === id && data.execution?.active;
+    const run = lightweight ? data.run : await api(path);
     if (stamp !== serial) return;
     const ref = run.plan_ref;
     let plan = null,
@@ -405,7 +425,13 @@ async function refresh(id, force = false) {
         data.run.plan_ref?.revision === ref.revision;
       plan = (same && data.plan) || (await api(refOf(ref) + "?revision=" + ref.revision)).plan;
       if (run.status === "complete") {
-        execution = (await api(path + "/orchestration-execution", undefined, true))?.state;
+        const summary = await api(path + "/execution-summary", undefined, true);
+        if (summary?.active && active?.canvas !== "l3") {
+          execution = summary;
+        } else if (summary || force || runningUntil > Date.now()) {
+          execution = (await api(path + "/orchestration-execution?checkpoints=false", undefined, true))?.state;
+          if (execution && summary) Object.assign(execution, { last_seq: summary.last_seq, active: summary.active });
+        }
         if (execution?.status === "complete" && execution.report?.passed) {
           review = await api(refOf(ref) + "/review?revision=" + ref.revision);
           gitStatus = await api(path + "/git-status", undefined, true).catch(() => null);
@@ -449,7 +475,8 @@ async function refresh(id, force = false) {
     error(e);
     poll = true;
   } finally {
-    if (stamp === serial && poll) schedule(id, pollDelay);
+    const connected = liveSource?.readyState === 1 && liveStream?.runId === id && data.execution?.active;
+    if (stamp === serial && poll && !connected) schedule(id, pollDelay);
   }
 }
 function dismiss() {
@@ -688,6 +715,7 @@ function openCanvas(level, lane) {
   documentText = null;
   const mounted = !!active?.canvas;
   active = { canvas: level, lane };
+  if (level === "l3" && data.execution?.active && !data.execution.options) refresh(data.run.id, true);
   app.classList.add("inspecting", "flow-open");
   $("inspector").hidden = false;
   $("bar").innerHTML =

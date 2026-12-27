@@ -670,6 +670,9 @@ def stage_work(store, rid):
     seed = [] if context.get("roundtable") else (stage_state.get("seed_discussion") or [])
     batches = None
     topics = []
+    if (stage == "architecture" and stage_state.get("repair_rules_digest")
+            and stage_state["repair_rules_digest"] != (state.get("project_rules") or {}).get("digest")):
+        seed = []
     targeted = bool(stage == "architecture" and seed and stage_state.get("repair_review"))
     if targeted:
         context["review_feedback"] = stage_state["repair_review"]

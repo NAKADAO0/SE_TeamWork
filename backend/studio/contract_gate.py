@@ -271,6 +271,9 @@ def lane_review(doc, root, paths, provider):
     extra_routes = _route_segments(extra_files) - own_routes
 
     def _is_fully_local_rule(r, a):
+        if (a.get("verification_scope") in ("integration","cross_package","browser","delivery")
+                or a.get("requires") or a.get("owner",r["workstream"]) != r["workstream"]):
+            return False
         import re
         ac_text = json.dumps([r.get("requirement"), a], ensure_ascii=False).lower()
         if any(p.lower() in ac_text or Path(p).name.lower() in ac_text for p in extra_files):

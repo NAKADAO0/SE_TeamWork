@@ -522,11 +522,20 @@ fixtures 仅补缺失冒烟请求输入，键为从0开始的场景下标.步骤
                 smoke=state["design"].get("smoke_scenarios"), files=files,
                 criteria=[a for _,a in gate.criteria(state["options"]["project_policy"]["structured"])])
     client = chat_models.provider("review",engine.provider,selector="review")
-    answer = json.loads(extract_json(client.complete([dict(role="system",content=system),
-        dict(role="user",content=json.dumps(body,ensure_ascii=False,default=str))])))
-    if not isinstance(answer,dict) or not isinstance(answer.get("cause"),str) or not answer["cause"].strip():
-        raise ValueError("缺少诊断证据")
-    return answer
+    from .long_runs import checkpoint
+    messages = [dict(role="system",content=system),
+                dict(role="user",content=json.dumps(body,ensure_ascii=False,default=str))]
+    key = "supervision:" + gate.fingerprint([state["main_commit"],state["options"].get("acceptance_digest"),
+            state["options"].get("project_policy_digest"),messages])
+    def generate():
+        answer = json.loads(extract_json(client.complete(messages)))
+        if not isinstance(answer,dict) or not isinstance(answer.get("cause"),str) or not answer["cause"].strip():
+            raise ValueError("缺少诊断证据")
+        return answer
+
+    if not state.get("run_id"):
+        return generate()
+    return checkpoint(engine,state["run_id"],key,generate,persist=True)
 
 
 def candidate(state, files, answer):
@@ -652,6 +661,11 @@ def repair(engine,state,lanes,failure=""):
         engine._step(state,"supervisor","running","全局诊断、跨包契约与验收证据检查")
         try:
             answer = propose(engine,state,files,facts,allowed,topology=topology)
+            from .incident import check_pause
+            check_pause(engine,rid)
+            if root.git("rev-parse","HEAD") != sha:
+                engine.emit(rid,"supervisor.proposal_rejected",dict(reason="父提交已变化，丢弃旧决策"))
+                return {}
             action = answer["action"]
             recovery.record(engine,rid,"supervisor","autonomous_plan",key,dict(
                 actor="superagent", incident=incident, strategy=strategy, action=action, cause=answer["cause"][:1000],

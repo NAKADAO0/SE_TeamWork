@@ -404,9 +404,22 @@ def execution_router(store):
                                      lambda s:s.update(flow_config=cfg),state['sequence'])
             return dict(**compiled,locked=False,sequence=updated['sequence'])
 
+    def running(rid, engine):
+        thread = store._execution_threads.get(rid)
+        lock = engine.locks.get(rid)
+        return bool((thread and thread.is_alive()) or (lock and lock.locked()))
+
+    def existing(thread, rid, request_key):
+        if getattr(thread, 'execution_key', None) == request_key:
+            return dict(status='running', thread_id=f'execution:{rid}', reused=True)
+        raise HTTPException(409,'执行已启动，参数或计划不同')
+
     def launch(rid, body):
         engine = core(rid)
         state = storage.read(store, rid)
+        thread = store._execution_threads.get(rid)
+        if thread and thread.is_alive():
+            return existing(thread,rid,(state.get('plan_ref'),body.model_dump(exclude_unset=True)))
         plan = _load_plan_bundle(state, store)['plan']
         if not plan:
             raise HTTPException(409, '缺少已确认任务计划')
@@ -446,6 +459,9 @@ def execution_router(store):
             detail_msg = '；'.join(f"[{b['rule_id']}] {b['message']}" for b in remaining_blockers)
             if repairs:
                 detail_msg += f"（已尝试 {len(repairs)} 次自动修复仍未完全收敛）"
+            from .incident import route
+            route(engine,dict(run_id=rid,options=dict(project_policy_digest=(state.get('project_rules') or {}).get('digest'),
+                  acceptance_digest=ref)), 'preflight', detail_msg)
             raise HTTPException(422, detail_msg)
         if repairs and doc:
             with chat_models.scope(store, rid):
@@ -459,9 +475,10 @@ def execution_router(store):
             if doc:
                 state = storage.change(store, rid, "contract.rechecked",
                     mutate=lambda s: s["contract_reviews"].update(planning=matrix), expected=state["sequence"])
+        request_key = (state.get('plan_ref'), body.model_dump(exclude_unset=True))
         thread = store._execution_threads.get(rid)
         if thread and thread.is_alive():
-            raise HTTPException(409, '执行已启动')
+            return existing(thread,rid,request_key)
         from .templates import template_execution_defaults
         tpl_defaults = template_execution_defaults(state)
         fanout = (state.get('orchestration_config') or {}).get('BP-FANOUT', {})
@@ -531,6 +548,18 @@ def execution_router(store):
         def work():
             try:
                 result = engine.execute(rid, design, plan, options)
+                if (result.get('status')=='complete' and options.get('auto_supervise')
+                        and design.get('target_stack',{}).get('backend')=='fastapi'
+                        and not design.get('engineering_v2') and (result.get('report') or {}).get('passed')):
+                    from .release import local_fastapi_candidate
+                    from .long_runs import Exhausted
+                    try:
+                        local_fastapi_candidate(engine,rid,result)
+                    except Exhausted:
+                        return
+                    except (ValueError,RuntimeError,HTTPException,OSError) as exc:
+                        engine.emit(rid,'candidate.blocked',dict(reason=str(exc)[:240]))
+                        return
                 if result.get('status') == 'complete' and body.submit_review:
                     submit_review(rid)
             except Exception as exc:
@@ -538,12 +567,13 @@ def execution_router(store):
         with _init_lock:
             thread = store._execution_threads.get(rid)
             if thread and thread.is_alive():
-                raise HTTPException(409,'执行已启动')
+                return existing(thread,rid,request_key)
             if storage.read(store,rid)['sequence'] != state['sequence']:
                 raise HTTPException(409,'配置已变化，请重新执行')
             if chat_models.ledger.load(store, rid):
                 chat_guard.enable(engine, rid, state)
             thread = threading.Thread(target=work, daemon=True)
+            thread.execution_key = request_key
             store._execution_threads[rid] = thread
             thread.start()
         return dict(status='running', thread_id=f'execution:{rid}')
@@ -580,8 +610,34 @@ def execution_router(store):
             raise HTTPException(409, "截图摘要不一致")
         return Response(data, media_type="image/png", headers={"Cache-Control":"no-store"})
 
+    @router.get('/execution-summary')
+    def progress(rid: str):
+        from .execution_progress import summary
+        engine = core_for(store)
+        result = summary(engine,rid)
+        if result is None:
+            raise HTTPException(404,'尚未启动真实执行')
+        result['active'] = running(rid,engine)
+        if not result['active'] and result['status']=='complete':
+            with engine.db() as db:
+                candidate = db.execute("""SELECT type,body FROM execution_events WHERE run_id=? AND seq<=?
+                    AND type IN ('candidate.local','candidate.blocked','execution.settled')
+                    ORDER BY seq DESC LIMIT 1""",(rid,result['last_seq'])).fetchone()
+            if candidate and candidate[0].startswith('candidate.'):
+                result['candidate'] = dict(json.loads(candidate[1]),status=candidate[0])
+        if result['active']:
+            result['status'] = 'running'
+        elif result['status']=='running':
+            result['status']='paused'
+        return result
+
+    @router.get('/execution-events')
+    def page(rid: str, after: int = Query(default=0,ge=0)):
+        rows = core_for(store).events(rid,after)
+        return dict(events=rows,after=rows[-1]['id'] if rows else after)
+
     @router.get('/orchestration-execution')
-    def read(rid: str):
+    def read(rid: str, checkpoints: bool=True):
         engine = core(rid)
         state = engine.read(rid)
         if not state:
@@ -595,7 +651,7 @@ def execution_router(store):
             state['status'] = 'paused'
             state['stale_running'] = True
         # Prompt and context are bounded and contain no server credential values.
-        return dict(state=state, checkpoints=engine.history(rid))
+        return dict(state=state, checkpoints=engine.history(rid) if checkpoints else [])
 
     @router.post('/arbitration-decision')
     def arbitrate(rid:str, body:dict, request:Request, background:BackgroundTasks):
@@ -723,7 +779,7 @@ def execution_router(store):
         return result
 
     @router.get('/orchestration-stream')
-    async def stream(rid: str, request: Request, after: int = Query(default=0, ge=0)):
+    async def stream(rid: str, request: Request, after: int = Query(default=0, ge=0), compact: bool=False):
         engine = core(rid)
         try:
             cursor = max(after, int(request.headers.get('last-event-id', '0')))
@@ -735,8 +791,14 @@ def execution_router(store):
                 rows = await asyncio.to_thread(engine.events, rid, cursor)
                 for event in rows:
                     cursor = event['id']
+                    if compact:
+                        from .execution_progress import compact as project
+                        event['data'] = project(event['data'])
                     yield f"id: {cursor}\nevent: {event['type']}\ndata: {json.dumps(event['data'], ensure_ascii=False)}\n\n"
                 if not rows:
+                    if compact and not running(rid,engine):
+                        yield 'event: execution.idle\ndata: {}\n\n'
+                        return
                     yield ': heartbeat\n\n'
                 await asyncio.sleep(.25)
         return StreamingResponse(events(), media_type='text/event-stream', headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no'})

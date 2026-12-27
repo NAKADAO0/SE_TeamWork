@@ -146,7 +146,8 @@ def classify(message):
         return "billing", "配置"
     for category,owner,markers in [
         ('high_risk','人工复核',['高风险审查退回','高风险操作等待用户审批']),
-        ('quota','等待模型额度恢复',['hit your usage limit', 'usage limit reached', 'quota exceeded']),
+        ('quota','等待模型额度恢复',['usage limit', 'quota exceeded']),
+        ('output_limit','拆分生成',['finish_reason=length','输出被截断','maximum output tokens']),
         ('billing','配置',['http 402','insufficient account balance']),
         ('repair_exhausted','等待新证据',['相同输入的重写已被拒绝']),
         ('transient','重试',['enotfound','eai_again','getaddrinfo failed','temporary failure in name resolution',
@@ -270,9 +271,9 @@ def _review(core,state,changes,tests,metrics):
         code='\n'.join(d['after_lines'])
         if DESTRUCTIVE.search(code):
             static_findings.append(d['file_path']+' 存在批量删除操作')
-        for start in range(0,max(len(code),1),16000):
+        for start,fragment in cache.fragments(d['file_path'],code):
             chunks.append(dict(path=d['file_path'], status=d['status'], offset=start, total_chars=len(code),
-                               continues=start + 16000 < len(code), code=code[start:start+16000]))
+                               continues=start + len(fragment) < len(code), code=fragment))
     findings=list(static_findings)
     shared = {key: state.get('context', {}).get(key, '') for key in
               ('available_signatures', 'directory_tree')}
@@ -398,6 +399,8 @@ def _review(core,state,changes,tests,metrics):
                   static_risks=static_findings,rule_ids=rule_ids,
                   parent=tests['parent'],
                   outcome='rejected' if failed else 'approval' if requires_approval else 'reviewed')
+    if not failed and findings and not requires_approval:
+        evidence['decision_by']='policy'
     record(core,run,lane,'review',revision,evidence)
     if failed:
         details = []

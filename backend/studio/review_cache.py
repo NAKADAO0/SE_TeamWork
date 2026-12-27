@@ -56,6 +56,33 @@ def identity(provider):
                    str(getattr(backend,'bin_path',''))])
 
 
+def fragments(path, text, limit=16000):
+    """Prefer boundaries before top-level definitions, preserving every character."""
+    cuts = []
+    if path.endswith(".py") and len(text)>limit:
+        try:
+            tree = ast.parse(text)
+        except (ValueError,SyntaxError):
+            pass
+        else:
+            offsets = [0]
+            for line in text.splitlines(keepends=True):
+                offsets.append(offsets[-1]+len(line))
+            for node in tree.body:
+                if isinstance(node,(ast.FunctionDef,ast.AsyncFunctionDef,ast.ClassDef)):
+                    first = min([node.lineno]+[d.lineno for d in node.decorator_list])
+                    cuts.append(offsets[first-1])
+    start = 0
+    while start<len(text) or start==0:
+        end = min(len(text),start+limit)
+        if end<len(text):
+            end = max((c for c in cuts if start<c<=end),default=end)
+        yield start,text[start:end]
+        if end==len(text):
+            break
+        start = end
+
+
 def dependencies(changes, parent, shared, turbo=False):
     """Track Python imports transitively. Keep unknown/dynamic inputs conservative."""
     from .recovery import digest

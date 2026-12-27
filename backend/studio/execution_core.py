@@ -30,6 +30,7 @@ from .codegen.policy import (
 from .agent_routes import run_route
 from . import provenance, execution_limits, collaboration, long_runs, supervisor, diagnostics, integration_repair
 from .flow import execute_check, reconcile, lane_ledger, execution_trace
+from . import execution_progress, incident
 from . import rolling, qa_checks, recovery, acceptance as gates
 from .iterations import patch_sources, writable
 
@@ -537,6 +538,8 @@ class ExecutionCore:
             db.execute('CREATE TABLE IF NOT EXISTS execution_hitl_pending(run_id TEXT PRIMARY KEY, lane_id TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS execution_pause(run_id TEXT PRIMARY KEY, requested INTEGER, note TEXT)')
             db.execute('CREATE TABLE IF NOT EXISTS execution_roots(run_id TEXT PRIMARY KEY, parent TEXT NOT NULL)')
+            execution_progress.install(db)
+            incident.install(db)
         self.locks, self.guard = {}, threading.Lock()
         self.worker = self._worker_graph()
         self.graph = self._graph()
@@ -785,6 +788,10 @@ class ExecutionCore:
         return self._execute(rid, design, plan, options)
 
     def _execute(self, rid, design=None, plan=None, options=None):
+        with incident.lease(self.directory, rid):
+            return self._execute_locked(rid, design, plan, options)
+
+    def _execute_locked(self, rid, design=None, plan=None, options=None):
         if design and plan:
             plan = android_build_plan(design, plan)
         with self.guard:
@@ -928,15 +935,22 @@ class ExecutionCore:
                 try:
                     from . import model_slots
                     with model_slots.session(self, rid, opts), rolling.session():
-                        self.graph.invoke(data, self.config(rid))
+                        outcome = self.graph.invoke(data, self.config(rid))
                 finally:
                     long_runs.active.reset(token)
                     execution_limits.active.reset(limit_token)
                 with self.db() as db:
                     db.execute('DELETE FROM execution_hitl_pending WHERE run_id=?', (rid,))
+                final = outcome or {}
+                status = 'awaiting_approval' if final.get('__interrupt__') else final.get('status','paused')
+                self.emit(rid, 'execution.settled', dict(status=status))
             except long_runs.Exhausted as exc:
+                snapshot = self.graph.get_state(self.config(rid)).values
+                incident.route(self, dict(snapshot or {},run_id=rid), 'budget', budget=exc.args[0])
                 self.emit(rid, 'budget.stop', exc.args[0])
             except Exception as exc:
+                snapshot = self.graph.get_state(self.config(rid)).values
+                incident.route(self,dict(snapshot or {},run_id=rid), 'runtime', str(exc))
                 self.emit(rid, 'node.status', dict(status='failed', error=str(exc)))
                 category, owner = recovery.classify(str(exc))
                 self.emit(rid, 'diagnosis.runtime', dict(category=category, owner=owner,
@@ -1039,15 +1053,41 @@ class ExecutionCore:
         graph.add_conditional_edges('milestone_repair', lambda s:'dispatch' if s['status']=='running' else 'human')
         graph.add_conditional_edges('regression',lambda s: 'dispatch' if s['status']=='running' else
                                     'milestone_repair' if long_runs.needs_patch(s) else 'human')
+        def supervise(s):
+            from . import autonomy
+            rid = s['run_id']
+            report = s.get('report') or {}
+            # Defer joint planning until independent ready work has drained.
+            if not report and autonomy.active(s):
+                lanes = copy.deepcopy(s.get('lanes',{}))
+                if any(v.get('status')=='awaiting_approval' for v in lanes.values()):
+                    self.emit(rid,'supervision.started',dict(status='supervising'))
+                    update = autonomy.repair(self,s,lanes)
+                    if update and self._stage_ready(dict(s,lanes=lanes,**update)):
+                        self.emit(rid,'supervision.repair',dict(status='repairing'))
+                        return dict(update,lanes=lanes,status='running')
+            decision = incident.route(self,s,'integration' if report else 'dispatch',
+                                      str(report.get('error') or (report.get('test_summary') or {}).get('stderr','')))
+            self.emit(rid,'hitl.paused',dict(reason=decision['reason'],action=decision['action']))
+            return dict(status='awaiting_approval')
+
+        graph.add_node('supervise', supervise)
+        graph.add_conditional_edges('supervise',lambda s:'dispatch' if s['status']=='running' else 'human')
+        def supervised(router):
+            def classify_route(s):
+                dest = router(s)
+                return 'supervise' if dest == 'human' and s['options'].get('auto_supervise') else dest
+            return classify_route
+
         graph.add_edge(START, 'contract')
         graph.add_edge('contract', 'dispatch')
-        graph.add_conditional_edges('dispatch', self._route)
+        graph.add_conditional_edges('dispatch', supervised(self._route))
         graph.add_edge('module_sandbox_worker', 'merge')
-        graph.add_conditional_edges('merge', self._after_merge)
+        graph.add_conditional_edges('merge', supervised(self._after_merge))
         graph.add_edge('human', 'dispatch')
-        graph.add_conditional_edges('integration', self._after_integration)
-        graph.add_conditional_edges('integration_repair', lambda s: 'integration' if s['status']=='running' else 'human')
-        graph.add_conditional_edges('qa_rework', lambda s: 'integration' if s['status']=='running' else 'human')
+        graph.add_conditional_edges('integration', supervised(self._after_integration))
+        graph.add_conditional_edges('integration_repair', supervised(lambda s: 'integration' if s['status']=='running' else 'human'))
+        graph.add_conditional_edges('qa_rework', supervised(lambda s: 'integration' if s['status']=='running' else 'human'))
         return graph.compile(checkpointer=self.checkpointer)
 
     def request_pause(self, rid, note):
@@ -1402,6 +1442,10 @@ class ExecutionCore:
                             original_failure={}, last_real_failure={}, patch_errors=[])
 
     def _lane(self, s):
+        with execution_limits.lane_window(s['options'].get('auto_supervise')):
+            return self._run_lane(s)
+
+    def _run_lane(self, s):
         lane = s['lane']
         root = self.workspace(s['run_id'])
         # Main graph fanout writes distinct worktrees; Git serializes ref updates itself.
@@ -1609,6 +1653,10 @@ class ExecutionCore:
         return dict(context=context)
 
     def _generate(self,s):
+        old = (s.get('feedback') or {}).get('rules_digest')
+        if old and old != s['options'].get('project_policy_digest'):
+            self.emit(s['run_id'],'feedback.expired',dict(lane=s['lane']['id'],rules_digest=old))
+            s = dict(s,feedback={},original_failure={},last_real_failure={},test_summary={})
         lane=s['lane']
         sandbox=self.workspace(s['run_id']).worktree(lane['id'])
         if (s['options'].get('recovery') and not s['options'].get('baseline', {}).get('files')
@@ -1754,8 +1802,16 @@ class ExecutionCore:
                     batches = [[p] for p in sorted(paths)] if split_single else [sorted(paths)]
                     for batch in batches:
                         with execution_limits.task_scope(task['id']):
-                            self._generate_batch(s, lane, task, batch, view, split_single, large_windows,
-                                                 rid, sandbox, record_usage)
+                            try:
+                                self._generate_batch(s, lane, task, batch, view, split_single, large_windows,
+                                                     rid, sandbox, record_usage)
+                            except Exception as exc:
+                                if len(batch)<2 or recovery.classify(exc)[0]!='output_limit':
+                                    raise
+                                self.emit(rid,'generation.split',dict(lane=lane['id'],files=batch))
+                                for path in batch:
+                                    self._generate_batch(s,lane,task,[path],view,True,large_windows,
+                                                         rid,sandbox,record_usage)
                     pending -= paths
                 return dict(error='', prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
             dispatch = rolling.active.get()
@@ -1776,6 +1832,8 @@ class ExecutionCore:
             sandbox.write_files(result['files'], allowed)
             return dict(error='', prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
         except Exception as exc:
+            if recovery.classify(exc)[0] in ('quota','billing','output_limit'):
+                raise
             return dict(error=str(exc), prompt_preview=_compact_prompt_messages(conversation), model_usage=usage)
 
     def _batch_prompt(self, s, lane, batch, view, split_single, sandbox):
@@ -1982,13 +2040,25 @@ class ExecutionCore:
                         if name.startswith('build/') and name.lower().endswith(('.cmd','.bat','.ps1')) and resolve_file(sandbox.root,name).is_file():
                             sandbox.git('add','-f','--',name)
                     initial = sandbox.diff()
+                    # Before asking for a decision, collect read-only contract evidence.
+                    # Do not execute unapproved changes for this preflight.
+                    if s['options'].get('auto_supervise') and recovery.static_gate(s,initial):
+                        from . import contract_gate as cg
+                        doc = (s['options'].get('project_policy') or {}).get('structured')
+                        frozen = (s['options'].get('baseline') or {}).get('files',{})
+                        paths = [p for p in lane['allowed_files'] if p not in frozen]
+                        if doc and paths and not s['design'].get('engineering_v2'):
+                            matrices = cg.lane_review(doc,sandbox.root,paths,self.provider)
+                            errors = [msg for m in matrices for msg in cg.failures(m)]
+                            if errors:
+                                raise ValueError('failed 规则复核未通过：'+'；'.join(errors))
                     if not s['options'].get('turbo') or recovery.static_gate(s, initial):
                         revision = recovery.review(self, s, initial, dict(
                             parent=parent, inputs=recovery.review_inputs(s, sandbox.root)))
                 if not guarded or revision:
                     run_route(self,s,'review:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
             except Exception as exc:
-                if recovery.classify(exc)[0] in ("quota", "billing"):
+                if recovery.classify(exc)[0] in ("quota", "billing", "output_limit"):
                     raise
                 s = dict(s,error=str(exc))
         if not s.get("error") and policy_result is None and (dispatch := rolling.active.get()):
@@ -2183,7 +2253,7 @@ class ExecutionCore:
                     parent=parent, inputs=recovery.review_inputs(s, sandbox.root)))
                 run_route(self,s,'review:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
             except Exception as exc:
-                if recovery.classify(exc)[0] in ("quota", "billing"):
+                if recovery.classify(exc)[0] in ("quota", "billing", "output_limit"):
                     raise
                 passed = False
                 result.update(exit_code=-1, stderr=str(exc))
@@ -2208,6 +2278,7 @@ class ExecutionCore:
                         sandbox.git('add', '-f', '--', name)
             if guarded:
                 try:
+                    incident.check_pause(self,rid)
                     commit = recovery.verified_commit(self,s,sandbox,revision,result)
                 except ValueError as exc:
                     result.update(exit_code=-1,stderr=str(exc))
@@ -2366,6 +2437,7 @@ class ExecutionCore:
         signature = failure_key(s['lane']['id'], s['options'].get('acceptance_digest'),
                                 s.get('files_diff', []), effective)
         repeated = count > 1 and signature == s.get('failure_signature')
+        feedback['rules_digest'] = s['options'].get('project_policy_digest')
         if repeated:
             feedback["repair_strategy"] = "trace_root_cause"
             feedback["instruction"] = ("同一份变更再次触发相同错误。沿失败断言或报错位置追踪调用链，"
@@ -2383,6 +2455,7 @@ class ExecutionCore:
         for key in merge_order(lanes):
             if lanes[key]['status'] == 'passed' and deps.get(key, set()) <= merged_keys:
                 merge_parent = root.git('rev-parse','HEAD')
+                incident.check_pause(self,s['run_id'])
                 conflicts = root.merge(key)
                 if conflicts:
                     # Sandbox.merge has already aborted. Never patch the clean main tree.
@@ -2390,6 +2463,7 @@ class ExecutionCore:
                     self.emit(s['run_id'],'diagnosis.merge',dict(lane=key,action='human',count=len(conflicts)))
                     continue
                 provenance.merged(self, s['run_id'], root, key, merge_parent)
+                self.emit(s['run_id'],'lane.merged',dict(lane=key,status='merged'))
                 lanes[key]['status'] = 'merged'
                 lanes[key]['sandbox']['merge_status'] = 'merged'
                 if supervisor.mode(s['options']) != 'off':
@@ -2414,10 +2488,7 @@ class ExecutionCore:
                     board['active_constraints'].append(item)
         extra = {}
         from . import autonomy
-        if failed and not s.get('inflight') and autonomy.active(s):
-            extra.update(autonomy.repair(self,s,lanes))
-            failed = any(v['status'] not in ('passed','merged','pending') for v in lanes.values())
-        if failed and not s.get('inflight'):
+        if failed and not s.get('inflight') and not autonomy.active(s):
             self.emit(s['run_id'], 'hitl.paused', dict(reason='门禁或合并未通过'))
         if not s.get('inflight') and (deferred := s['options'].get('deferred_ui')):
             from . import qa_incremental
@@ -2435,7 +2506,7 @@ class ExecutionCore:
                         raise
                     extra.update(action)
         monitoring = supervisor.mode(s['options']) != 'off'
-        if s['options'].get('input_digest') or monitoring:
+        if s['options'].get('input_digest') or monitoring or autonomy.active(s):
             extra['main_commit'] = root.git('rev-parse','HEAD')
         if monitoring and not s.get('inflight'):
             extra['supervisor_budget'] = supervisor.budget()

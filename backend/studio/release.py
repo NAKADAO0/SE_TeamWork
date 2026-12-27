@@ -317,3 +317,35 @@ def rebuild(data,workspace,state,parent):
             raise ValueError("干净目录复验失败 "+report["test_summary"]["stderr"][-600:])
         return dict(candidate=sha(data),source_commit=manifest["commit"],rebuild_commit=report["commit_sha"],
                     checks=report["checks"],cleanup=report["cleanup"])
+
+
+def local_fastapi_candidate(engine, rid, state):
+    """Local source only. No approval, remote upload or release side effects."""
+    from .iteration_api import checked_report
+    from .incident import check_pause
+    commit = state["report"]["commit_sha"]
+    checked_report(engine,rid,commit)
+    check_pause(engine,rid)
+    box = engine.workspace(rid)
+    with zipfile.ZipFile(io.BytesIO(box.archive())) as archive:
+        files = {name:archive.read(name) for name in archive.namelist()}
+    manifest = single_stack_manifest(box,state)
+    manifest.pop("manifest_digest",None)
+    manifest["files"] = {k:sha(v) for k,v in files.items()}
+    manifest = _attach_manifest_digest(manifest)
+    data = pack(files,manifest)
+    verify_package_bytes(data)
+    checked_report(engine,rid,commit)
+    check_pause(engine,rid)
+    target = engine.directory / "release-candidates" / (sha(data)+".zip")
+    target.parent.mkdir(parents=True,exist_ok=True)
+    with NamedTemporaryFile(dir=target.parent,delete=False) as stream:
+        temp = Path(stream.name)
+        stream.write(data)
+    try:
+        os.replace(temp,target)
+    finally:
+        temp.unlink(missing_ok=True)
+    engine.emit(rid,"candidate.local",dict(commit=commit,sha256=sha(data),size=len(data),
+                acceptance_digest=manifest["acceptance_digest"],manifest_digest=manifest["manifest_digest"]))
+    return target
