@@ -73,6 +73,8 @@
               aria-label="发送需求或补充说明"
             ></textarea>
             <div class="run-capabilities" role="group" aria-label="运行选项">
+              <label title="V3：先逻辑架构，后工程详细设计与预检。旧版保留原工作流。">设计流程 <select id="design-flow" aria-label="设计流程"><option value="v3" selected>V3 逻辑与工程</option><option value="legacy">原流程</option></select></label>
+              <label title="选中 Codex 工作区仅用于实现，独立验收仍由 Studio 执行。需要独立的 CLI 环境及认证。">实现执行器 <select id="studio-worker-default" aria-label="实现执行器默认值"><option value="legacy" selected>原执行器</option><option value="codex_workspace">Codex 工作区</option></select></label>
               <label title="自动委托澄清并确认无争议方案"><input type="checkbox" id="studio-turbo" checked /> Turbo</label>
               <label title="仅发送内置公共主题词，不发送需求、源码或密钥"><input type="checkbox" id="studio-search" /> 联网搜索</label>
               <label title="验收 FastAPI 首页的桌面及窄屏截图。三维项目强制启用"><input type="checkbox" id="studio-visual" /> 视觉验收</label>

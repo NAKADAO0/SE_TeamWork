@@ -1,7 +1,8 @@
 import { escapeHtml as h } from "../shared/dom.js";
 import { renderMarkdown } from "../studio/markdown.js";
-import { dependencies, layers, stages, phases } from "./workflow.js";
+import { dependencies, layers, stagesFor, phasesFor } from "./workflow.js";
 import { icon } from "./icons.js";
+import { renderLogicalDesign, renderEngineeringPreview } from "./design.js";
 
 export function fileCard(doc) {
   return `<button class="file" data-file="${h(doc.id)}"><span class="glyph ${doc.icon === "file" ? "" : doc.icon}">${icon(doc.icon)}</span>
@@ -10,7 +11,7 @@ export function fileCard(doc) {
 
 export function library(docs, run) {
   if (!run) return `<div class="empty">${icon("folder")}发送需求后，项目文档和编排图会保存在这里。</div>`;
-  return phases
+  return phasesFor(run)
     .map((p) => {
       const items = docs.filter((d) => Object.hasOwn(p.stages, d.stage));
       return `<section class="group"><h3>${p.name}<span>${items.length}</span></h3>
@@ -74,7 +75,9 @@ export function reportText(doc, { run, plan, execution, review, release }) {
       bullet(b.open_questions),
     ].join("\n\n");
   }
-  if (doc.id === "architecture") return architecture(run.stages.architecture);
+  if (doc.id === "architecture") return run.design_flow === "v3" && run.stages.architecture?.draft?.architecture ? JSON.stringify(run.stages.architecture.draft.architecture, null, 2) : architecture(run.stages.architecture);
+  if (doc.id === "logical_design") return JSON.stringify(run.logical_design, null, 2);
+  if (doc.id === "engineering_preview") return JSON.stringify(run.design_preview, null, 2);
   if (doc.id === "tasks") return ["# 任务计划", ...plan.tasks.map(taskText)].join("\n\n");
   if (doc.id === "lanes")
     return [
@@ -369,7 +372,7 @@ function renderTestsReport(doc, { run, execution, release }) {
       ${release?.approval ? `<details><summary>正式放行审批记录</summary><pre>${h(JSON.stringify(release.approval, null, 2))}</pre></details>` : ""}
     </div>`;
   return `<article class="document tests-report">
-    <small>${stages[doc.stage]}　/　${h(run?.id || "")}</small>
+    <small>${stagesFor(run)[doc.stage]}　/　${h(run?.id || "")}</small>
     <h1>构建与测试报告</h1>
     <div class="report-tabs" role="tablist" aria-label="测试报告标签页">
       <button type="button" role="tab" aria-selected="true" class="active" data-report-tab="overview">总览与四态</button>
@@ -382,7 +385,10 @@ function renderTestsReport(doc, { run, execution, release }) {
 }
 export function renderFile(doc, data, md) {
   if (doc.id === "dag") return graph(data.plan);
+  if (doc.id === "architecture" && data.run.design_flow === "v3" && data.run.stages?.architecture?.draft?.architecture) return `<article class="document">${renderLogicalDesign(data.run,true)}</article>`;
+  if (doc.id === "logical_design") return `<article class="document">${renderLogicalDesign(data.run)}</article>`;
+  if (doc.id === "engineering_preview") return `<article class="document">${renderEngineeringPreview(data.run)}</article>`;
   if (doc.id === "tests" && data?.execution?.report) return renderTestsReport(doc, data);
   const diff = doc.id === "diff" ? `<pre class="diff">${h(data.execution.report.diff)}</pre>` : "";
-  return `<article class="document"><small>${stages[doc.stage]}　/　${h(data.run.id)}</small>${renderMarkdown(md)}${diff}</article>`;
+  return `<article class="document"><small>${stagesFor(data.run)[doc.stage]}　/　${h(data.run.id)}</small>${renderMarkdown(md)}${diff}</article>`;
 }
