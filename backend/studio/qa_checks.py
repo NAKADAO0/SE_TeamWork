@@ -6,6 +6,33 @@ from .iterations import propose_patch, apply_edits, writable
 checks = {}
 
 
+def validate_pytest_scenario(content):
+    """Reject data-only JSON or empty/obviously placeholder QA before freezing.
+    Runtime pytest/JUnit remains the authority for behavior and collection.
+    """
+    import ast
+
+    try:
+        tree = ast.parse(content)
+    except (TypeError, SyntaxError) as exc:
+        raise ValueError("pytest 场景必须为可解析的 Python 源码") from exc
+    scopes = [tree, *(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name.startswith("Test"))]
+    tests = [n for scope in scopes for n in scope.body
+             if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_")]
+    if not tests:
+        raise ValueError("pytest 场景必须包含可收集的 test_ 业务用例，不能是 JSON")
+    for test in tests:
+        # Count an assertion using runtime input/observations, or a declared
+        # expected exception. A constant assertion is not evidence of behavior.
+        if any((isinstance(n, ast.Assert) and any(isinstance(x, ast.Name) for x in ast.walk(n.test)))
+               or (isinstance(n, ast.With) and any(
+                   isinstance(i.context_expr, ast.Call)
+                   and isinstance(i.context_expr.func, ast.Attribute) and i.context_expr.func.attr == "raises"
+                   for i in n.items)) for n in ast.walk(test)):
+            continue
+        raise ValueError("pytest 场景缺少观察实际行为的断言：" + test.name)
+
+
 def validate_specs(content, checks):
     import re
 
@@ -277,7 +304,7 @@ def prepare_tests(
         if multi:
             prompt[0]["content"] = (
                 "独立 QA 仅生成指定 test 文件，按组件技术栈用 pytest、node:test 或 JUnit 黑盒断言。"
-                "场景 spec 文件只写 JSON 对象，键为所有引用本文件的场景 ID，值为步骤数组。"
+                "http/browser/journey 场景文件写 JSON 对象，键为引用本文件的场景 ID，值为步骤数组。"
                 "http 步骤包含 target、method、path、json（可选）、status、expect（可选）。"
                 "按 required_contracts 冻结接口生成测试，HTTP 步骤的 contract 填接口 ID。"
                 "可用 role 隔离会话、extract 映射变量到响应点路径、assert 断言指定字段。"
@@ -288,6 +315,16 @@ def prepare_tests(
         if design.get("target_stack",{}).get("frontend") == "threejs":
             from .web_assets import DIRECTIVE
             prompt[0]["content"] += DIRECTIVE + " 使用 Playwright 在真实页面核实建模动作的可见结果，禁止凭 DOM 存在即判通过。"
+        pytest_specs = [c for field in ("scenarios", "checks") for c in (multi or {}).get(field, [])
+                        if c["spec"] == name and c["driver"] == "pytest"]
+        if pytest_specs:
+            prompt[0]["content"] = (
+                "独立 QA：当前 driver=pytest。文件 content 是完整可执行的 Python 源码，不是 JSON 场景步骤。"
+                "为已确认需求写可收集的 test_ 黑盒函数，对真实结果作业务断言。CLI 用 sys.executable 调用"
+                "实际入口，从组件工作目录 Path.cwd() 定位产品文件。测试文件会独立复制，不依赖项目 conftest 或其他测试文件。"
+                "仅使用已声明资源，不用虚设的 HTTP 服务。禁止跳过、占位、改实现或模拟待验收的行为。只返回指定文件："
+                '{"files":[{"path":"相对路径","content":"Python代码"}],"summary":"验证什么行为"}。'
+                + "本场景：" + json.dumps(pytest_specs, ensure_ascii=False))
         specs = [c for field in ("scenarios","checks") for c in (multi or {}).get(field,[])
                  if c["spec"] == name and c["driver"] in ("http","browser","journey")]
         if specs:
@@ -386,6 +423,16 @@ def prepare_tests(
                     if attempt == 2:
                         raise ValueError(problem)
                     prompt.append(dict(role="user", content=problem + "\n注意：顶层 def / @pytest.fixture 必须顶格写（0 缩进），禁止在装饰器下一行多加前导空格。"))
+                    continue
+            if pytest_specs:
+                try:
+                    validate_pytest_scenario(result["files"][0]["content"])
+                except ValueError as exc:
+                    if attempt == 2:
+                        raise
+                    if callable(on_retry):
+                        on_retry(str(exc))
+                    prompt.append(dict(role="user", content=str(exc) + "。请重新返回该路径的完整 Python QA 文件。"))
                     continue
             if specs:
                 try:

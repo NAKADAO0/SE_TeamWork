@@ -45,7 +45,12 @@ def instructions(doc):
 
 def artifact(stage, value):
     if stage == "architecture":
-        return {k: value.get(k) for k in ("spec", "summary", "decisions")}
+        selected = {k: value.get(k) for k in ("spec", "summary", "decisions")}
+        if value.get("design_version") == 3:
+            selected["design_version"] = 3
+            selected.update({key: value[key] for key in ("architecture", "logical_design", "execution_design")
+                             if key in value})
+        return selected
     if stage == "planning":
         return {k: value.get(k) for k in ("tasks", "workstreams")}
     return value
@@ -343,7 +348,7 @@ def lane_review(doc, root, paths, provider):
     return matrices
 
 
-def final_review(doc, root, report, provider):
+def final_review(doc, root, report, provider, *, strict_semantics=False):
     summary = report["test_summary"]
     paths = [p for paths in files_by_stream(doc).values() for p in paths]
     files = sources(root, paths)
@@ -369,7 +374,7 @@ def final_review(doc, root, report, provider):
             row.update(passed=False, evidence=f"缺少实测通过的 pytest 用例 {name}")
         if name in cases and name not in functions:
             row.update(passed=False, evidence=f"缺少对应测试源码 {name}")
-        elif (not row["passed"] and name in cases and name in functions
+        elif (not strict_semantics and not row["passed"] and name in cases and name in functions
               and summary.get("exit_code") == 0 and summary.get("failed", 0) == 0
               and summary.get("skipped", 0) == 0 and (summary.get("coverage") or 0) >= 80):
             row.update(passed=True, evidence=f"已由实测通过的 {name} 与全量门禁确认（覆盖率 {summary.get('coverage')}%）")

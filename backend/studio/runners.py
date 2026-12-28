@@ -226,6 +226,37 @@ RUNNERS = {"python.pytest": python_action, "web.node": node_action, "jvm.maven":
 def verify_binding(report, commit, digest):
     checks = report.get("checks", [])
     required = report["baseline"]["required"]
+    # The old registered drivers keep their existing evidence contract. Native
+    # pytest requires a real frozen file and fresh named test cases, not only
+    # an unverified "passed" flag or a different component action's evidence.
+    pytest_checks = report["baseline"].get("pytest_scenarios", {})
+    if not isinstance(pytest_checks, dict):
+        return False
+    if {row.get("check_id") for row in checks if row.get("driver") == "pytest"} != set(pytest_checks):
+        return False
+    for row in checks:
+        if row.get("check_id") not in pytest_checks:
+            continue
+        entry = pytest_checks[row["check_id"]]
+        proof = row.get("evidence")
+        if not isinstance(entry, dict) or not isinstance(proof, dict):
+            return False
+        spec, target = entry.get("spec"), entry.get("target")
+        cases, n = proof.get("passed_cases"), proof.get("passed")
+        if not isinstance(spec, str):
+            return False
+        frozen = report["baseline"].get("files", {}).get(spec)
+        expected_cases = entry.get("cases")
+        if (not isinstance(expected_cases, list) or not all(isinstance(k, str) for k in expected_cases)
+                or not isinstance(target, str) or row.get("targets") != [target]
+                or proof.get("spec") != spec or not isinstance(frozen, str) or not re.fullmatch(r"[0-9a-f]{64}", frozen)
+                or proof.get("frozen_fingerprint") != frozen or not isinstance(entry.get("sha256"), str)
+                or not re.fullmatch(r"[0-9a-f]{64}", entry["sha256"]) or proof.get("qa_sha256") != entry["sha256"]
+                or type(n) is not int or n < 1 or not isinstance(cases, list) or len(cases) != n
+                or not all(isinstance(case, str) and "::test_" in case for case in cases)
+                or len(set(cases)) != n or {case.split("[", 1)[0] for case in cases} != set(expected_cases)
+                or any(type(proof.get(k)) is not int or proof[k] != 0 for k in ("failed", "skipped"))):
+            return False
     return (
         bool(required)
         and report.get("commit_sha") == commit
@@ -267,14 +298,14 @@ def pytest_scenario(check, pinned, cwd, lease, env, expected):
     entry = ("import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); "
              "raise SystemExit(pytest.main(sys.argv[1:]))")
     argv = [sys.executable, "-I", "-c", entry, str(cwd), "-q", "-c", str(config),
-            "--noconftest", "-p", "no:cacheprovider", "--import-mode=importlib",
+            "--rootdir", str(pinned.parent), "--noconftest", "-p", "no:cacheprovider", "--import-mode=importlib",
             "--basetemp", str(work / "tmp"), "--junitxml", str(report), str(pinned)]
     started = time.time_ns()
     lease.run(argv, cwd, dict(env, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"))
     if pinned.read_bytes() != content:
         raise ValueError("pytest 验证期间冻结文件已变化 " + check["spec"])
     counts = checked_tests(read_junit([report], work, started))
-    return dict(counts, spec=check["spec"], qa_sha256=sha256(content).hexdigest(),
+    return dict(counts, spec=check["spec"], qa_sha256=sha256(pinned.read_text("utf8").encode("utf8")).hexdigest(),
                 frozen_fingerprint=expected)
 
 
@@ -427,6 +458,8 @@ def execute(root, design, plan, options, parent, cancelled=lambda: False, notify
         ports=sorted(lease.ports),
     )
     passed = not error and cleanup and verify_binding(report, commit, options["acceptance_digest"])
+    bound_cases = sorted({case for row in checks if row["status"] == "passed" and row["driver"] == "pytest"
+                          for case in row["evidence"]["passed_cases"]})
     report.update(
         passed=passed,
         test_summary=dict(
@@ -435,6 +468,7 @@ def execute(root, design, plan, options, parent, cancelled=lambda: False, notify
             stderr=error,
             passed=sum(r["status"] == "passed" for r in checks),
             failed=sum(r["status"] == "failed" for r in checks),
+            **({"passed_cases": bound_cases} if bound_cases else {}),
         ),
         smoke_scenarios=[
             dict(name=c["check_id"], passed=rows[c["check_id"]]["status"] == "passed")

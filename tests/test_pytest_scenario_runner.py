@@ -27,7 +27,8 @@ def fixture(tmp_path, test, **override):
         dict(path=p, role="backend" if p == app else "test") for p in files])
     plan = blueprint.compile_design(design)
     opts = {"timeout": 12, "acceptance_digest": "frozen-acceptance",
-            "baseline": {"required": plan["required"], "files": {spec: acceptance.fingerprint(test)}}}
+            "baseline": dict(acceptance.standard(design), files={spec: acceptance.fingerprint(test)})}
+    acceptance.bind_pytest_files(root.root, opts)
     return root, design, plan, opts, spec
 
 
@@ -111,3 +112,69 @@ def test_check_does_not_relax_contract_or_http_health_gate(tmp_path):
         blueprint.compile_engineering(raw)
     raw["scenarios"][0].update(driver="http", spec="cli/case.json")
     assert any("健康路径" in b for b in blueprint.compile_design(design)["blockers"])
+
+
+def test_qa_writes_real_python_for_pytest_spec_and_rejects_json_then_recovers(tmp_path, monkeypatch):
+    from backend.studio import qa_checks
+    from backend.studio.codegen import module_coder
+
+    _, design, _, _, spec = fixture(tmp_path, TEST_SCRIPT)
+    design["target_stack"] = {"backend": "python-cli", "language": "python", "test_command": "python -m pytest -q"}
+    design["repo_layout"] = [row for row in design["repo_layout"] if row["path"] == spec]
+    calls = []
+    def fake(conversation, provider, on_usage):
+        calls.append((conversation[0]["content"], conversation[-1]["content"]))
+        content = '{"S-COUNT":[{"status":200}]}' if len(calls) == 1 else TEST_SCRIPT
+        return {"summary": "business test", "files": [{"path": spec, "content": content}]}
+    monkeypatch.setattr(module_coder, "generate", fake)
+    generated = qa_checks.prepare_tests(None, design, {}, {}, None)
+    assert generated == [{"path": spec, "content": TEST_SCRIPT}]
+    assert len(calls) == 2 and "driver=pytest" in calls[0][0] and "不能是 JSON" in calls[1][1]
+    with pytest.raises(ValueError, match="断言"):
+        qa_checks.validate_pytest_scenario("def test_main(): assert 1==1")
+    with pytest.raises(ValueError, match="可解析"):
+        qa_checks.validate_pytest_scenario("def test_main(")
+
+
+def test_python_program_cannot_double_as_json_scenario(tmp_path):
+    _, design, _, _, spec = fixture(tmp_path, TEST_SCRIPT)
+    raw = design["engineering_v2"]
+    raw["scenarios"].append(dict(id="S-HTTP", driver="http", targets=["counter"], spec=spec))
+    with pytest.raises(ValueError, match="同一测试文件"):
+        blueprint.compile_engineering(raw)
+
+
+def test_binding_rejects_missing_or_mismatched_pytest_proof(tmp_path):
+    from copy import deepcopy
+    root, design, plan, opts, spec = fixture(tmp_path, TEST_SCRIPT)
+    original = runners.execute(root, design, plan, opts, tmp_path / "leases")
+    assert original["passed"], original
+    assert original["test_summary"]["passed_cases"] == ["test_counter_behavior::test_count_business_case"]
+    for change in [{"spec": "different.py"}, {"qa_sha256": "0"*64}, {"frozen_fingerprint": None},
+                   {"passed": 0}, {"passed": True}, {"skipped": 1}, {"failed": 1},
+                   {"passed_cases": ["different::test_passing_but_wrong"]},
+                   {"passed_cases": []}]:
+        invalid = deepcopy(original)
+        row = next(c for c in invalid["checks"] if c["driver"] == "pytest")
+        row["evidence"].update(change)
+        assert not acceptance.valid_evidence(invalid, invalid["commit_sha"], opts["acceptance_digest"]), change
+    for change in [{"evidence": None}, {"driver": "http"}, {"targets": ["other"]}]:
+        invalid = deepcopy(original)
+        next(c for c in invalid["checks"] if c["driver"] == "pytest").update(change)
+        assert not runners.verify_binding(invalid, invalid["commit_sha"], opts["acceptance_digest"])
+    frozen = deepcopy(opts)
+    acceptance.bind_pytest_files(root.root, opts)
+    assert frozen == opts
+
+
+def test_v3_architecture_matrix_binds_all_design_inputs_without_legacy_drift():
+    from backend.studio import contract_gate as gate
+    from copy import deepcopy
+    draft = {"spec": {}, "summary": "架构", "decisions": [], "architecture": {"modules": ["cart"]},
+             "logical_design": {"states": ["draft"]}, "execution_design": {"profile": "local"}}
+    assert list(gate.artifact("architecture", draft)) == ["spec", "summary", "decisions"]
+    old = gate.fingerprint(gate.artifact("architecture", dict(draft, design_version=3)))
+    for key in ("architecture", "logical_design", "execution_design"):
+        changed = deepcopy(draft)
+        changed[key].update(reviewed=False)
+        assert old != gate.fingerprint(gate.artifact("architecture", dict(changed, design_version=3)))

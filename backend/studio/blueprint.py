@@ -183,7 +183,8 @@ def compile_engineering(raw, tasks=None, profile="local", layout=None):
                 raise ValueError("pytest 场景须绑定测试文件所属的一个 Python 组件 " + check.id)
             if not check.spec.endswith(".py") or check.mode not in (None, "local"):
                 raise ValueError("pytest 场景须使用本地 Python 测试文件 " + check.id)
-            if check.spec.casefold() in pytest_specs:
+            if check.spec.casefold() in pytest_specs or any(
+                    c.driver != "pytest" and c.spec.casefold() == check.spec.casefold() for c in checks.values()):
                 raise ValueError("独立 pytest 场景不可重复使用同一测试文件 " + check.spec)
             pytest_specs.add(check.spec.casefold())
     coverage = {}

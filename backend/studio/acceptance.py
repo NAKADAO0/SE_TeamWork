@@ -49,6 +49,10 @@ def standard(design):
     if design.get("engineering_v2"):
         from .blueprint import compile_design
         engineering = compile_design(design)
+        scenarios = {c["check_id"]: {"spec": c["spec"], "target": c["targets"][0]}
+                     for c in engineering["checks"] if c["driver"] == "pytest"}
+        if scenarios:
+            evidence["pytest_scenarios"] = scenarios
         return dict(**evidence, version=2, required=engineering["required"], profile=engineering["profile"], coverage_floor=None,
                     modes={c["check_id"]:c.get("mode") or "local" for c in engineering["checks"]},
                     allow_skips=False, cases={}, contract=meta.get("contract", []),
@@ -126,6 +130,44 @@ def freeze(design, plan, options):
                                                     PACKAGES.get(options.get("browser_package"))])
     from .arbitration import preflight
     preflight(options)
+
+
+def bind_pytest_files(root, options):
+    """Bind each native pytest check to the independently frozen QA source exactly once.
+
+    Called after QA freezing and before workers write. Use normalized UTF-8
+    content across platforms, consistent with the existing frozen fingerprint.
+    """
+    baseline = options["baseline"]
+    scenarios = baseline.get("pytest_scenarios", {})
+    if not scenarios:
+        return
+    bound = {}
+    for key, entry in scenarios.items():
+        spec = entry["spec"]
+        content = resolve_file(root, spec).read_text("utf8")
+        if baseline.get("files", {}).get(spec) != fingerprint(content):
+            raise ValueError("pytest 场景 QA 未冻结或已变化 " + spec)
+        digest = hashlib.sha256(content.encode("utf8")).hexdigest()
+        if "sha256" in entry and entry["sha256"] != digest:
+            raise ValueError("pytest 场景 QA 绑定已变化 " + spec)
+        import ast
+        tree = ast.parse(content, filename=spec)
+        module = Path(spec).stem
+        scopes = [(module, tree), *((module + "." + n.name, n) for n in tree.body
+                                    if isinstance(n, ast.ClassDef) and n.name.startswith("Test"))]
+        expected_cases = sorted(label + "::" + n.name for label, scope in scopes for n in scope.body
+                                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"))
+        if len(set(expected_cases)) != len(expected_cases):
+            raise ValueError("pytest 场景测试名重复 " + spec)
+        if "cases" in entry and expected_cases != entry["cases"]:
+            raise ValueError("pytest 场景测试名绑定已变化 " + spec)
+        bound[key] = dict(entry, sha256=digest, cases=expected_cases)
+    if scenarios != bound:
+        # Keep the original project policy and its digest immutable. Options'
+        # runtime baseline may share nested dictionaries with that policy.
+        options["baseline"] = dict(baseline, pytest_scenarios=bound)
+        options["acceptance_digest"] = fingerprint([options["acceptance_digest"], "pytest-scenarios-v1", bound])
 
 
 def frozen_paths(options):
