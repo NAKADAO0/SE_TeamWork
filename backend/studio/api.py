@@ -351,6 +351,15 @@ def studio_router(store, workflow, delivery):
                 store.register_supervision(state["id"])
         return state
 
+    from .design_preview import PreviewBody, preview
+
+    @router.post("/runs/{rid}/design-preview")
+    def design_preview(rid: str, body: PreviewBody):
+        state = db.read(store, rid)
+        if body.expected_sequence != state["sequence"]:
+            raise HTTPException(409, "运行已更新，请刷新设计预览")
+        return preview(state, body)
+
     @router.get("/runs/{rid}/research")
     def search_history(rid: str):
         from .research import history
@@ -590,12 +599,24 @@ def studio_router(store, workflow, delivery):
                 raise HTTPException(409,'已启动的编排不可修改')
         def mutate(state):
             cfg = state.setdefault("orchestration_config", {})
+            def patch_node(nid, patch):
+                previous = cfg.get(nid) or {}
+                if "coding_worker" in patch and patch["coding_worker"] != previous.get("coding_worker"):
+                    # Rails for the old worker must not silently become a new
+                    # worker's settings. Explicit values in this patch win.
+                    previous = {k:v for k,v in previous.items()
+                                if k not in ("coding_worker", "max_local_repairs", "lane_timeout_s")}
+                merged = {**previous, **patch}
+                if patch.get("coding_worker", "") is None:
+                    for key in ("coding_worker", "max_local_repairs", "lane_timeout_s"):
+                        merged.pop(key, None)
+                cfg[nid] = merged
             if body.node_id and isinstance(body.config, dict):
-                cfg[body.node_id] = {**(cfg.get(body.node_id) or {}), **body.config}
+                patch_node(body.node_id, body.config)
             if isinstance(body.nodes, dict):
                 for nid, ncfg in body.nodes.items():
                     if isinstance(ncfg, dict):
-                        cfg[nid] = {**(cfg.get(nid) or {}), **ncfg}
+                        patch_node(nid, ncfg)
             if isinstance(body.positions, dict):
                 layout = state.setdefault("orchestration_layout", {})
                 for view_key, coords in body.positions.items():

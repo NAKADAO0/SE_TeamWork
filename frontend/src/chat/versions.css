@@ -296,6 +296,13 @@ button[data-rewind]:hover {
 .cfg input:disabled {
   background: var(--surface);
 }
+.cfg select[name="coding_worker"] {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 9px;
+  max-width: 65%;
+  font: inherit;
+}
 .cfg details,
 .qa-record {
   margin: 10px 0;

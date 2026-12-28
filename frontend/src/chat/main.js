@@ -15,7 +15,7 @@ import {
 } from "./workflow.js";
 import { thread, steps, gate, rewindTargetForPhase } from "./timeline.js";
 import { library, reportText, renderFile, panelBar, graph } from "./artifacts.js";
-import { routeBar, deltaView, configuration } from "./versions.js";
+import { routeBar, deltaView, configuration, configurationPatch } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"),
@@ -759,12 +759,12 @@ function openConfig(level) {
   content.scrollTop = 0;
   $("cfg-form").onsubmit = (e) => {
     e.preventDefault();
-    const nodes = {};
-    for (const f of e.target.querySelectorAll("input[data-node]")) {
-      (nodes[f.dataset.node] ??= {})[f.name] = f.type === "checkbox" ? f.checked : f.valueAsNumber;
-    }
+    const fields = [...e.target.querySelectorAll("[data-node][name]")];
+    const nodes = configurationPatch(fields);
+    const savedWorkers = fields.filter(f => f.name === "coding_worker").map(f => [f, f.value]);
     transact(async () => {
       await api(data.path + "/orchestration-dsl", { nodes }, false, false, "PUT");
+      for (const [field, value] of savedWorkers) field.dataset.saved = value;
       if ($("config-status")) $("config-status").textContent = "已保存，本版启动时生效。";
     });
   };

@@ -102,6 +102,41 @@ export function deltaView(data, selected, compact = false) {
     <p>下游只读回归复用基线代码，最终执行集成构建与冒烟测试。</p></details></div>${graph(deltaPlan(data), selected, compact)}`;
 }
 
+// The DSL endpoint merges node patches. An absent key keeps the saved value;
+// explicit null clears a previously selected worker. Never send null on every
+// untouched lane or serialize this select as a numeric token / budget field.
+export function configurationPatch(fields) {
+  const nodes = Object.create(null);
+  for (const field of fields) {
+    if (field.disabled || field.matches?.(":disabled")) continue;
+    const id = field.dataset.node;
+    let value;
+    if (field.name === "coding_worker") {
+      if (field.value === (field.dataset.saved || "")) continue;
+      value = field.value || null;
+    } else {
+      value = field.type === "checkbox" ? field.checked : field.valueAsNumber;
+    }
+    (nodes[id] ??= Object.create(null))[field.name] = value;
+  }
+  return nodes;
+}
+
+function executorField(id, tasks, saved) {
+  const implemented = tasks.some(t => !["verification", "integration"].includes(t.kind)
+    && (t.target_files || []).some(p => !(t.test_files || []).includes(p)));
+  if (!implemented && !saved) return '<p>此工作包没有可写的实现任务，不设置代码执行器。</p>';
+  const options = [["", "默认（保留原流程）"]];
+  // Old WP2 pilot is a different backend. Do not rewrite it just because the
+  // user opened/saved this form; do not offer it for unrelated work packages.
+  if (id === "WP2" && saved === "cli") options.push(["cli", "原 WP2 CLI 试点"]);
+  if (implemented || saved === "codex_workspace") options.push(["codex_workspace", "Codex CLI（隔离工作区）"]);
+  if (saved && !options.some(([key]) => key === saved)) options.push([saved, "已保存的执行器：" + saved]);
+  return `<label>代码执行器<select name="coding_worker" data-node="${h(id)}" data-saved="${h(saved || "")}">
+    ${options.map(([key, label]) => `<option value="${h(key)}" ${key === (saved || "") ? "selected" : ""}>${h(label)}</option>`).join("")}
+    </select></label>`;
+}
+
 export function configuration({ run, plan, execution }, level) {
   const cfg = run.orchestration_config || {},
     locked = !!execution;
@@ -129,9 +164,10 @@ export function configuration({ run, plan, execution }, level) {
         (execution?.options?.flow?.lanes?.[w.id]?.tasks || w.task_ids).includes(t.id),
       );
       const lane = execution?.lanes?.[w.id];
+      const executor = (locked ? opts.lane_config?.[w.id] : cfg[w.id])?.coding_worker;
       return `<details ${!i ? "open" : ""}><summary>${h(w.id)}　${h(w.title || "工作包")} <small>${reused ? "基线复用" : lane?.status === "merged" ? "已合并" : tasks.length + " 项"}</small></summary>
       ${tasks.map((t) => `<p>${h(t.id)} · ${h(t.title)}</p>`).join("")}
-      ${reused ? "" : field(w.id, "max_retries", "生成重试次数", 0, 5) + field(w.id, "token_budget", "上下文预算", 256, 16000)}
+      ${reused ? "" : executorField(w.id, tasks, executor) + field(w.id, "max_retries", "生成重试次数", 0, 5) + field(w.id, "token_budget", "上下文预算", 256, 16000)}
     </details>`;
     })
     .join("");
@@ -147,7 +183,7 @@ export function configuration({ run, plan, execution }, level) {
        <p>有空闲名额时提前生成低风险下游草稿。上游验收通过后才写入，过期草稿会丢弃，可能增加模型用量。</p>
        <h3>集成验证</h3>${field("BP-FANOUT", "timeout", "验证超时（秒）", 1, 300)}${field("BP-FANOUT", "qa_budget", "QA 自动返工上限", 0, 3)}
        <p>从 0 到 3 次。编译或冒烟失败后保留证据，仅修复允许范围内的实现。无法安全修改时转人工。</p>`
-        : lanes || "<p>任务图谱生成后，这里将显示可配置的工作包。</p>"
+        : lanes ? `<p>工作包执行器与模型选择是两项设置。选择 Codex 工作区只表示指定执行方式，不代表已运行或通过验收；请以独立测试报告为准。</p>${lanes}` : "<p>任务图谱生成后，这里将显示可配置的工作包。</p>"
     }
     </fieldset>
     ${!locked && (global || lanes) ? '<button class="primary">保存编排配置</button>' : ""}<p role="status" id="config-status"></p></form>

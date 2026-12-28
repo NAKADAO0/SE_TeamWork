@@ -897,6 +897,8 @@ class ExecutionCore:
                         raise ValueError(f"{key} 必须在 1 到 {high} 之间")
                 opts['supervisor_mode'] = supervisor.configured()
                 integration_repair.configure(opts)
+                from . import codex_worker
+                codex_worker.freeze_options(opts)
                 gates.freeze(design, plan, opts)
                 if opts.get('milestones'):
                     opts['stage_input'] = opts['milestones']
@@ -1525,9 +1527,12 @@ class ExecutionCore:
                     task.update(status='done', hitl_status='pending')
         orig_failure = result.get('original_failure') or test.get('original_failure') or {}
         last_real_failure = result.get('last_real_failure') or test.get('last_real_failure') or {}
-        return dict(id=lane['id'], base_commit=result.get('gate_base'), title=lane.get('title', lane['id']), layer=lane.get('layer'), status=result['status'], tasks=tasks,
+        response = dict(id=lane['id'], base_commit=result.get('gate_base'), title=lane.get('title', lane['id']), layer=lane.get('layer'), status=result['status'], tasks=tasks,
                     original_failure=orig_failure, last_real_failure=last_real_failure,
                     sandbox=dict(worktree=str(sandbox.root), branch=f"feat/{lane['id']}", isolation='git-worktree', merge_status=result['status']))
+        if (result.get('worker_result') or {}).get('requested_backend') == 'codex_workspace':
+            response['worker_result'] = result['worker_result']
+        return response
 
     def _worker_graph(self):
         graph = StateGraph(WorkerState)
@@ -1612,6 +1617,7 @@ class ExecutionCore:
         lane=s['lane']
         sandbox=self.workspace(s['run_id']).worktree(lane['id'])
         if (s['options'].get('recovery') and not s['options'].get('baseline', {}).get('files')
+                and s['options'].get('coding_worker') != 'codex_workspace'
                 and s.get('test_summary',{}).get('category')=='test'):
             try:
                 return recovery.qa_retry(self,s,sandbox)
@@ -1619,11 +1625,14 @@ class ExecutionCore:
                 return dict(error='测试变更需要接管：'+str(exc),prompt_preview=[],model_usage=None)
         notes=run_route(self,s,'l3:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
         constraints=[*s['constraints'],*notes]
-        from . import coding_worker
+        from . import coding_worker, codex_worker
         request = dict(s, constraints=constraints)
-        result = coding_worker.generate(self, request, sandbox)
-        if result is None:
-            result = self._generate_files(request)
+        if s['options'].get('coding_worker') == codex_worker.BACKEND:
+            result = codex_worker.generate(self, request, sandbox)
+        else:
+            result = coding_worker.generate(self, request, sandbox)
+            if result is None:
+                result = self._generate_files(request)
         if recovery.classify(result.get("error") or "")[0] in ("quota", "billing"):
             from ..app.planner.models import ProviderError
             raise ProviderError(result["error"])
@@ -1918,6 +1927,7 @@ class ExecutionCore:
                 s = dict(s, error='；'.join(errors))
         last = (s.get("constraints") or [{}])[-1]
         if (not after_debug and not s.get("error") and last.get("verifier_repair")
+                and s['options'].get('coding_worker') != 'codex_workspace'
                 and last["file_path"] in lane["allowed_files"] and s["options"].get("turbo")):
             from . import debug_agent
             sources = {p.relative_to(sandbox.root).as_posix(): p.read_text(encoding="utf8")
@@ -2238,6 +2248,12 @@ class ExecutionCore:
                 category,owner='code','DEV'
             else:
                 category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
+            worker_failure = (s.get('worker_result') or {}).get('error_category')
+            if s['options'].get('coding_worker') == 'codex_workspace' and worker_failure in ('quota', 'billing'):
+                # Redacted worker evidence intentionally contains no provider logs
+                # or reset dates. Keep the category but do not invent a quota retry.
+                category, owner = worker_failure, ('等待模型额度恢复' if worker_failure == 'quota' else '配置')
+                result['reason_code'] = 'codex_workspace_' + worker_failure
             _is_readonly_verifier = (
                 bool(baseline_files)
                 and not any(t.get('target_files') for t in lane['tasks'])

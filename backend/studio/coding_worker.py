@@ -64,8 +64,11 @@ def validate(lane, config):
     if any(
         k in config for k in ("coding_worker", "max_local_repairs", "lane_timeout_s")
     ):
-        if lane != "WP2" or config.get("coding_worker") != "cli":
+        selected = config.get("coding_worker")
+        if selected != "codex_workspace" and (lane != "WP2" or selected != "cli"):
             raise ValueError("CLI 仅支持 WP2")
+        if selected == "codex_workspace" and not lane:
+            raise ValueError("invalid lane")
         for key, low, high in [
             ("max_local_repairs", 0, 3),
             ("lane_timeout_s", 1, 1200),
