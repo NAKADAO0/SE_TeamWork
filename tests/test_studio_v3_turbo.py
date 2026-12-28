@@ -200,4 +200,3 @@ def test_turbo_v3_runs_from_user_goal_without_manual_stages(tmp_path,monkeypatch
         # No manual command is issued by this fixture after creation.
         events=client.get(url+"/events").json()
         assert not any(e.get("type")=="command.confirm" and "SuperAgent" not in str(e) for e in events)
-

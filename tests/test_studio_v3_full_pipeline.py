@@ -451,4 +451,3 @@ def test_v3_public_rule_revision_cannot_run_stale_confirmation(tmp_path,monkeypa
         response=client.post(studio.url+"/orchestration-execute",json=dict(coding_worker_default="codex_workspace"))
         assert response.status_code==409,response.text
         assert not calls and client.get(studio.url+"/orchestration-execution").status_code==404
-
