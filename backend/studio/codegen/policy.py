@@ -814,6 +814,8 @@ def project_policy(design, plan=None, overrides=None):
         "acceptance_policies": acceptance_policies,
     }
     saved = overrides or {}
+    if "design_constraints" in saved:
+        doc["design_constraints"] = saved["design_constraints"]
     if saved.get("structured"):
         from ..structured_rules import StructuredRules
         contract = StructuredRules.model_validate(saved["structured"])

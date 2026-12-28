@@ -1175,19 +1175,32 @@ def planning_work(store, rid, adapter):
                           s.setdefault("contract_reviews", {}).update(architecture=matrix))
         if not cg.architecture_valid(state):
             raise ValueError("项目规则或架构已变更，请重新审查架构")
+    if doc:
+        cycle = state.get("planning_retry", 0)
+        plan_key = f"{prefix}:plan:{cg.fingerprint(doc)}"
+        if cycle:
+            previous_key = plan_key + (f":retry:{cycle-1}" if cycle > 1 else "") + ":2"
+            previous = next((e["output"] for e in reversed(state["executions"])
+                             if e["key"] == previous_key and e["status"] == "succeeded"), None)
+            if previous:
+                old = store.read(previous["plan_id"], previous["revision"])["plan"]
+                review = state.get("contract_reviews", {}).get("planning", {})
+                handoff = dict(handoff or {}, previous_plan=plan_for_revision(old),
+                               mandatory_corrections=cg.ownership_errors(doc, old) + cg.failures(review))
+            plan_key += f":retry:{cycle}"
     for attempt in range(3):
-        key = prefix+":plan" + (f":{cg.fingerprint(doc)}:{attempt}" if doc else "")
+        key = f"{plan_key}:{attempt}" if doc else prefix+":plan"
         ref = operation(store, rid, key, "plan", lambda: adapter.plan(spec_ref, handoff))
         if not doc:
             break
         plan = store.read(ref["plan_id"], ref["revision"])["plan"]
-        matrix = operation(store, rid, key+":audit", "review", lambda: cg.audit(doc, "planning", plan))
+        matrix = operation(store, rid, key+":audit", "review", lambda: cg.reviewed_artifact(doc, "planning", plan))
         errors = cg.ownership_errors(doc, plan) + cg.failures(matrix)
         db.change(store, rid, "contract.planning", {"attempt":attempt+1,"errors":errors},
                   lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
         if not errors:
             break
-        handoff = dict(handoff, previous_plan=plan_for_revision(plan), mandatory_corrections=errors)
+        handoff = dict(handoff or {}, previous_plan=plan_for_revision(plan), mandatory_corrections=errors)
     else:
         raise ValueError("任务规则校验未通过："+"；".join(errors))
     db.change(store, rid, "plan.created", {"plan_ref": ref}, lambda s: s.update(plan_ref=ref, stage="confirmation"))

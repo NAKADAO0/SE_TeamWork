@@ -369,6 +369,16 @@ def execution_router(store):
         repairs = []
         plan_repaired = False
         design = state.get('detailed_design', {})
+        from . import v3_execution
+        if v3_execution.required(design):
+            try:
+                with chat_models.scope(store, rid), output_limits.interactive(
+                        store, rid, "preflight", "生成数据库与冒烟场景", request):
+                    design = v3_execution.prepare(engine, rid, design)
+            except chat_models.Blocked as exc:
+                raise HTTPException(409, str(exc)) from exc
+            except (ValueError, KeyError, RuntimeError) as exc:
+                raise HTTPException(422, "工程设计补全失败：" + str(exc)) from exc
         repaired_plan, repairs = _diagnose(store, rid,
             design,
             plan,
@@ -385,7 +395,7 @@ def execution_router(store):
             raise HTTPException(422, detail_msg)
         if repairs and doc:
             with chat_models.scope(store, rid), output_limits.interactive(store, rid, "preflight_review", "修复后复审", request):
-                matrix = cg.audit(doc, "planning", repaired_plan)
+                matrix = cg.reviewed_artifact(doc, "planning", repaired_plan)
             gaps = cg.failures(matrix) + cg.ownership_errors(doc, repaired_plan)
             if gaps:
                 raise HTTPException(409, "预检修改未通过规则审查："+"；".join(gaps))
@@ -444,7 +454,7 @@ def execution_router(store):
             if options.get('run_budget'):
                 Window(options['run_budget'],None)
             if options.get('milestones'):
-                deps = options.get('flow',{}).get('deps') or engine.validate(state['detailed_design'],plan)
+                deps = options.get('flow',{}).get('deps') or engine.validate(design,plan)
                 compile_stages(state['detailed_design'],plan,deps,options['milestones'],options['baseline']['required'])
         except ValueError as exc:
             raise HTTPException(422, '蓝图执行配置不合法：'+str(exc)) from exc

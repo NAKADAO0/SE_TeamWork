@@ -85,6 +85,19 @@ class StudioTests(unittest.TestCase):
         response=self.client.post('/studio/runs/'+rid+'/commands',json={"action":action,"expected_sequence":self.read(rid)["sequence"],**extra})
         response.raise_for_status();return self.read(rid)
 
+    def test_resume_planning_gate_refreshes_only_exhausted_attempts(self):
+        rid = self.create()
+        store = PlanStore(self.path)
+        with patch("backend.studio.api.work"):
+            for error, cycle in [("任务规则校验未通过：重复写入", 1),
+                                 ("模型请求超时", 1), ("任务规则校验未通过：缺证", 2)]:
+                storage.change(store, rid, "test.failed", mutate=lambda s: s.update(
+                    status="failed", stage="planning", planning_epoch=3, error=error))
+                self.command(rid, "resume")
+                state = storage.read(store, rid)
+                self.assertEqual(state["planning_epoch"], 3)
+                self.assertEqual(state["planning_retry"], cycle)
+
     def test_coordinator_merges_and_distributes_partial_reply(self):
         def coordinated_model(kind, context, role=None):
             if kind == "coordinate":

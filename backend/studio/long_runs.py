@@ -173,9 +173,9 @@ def evidence(stage, report):
     )
 
 
-def checkpoint(core, rid, key, produce):
+def checkpoint(core, rid, key, produce, *, persist=False):
     """Save validated baseline outputs individually so tiny windows still progress."""
-    if not active.get():
+    if not persist and not active.get():
         return produce()
     with core.db() as db:
         row = db.execute(

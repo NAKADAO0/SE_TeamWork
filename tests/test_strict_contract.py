@@ -239,3 +239,32 @@ def test_planner_retry_does_not_resend_saved_handoffs():
         assert json.loads(text)["proposal_handoff"] == dict(packet, previous_plan=output)
         assert text == json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
     assert packet == saved
+
+
+def test_planning_rechecks_bad_quotes_without_waiving_global_limit(doc, monkeypatch):
+    ids = [a["ac_id"] for _, a in cg.criteria(doc)]
+    seen = []
+
+    class Reviewer:
+        def complete(self, messages):
+            keys = [c["criterion"]["ac_id"] for c in json.loads(messages[1]["content"])["checks"]]
+            seen.append(keys)
+            if len(seen) == 1:
+                return json.dumps({"rows": [[k, k != ids[-1], "共同证据段落" if k in ids[:4]
+                                             else "不存在的引用" if k == ids[4]
+                                             else "独立证据段落" + k] for k in keys]})
+            return json.dumps({"rows": [[k, True, "共同证据段落"] for k in keys]})
+
+    monkeypatch.setattr(cg.chat_models, "provider", lambda *a, **kw: Reviewer())
+    plan = dict(tasks=[dict(title="共同证据段落 " + " ".join("独立证据段落"+k for k in ids))])
+    matrix = cg.reviewed_artifact(doc, "planning", plan)
+    assert seen == [ids, [ids[4]]]
+    assert [r["ac_id"] for r in matrix["rows"] if not r["passed"]] == ids[:5] + ids[-1:]
+
+
+def test_directory_ownership_reports_all_conflicting_writers():
+    rules = dict(workstreams=[dict(id="WP1", owned_files=["src"])])
+    plan = dict(tasks=[dict(id="A", target_files=["src"]), dict(id="B", test_files=["src"])])
+    assert "A、B" in cg.ownership_errors(rules, plan)[0]
+    plan["tasks"][1]["test_files"] = []
+    assert not cg.ownership_errors(rules, plan)

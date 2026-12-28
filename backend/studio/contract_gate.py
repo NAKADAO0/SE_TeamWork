@@ -75,7 +75,7 @@ def cited_text(data, note):
     return ""
 
 
-def audit(doc, stage, value, *, provider=None, subset=None):
+def audit(doc, stage, value, *, provider=None, subset=None, api_scope=None):
     """Independent semantic review. Each positive verdict must cite existing artifact text."""
     from .runtime import extract_json
     data = artifact(stage, value)
@@ -93,11 +93,19 @@ def audit(doc, stage, value, *, provider=None, subset=None):
         "coding 检查所属实现，tests 检查每个指定测试的有效断言、真实浏览器/真实进程/静态扫描等方法，"
         "acceptance 检查最终代码、测试和实测结果是否共同证明满足，缺证或冲突一律判失败。"
     )
-    if stage == "architecture" and subset:
+    if stage == "tests":
+        system += ("通过时证据只复制一处连续源码，例如单个完整 assert，不要拼接多处、加行号或说明。"
+                   "依据当前验收条件，不附加条件未要求的指标或实现细节。")
+    if stage in ("architecture", "planning") and subset:
         system += "上轮引用无效。仅从 target 复制证据，禁止复制 checks 中的规则描述。找不到依据请报告具体缺失。"
     payload = dict(stage=stage, target=data, checks=[
         dict(rule=r["id"], requirement=r["requirement"], workstream=r["workstream"],
              criterion=a, test=test_name(a["ac_id"])) for r, a in pairs])
+    if api_scope:
+        payload["api_scope"] = api_scope
+        system += ("api_scope 为已确认的接口范围，依据其中的方法、路径和权限核对覆盖情况，"
+                   "不得凭空要求不存在的接口或将查询当写操作。界面按需求验证，接口清单不能作为通过证据。"
+                   "若使用通用组件或参数化测试，核实参数覆盖完整并逐项执行断言。")
     messages = [dict(role="system", content=system),
                 dict(role="user", content=json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
     ids = {a["ac_id"] for _, a in pairs}
@@ -137,8 +145,14 @@ def audit(doc, stage, value, *, provider=None, subset=None):
     return matrix
 
 
-def files_by_stream(doc):
-    return {w["id"]: w["owned_files"] for w in doc["workstreams"]}
+def files_by_stream(doc, layout=()):
+    # Resolve only files declared by the execution adapter, never scan arbitrary directory contents.
+    children = {}
+    for item in layout:
+        if item.get("projected_directory"):
+            children.setdefault(str(Path(item["path"]).parent), []).append(item["path"])
+    return {w["id"]: [child for path in w["owned_files"] for child in children.get(path.rstrip("/"), [path])]
+            for w in doc["workstreams"]}
 
 
 def ownership_errors(doc, plan):
@@ -150,7 +164,9 @@ def ownership_errors(doc, plan):
     for wp, paths in files_by_stream(doc).items():
         for path in paths:
             if len(owners.get(path, set())) != 1:
-                errors.append(f"{wp} {path} 必须由一个任务负责")
+                assigned = "、".join(sorted(owners.get(path, ()))) or "无"
+                errors.append(f"{wp} {path} 必须由一个任务负责，当前写入任务：{assigned}。"
+                              "合并同一路径的写入职责及验收要求，其他任务仅依赖负责者，不重复声明路径。")
     return errors
 
 
@@ -165,9 +181,9 @@ def sources(root, paths):
     return result
 
 
-def lane_review(doc, root, paths, provider):
+def lane_review(doc, root, paths, provider, layout=()):
     files = sources(root, paths)
-    owned = files_by_stream(doc)
+    owned = files_by_stream(doc, layout)
     pairs = [(r, a) for r, a in criteria(doc) if set(owned[r["workstream"]]).intersection(files)]
     if not any(owned.values()):
         pairs = criteria(doc)
@@ -182,9 +198,10 @@ def lane_review(doc, root, paths, provider):
     return matrices
 
 
-def final_review(doc, root, report, provider):
+def final_review(doc, root, report, provider, layout=()):
     summary = report["test_summary"]
-    paths = [p for paths in files_by_stream(doc).values() for p in paths]
+    owned = files_by_stream(doc, layout)
+    paths = [p for paths in owned.values() for p in paths]
     files = sources(root, paths)
     cases = {c.split("::")[-1].split("[")[0] for c in summary.get("passed_cases", [])}
     smoke = report["smoke_scenarios"]
@@ -208,7 +225,7 @@ def final_review(doc, root, report, provider):
             row.update(passed=False, evidence=f"缺少对应测试源码 {name}")
         row["test"] = name
         checks.append(dict(name="AC/"+row["ac_id"], passed=row["passed"], evidence=row["evidence"],
-                           source=next((p for p in files_by_stream(doc)[row["workstream"]]
+                           source=next((p for p in owned[row["workstream"]]
                                         if p.endswith((".py", ".js")) and not p.startswith("tests/")), None)))
     if doc["schema_version"] == "sky-takeout-rules/2.0":
         checks.append(dict(name="分支覆盖率", passed=80 <= (summary.get("coverage") or 0) <= 100
@@ -277,11 +294,16 @@ def architecture_review(state, draft, previous=None):
                     deferred_to_tests=[a["ac_id"] for _, a in criteria(doc)])
     if valid(previous, doc, "architecture", draft):
         return previous
-    result = audit(doc, "architecture", draft)
+    return reviewed_artifact(doc, "architecture", draft)
+
+
+def reviewed_artifact(doc, stage, value):
+    """Retry invalid evidence once without changing substantive negative verdicts."""
+    result = audit(doc, stage, value)
     bad = {row["ac_id"] for row in result["rows"] if row.get("audit_error")}
     if bad:
         subset = [(r, a) for r, a in criteria(doc) if a["ac_id"] in bad]
-        retry = audit(doc, "architecture", draft, subset=subset)
+        retry = audit(doc, stage, value, subset=subset)
         corrected = {row["ac_id"]: row for row in retry["rows"]}
         result["rows"] = [corrected.get(row["ac_id"], row) for row in result["rows"]]
         # Partial retries must not bypass the global limit on reused quotes.

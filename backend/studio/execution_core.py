@@ -506,7 +506,33 @@ class ExecutionCore:
             with self.db() as db:
                 db.execute('UPDATE execution_pause SET requested=0 WHERE run_id=?',(rid,))
             self.emit(rid,'node.status',dict(node='execution',status='running'))
+            from . import v3_execution
+            original = None
             snap = self.graph.get_state(self.config(rid))
+            if design and plan and v3_execution.required(design):
+                original = design, plan
+                prepared = v3_execution.prepare(self, rid, design)
+                design, plan = v3_execution.project_files(prepared, plan)
+                policy = (options or {}).get("project_policy") or snap.values.get("options", {}).get("project_policy", {})
+                # Only upgrade an uncommitted draft from the initial directory adapter.
+                legacy = dict(design, repo_layout=[
+                    {k: v for k, v in item.items() if k != "projected_directory"}
+                    for item in design["repo_layout"]])
+                upgrade = (snap.next == ("contract",) and snap.values.get("design") == legacy
+                           and snap.values.get("plan") == plan and not snap.values.get("lanes")
+                           and not snap.values.get("blackboard")
+                           and not (self.workspace(rid).root / ".git" / "execution-base.json").exists())
+                if not original[0].get("smoke_scenarios"):
+                    design = v3_execution.review_smoke(self, rid, design)
+                design, plan = v3_execution.split_tests(design, plan, policy)
+                if upgrade and (design != legacy or plan != snap.values["plan"]):
+                    self.validate(design, plan)
+                    opts = dict(snap.values["options"])
+                    gates.freeze(*original, opts)
+                    opts["acceptance_digest"] = gates.fingerprint([opts["acceptance_digest"], design, plan])
+                    self.graph.update_state(self.config(rid), dict(design=design, plan=plan, options=opts), as_node=START)
+                    self.emit(rid, "execution_design.revised", dict(digest=opts["acceptance_digest"]))
+                    snap = self.graph.get_state(self.config(rid))
             if snap.values:
                 if design:
                     saved_plan = android_build_plan(snap.values['design'], snap.values['plan'])
@@ -599,7 +625,11 @@ class ExecutionCore:
             else:
                 deps = self.validate(design, plan)
                 opts = dict(options or {})
-                gates.freeze(design, plan, opts)
+                if original:
+                    gates.freeze(*original, opts)
+                    opts['acceptance_digest'] = gates.fingerprint([opts['acceptance_digest'], design, plan])
+                else:
+                    gates.freeze(design, plan, opts)
                 if opts.get('milestones'):
                     opts['stage_input'] = opts['milestones']
                     opts['milestones'] = long_runs.compile_stages(design, plan,
@@ -765,7 +795,10 @@ class ExecutionCore:
                     raise ValueError('; '.join(errors))
                 self.emit(rid, 'qa.frozen', dict(digest=s['options']['acceptance_digest'], cases=meta['cases']))
             elif allowed:
-                result = long_runs.checkpoint(self,rid,'base:'+digest,
+                base_key = 'base:' + digest
+                if design.get('design_version') == 3:
+                    base_key += ':' + s['options']['acceptance_digest']
+                result = long_runs.checkpoint(self, rid, base_key,
                     lambda: contract_synthesizer.synthesize(
                         design,
                         self.provider,
@@ -777,15 +810,26 @@ class ExecutionCore:
                             'flow.step',
                             dict(node='contract', status='running', digest=(s['options'].get('flow') or {}).get('digest', ''), lane=None, note=reason),
                         ),
-                    ))
+                    ), persist=design.get('design_version') == 3)
                 root.write_files(result['files'], allowed)
             if (design['target_stack'].get('backend') == 'fastapi' or uses_maven(design) or design.get('engineering_v2')) and not s['options']['baseline']['files']:
+                def previous_feedback(name, ids):
+                    with self.db() as db:
+                        rows = db.execute(
+                            "SELECT json_extract(body, '$.note') FROM execution_events "
+                            "WHERE run_id=? AND type='flow.step' AND json_extract(body,'$.node')='contract' "
+                            "ORDER BY seq DESC LIMIT 100", (rid,)).fetchall()
+                    return [note for (note,) in rows if note and note.startswith(name + " ")
+                            and any(ac + " " in note for ac in ids)][:4]
+
                 tests = qa_checks.prepare_tests(
                     self.provider, design, s['plan'], s['options']['project_policy'],
                     lambda usage: self.emit(rid, 'model.usage', dict(node='independent_qa', usage=usage)),
                     registry=Registry(multi,root.root) if multi else None,
-                    checkpoint=lambda key,fn:long_runs.checkpoint(self,rid,key,fn),
+                    checkpoint=lambda key, fn: long_runs.checkpoint(
+                        self, rid, key, fn, persist=design.get('design_version') == 3),
                     workspace_root=root.root,
+                    previous_feedback=previous_feedback,
                     on_retry=lambda reason: self.emit(
                         rid,
                         'flow.step',
@@ -1485,7 +1529,7 @@ class ExecutionCore:
         doc = (s['options'].get('project_policy') or {}).get('structured')
         if passed and doc:
             from . import contract_gate as cg
-            matrices = cg.lane_review(doc, sandbox.root, lane['allowed_files'], self.provider)
+            matrices = cg.lane_review(doc, sandbox.root, lane['allowed_files'], self.provider, s['design']['repo_layout'])
             result['rule_matrices'] = matrices
             errors = [msg for m in matrices for msg in cg.failures(m)]
             if errors:
@@ -1701,7 +1745,7 @@ class ExecutionCore:
         doc = (s['options'].get('project_policy') or {}).get('structured')
         if doc:
             from . import contract_gate as cg
-            acceptance = list(acceptance) + cg.final_review(doc, root.root, report, self.provider)
+            acceptance = list(acceptance) + cg.final_review(doc, root.root, report, self.provider, s['design']['repo_layout'])
             report['acceptance'] = acceptance
             passed = report['passed'] = passed and all(row['passed'] for row in acceptance)
         report['checks'] = gates.evidence(report, s['options'], time.monotonic() - started)

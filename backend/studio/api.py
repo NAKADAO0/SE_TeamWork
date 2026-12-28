@@ -793,6 +793,9 @@ def studio_router(store, workflow, delivery):
             elif action in ("start", "resume", "step"):
                 if status not in ("ready", "paused", "failed"):
                     raise HTTPException(409, "当前状态不能启动或继续")
+                if (status == "failed" and stage == "planning"
+                        and str(s.get("error")).startswith("任务规则校验未通过")):
+                    s["planning_retry"] = s.get("planning_retry", 0) + 1
                 s.update(status="running", pause_requested=False, error=None, step_remaining=1 if action == "step" else None)
                 launch = True
             elif action == "confirm":

@@ -120,8 +120,13 @@ def build_messages(spec: dict, template: dict, config: dict, proposal_handoff=No
             "\n【项目规则强约束】规划拆解任务、设定验收条件与划分工作包前，必须阅读 proposal_handoff.project_rules"
             " 中的编码规范、业务不变量（domain_invariants）、测试规范矩阵（test_matrix）及泳道验收分级（acceptance_policies）："
             "1) 每条业务不变量与测试矩阵项必须在对应任务的 acceptance 与验证任务中显式落地；"
+            "规则中的 owned_files 每条路径（包括整个目录）在所有任务的 target_files 和 test_files 中必须恰好归属一个任务。"
+            "同一目录只有一个可写清单项时，把实现或测试工作合并给一个写入任务，验证任务只读且依赖它。"
+            "逐项写明可验证行为、触发条件和预期结果，避免用同一句笼统描述覆盖多个验收条件。"
             "2) 涉及高风险（high）或鉴权/账本/库存安全红线的模块单独成工作包边界，不得与普通模块混用同文件写入。"
         )
+    if (proposal_handoff or {}).get("mandatory_corrections"):
+        system += "根据 mandatory_corrections 逐项修订 previous_plan，保留已覆盖的验收目标，更新依赖和工作包引用，返回完整计划。"
     return [
         {"role": "system", "content": system},
         {"role": "user", "content": json.dumps(payload, ensure_ascii=False, separators=(",", ":"))},
