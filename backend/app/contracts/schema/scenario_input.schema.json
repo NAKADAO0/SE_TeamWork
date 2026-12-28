@@ -1,0 +1,639 @@
+{
+  "$defs": {
+    "BusinessRule": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "description": "可验证的业务规则验收口径",
+          "minLength": 1,
+          "type": "string"
+        },
+        "category": {
+          "enum": [
+            "invariant",
+            "workflow",
+            "validation",
+            "policy",
+            "compliance"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "description": "业务规则稳定编号，如 BR-BOOK-01",
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2",
+            "P3"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "rationale": {
+          "description": "规则原因或业务来源",
+          "minLength": 1,
+          "type": "string"
+        },
+        "requirement_ids": {
+          "description": "受该规则约束的需求编号",
+          "items": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "statement": {
+          "description": "规则正文：什么时候必须/禁止发生什么",
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "statement",
+        "acceptance",
+        "priority",
+        "category"
+      ],
+      "title": "BusinessRule",
+      "type": "object"
+    },
+    "CodingStandardRule": {
+      "additionalProperties": false,
+      "properties": {
+        "applies_to": {
+          "description": "适用文件/目录 glob",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "category": {
+          "enum": [
+            "style",
+            "naming",
+            "structure",
+            "error_handling",
+            "logging",
+            "testing",
+            "security",
+            "performance",
+            "delivery",
+            "other"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "correct_example": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "forbidden_patterns": {
+          "description": "可执行的正则禁止模式",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "规范稳定编号，如 CS-PY-01",
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "level": {
+          "description": "must / should / may",
+          "enum": [
+            "must",
+            "should",
+            "may"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "requirement": {
+          "description": "规范要求正文",
+          "minLength": 1,
+          "type": "string"
+        },
+        "wrong_example": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "level",
+        "requirement"
+      ],
+      "title": "CodingStandardRule",
+      "type": "object"
+    },
+    "CodingStandards": {
+      "additionalProperties": false,
+      "properties": {
+        "language": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/CodingStandardRule"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "style_guide": {
+          "description": "PEP 8 / ESLint / C# 风格规范等",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "style_guide",
+        "rules"
+      ],
+      "title": "CodingStandards",
+      "type": "object"
+    },
+    "DeliveryRequirements": {
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "description": "必须交付的产物",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "ci_requirements": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "quality_gates": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "review_requirements": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "test_strategy": {
+          "description": "测试分层与验证方式",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "artifacts",
+        "test_strategy"
+      ],
+      "title": "DeliveryRequirements",
+      "type": "object"
+    },
+    "GlossaryTerm": {
+      "additionalProperties": false,
+      "properties": {
+        "definition": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "term": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "term",
+        "definition"
+      ],
+      "title": "GlossaryTerm",
+      "type": "object"
+    },
+    "ScenarioAssumption": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "statement": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "assumed",
+            "confirmed",
+            "rejected"
+          ],
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "statement",
+        "status"
+      ],
+      "title": "ScenarioAssumption",
+      "type": "object"
+    },
+    "ScenarioBackground": {
+      "additionalProperties": false,
+      "properties": {
+        "glossary": {
+          "description": "领域术语表",
+          "items": {
+            "$ref": "#/$defs/GlossaryTerm"
+          },
+          "type": "array"
+        },
+        "goals": {
+          "description": "项目要达成的业务目标",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "stakeholders": {
+          "description": "相关方/角色",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "summary": {
+          "description": "项目背景与业务上下文",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "summary",
+        "goals"
+      ],
+      "title": "ScenarioBackground",
+      "type": "object"
+    },
+    "ScenarioConstraint": {
+      "additionalProperties": false,
+      "properties": {
+        "category": {
+          "enum": [
+            "stack",
+            "platform",
+            "security",
+            "infrastructure",
+            "delivery",
+            "coding_standard",
+            "other"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "detail": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "specified",
+            "not_applicable",
+            "unspecified"
+          ],
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "category",
+        "detail",
+        "status"
+      ],
+      "title": "ScenarioConstraint",
+      "type": "object"
+    },
+    "ScenarioDocument": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "kind": {
+          "enum": [
+            "background",
+            "requirements",
+            "business_rule",
+            "coding_standard",
+            "architecture",
+            "existing_code",
+            "other"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "location": {
+          "description": "文件路径、URL 或上传资源标识",
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "kind",
+        "location"
+      ],
+      "title": "ScenarioDocument",
+      "type": "object"
+    },
+    "ScenarioInput": {
+      "additionalProperties": false,
+      "properties": {
+        "assumptions": {
+          "items": {
+            "$ref": "#/$defs/ScenarioAssumption"
+          },
+          "type": "array"
+        },
+        "background": {
+          "$ref": "#/$defs/ScenarioBackground"
+        },
+        "business_logic": {
+          "description": "核心业务流程、状态流转、关键交互与业务约束概览",
+          "minLength": 1,
+          "type": "string"
+        },
+        "business_rules": {
+          "items": {
+            "$ref": "#/$defs/BusinessRule"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "coding_standards": {
+          "$ref": "#/$defs/CodingStandards"
+        },
+        "constraints": {
+          "items": {
+            "$ref": "#/$defs/ScenarioConstraint"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "delivery": {
+          "$ref": "#/$defs/DeliveryRequirements"
+        },
+        "open_questions": {
+          "items": {
+            "$ref": "#/$defs/ScenarioOpenQuestion"
+          },
+          "type": "array"
+        },
+        "out_of_scope": {
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "project_type": {
+          "enum": [
+            "greenfield",
+            "existing_project",
+            "feature_iteration"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "requirements": {
+          "items": {
+            "$ref": "#/$defs/ScenarioRequirement"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "scenario_id": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "schema_version": {
+          "enum": [
+            "1.0"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "source_documents": {
+          "items": {
+            "$ref": "#/$defs/ScenarioDocument"
+          },
+          "type": "array"
+        },
+        "target_stack": {
+          "$ref": "#/$defs/ScenarioTargetStack"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "version": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "schema_version",
+        "scenario_id",
+        "version",
+        "title",
+        "project_type",
+        "background",
+        "business_logic",
+        "business_rules",
+        "requirements",
+        "constraints",
+        "target_stack",
+        "coding_standards",
+        "delivery"
+      ],
+      "title": "ScenarioInput",
+      "type": "object"
+    },
+    "ScenarioOpenQuestion": {
+      "additionalProperties": false,
+      "properties": {
+        "blocking": {
+          "description": "是否阻塞规划确认",
+          "type": "boolean"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "question": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "question"
+      ],
+      "title": "ScenarioOpenQuestion",
+      "type": "object"
+    },
+    "ScenarioRequirement": {
+      "additionalProperties": false,
+      "properties": {
+        "acceptance": {
+          "description": "可验证的验收条件",
+          "minLength": 1,
+          "type": "string"
+        },
+        "business_rule_ids": {
+          "description": "该需求必须满足的业务规则编号",
+          "items": {
+            "minLength": 1,
+            "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "category": {
+          "enum": [
+            "functional",
+            "non_functional",
+            "compliance"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "goal": {
+          "description": "需求希望实现的行为",
+          "minLength": 1,
+          "type": "string"
+        },
+        "id": {
+          "minLength": 1,
+          "pattern": "^[A-Za-z][A-Za-z0-9_-]*$",
+          "type": "string"
+        },
+        "priority": {
+          "enum": [
+            "P0",
+            "P1",
+            "P2",
+            "P3"
+          ],
+          "minLength": 1,
+          "type": "string"
+        },
+        "title": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "goal",
+        "acceptance",
+        "category",
+        "priority"
+      ],
+      "title": "ScenarioRequirement",
+      "type": "object"
+    },
+    "ScenarioTargetStack": {
+      "additionalProperties": false,
+      "properties": {
+        "backend": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "database": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "deployment": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "frontend": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "language": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "platform": {
+          "description": "web / windows-desktop / cli / mobile 等",
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "language",
+        "platform"
+      ],
+      "title": "ScenarioTargetStack",
+      "type": "object"
+    }
+  },
+  "$id": "scenario_input.schema.json",
+  "$ref": "#/$defs/ScenarioInput",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ScenarioInput"
+}

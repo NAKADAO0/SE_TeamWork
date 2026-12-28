@@ -57,7 +57,9 @@ def test_router(error,expected):
     assert recovery.classify(error)[0]==expected
 
 
-def test_recover_after_restart(tmp_path):
+def test_recover_after_restart(tmp_path, monkeypatch):
+    # Exercise generator retries without invoking an external repair CLI.
+    monkeypatch.setenv("WF_DEBUG_AGENT_ENABLED", "0")
     core=ExecutionCore(tmp_path,Reviewed(fail_always=True))
     try:
         result=core.execute('recover',*blueprint(),dict(recovery=True,max_retries=0))
@@ -110,7 +112,9 @@ def test_lossless_intake_rejects_changed_section():
         materialize(data,lambda key,fn:fn(),lambda doc:dict(summary='文档'))
 
 
-def test_review_retry_with_real_git_and_pytest(engine):
+def test_review_retry_with_real_git_and_pytest(engine, monkeypatch):
+    # Exercise generator retries without invoking an external repair CLI.
+    monkeypatch.setenv("WF_DEBUG_AGENT_ENABLED", "0")
     engine.provider=Reviewed(fail_first=True)
     s=engine.execute('retry',*blueprint(),dict(recovery=True))
     assert s['status']=='complete',s['recovery_log'][-2:]
@@ -118,7 +122,9 @@ def test_review_retry_with_real_git_and_pytest(engine):
     assert any(e.get('route')=='retry' for e in s['recovery_log'])
 
 
-def test_independent_worker_drains_before_hitl(engine):
+def test_independent_worker_drains_before_hitl(engine, monkeypatch):
+    # Exercise generator retries without invoking an external repair CLI.
+    monkeypatch.setenv("WF_DEBUG_AGENT_ENABLED", "0")
     import json
     class TwoLanes(Reviewed):
         def complete(self,messages):
@@ -228,7 +234,9 @@ def test_after_commit_crash_does_not_duplicate_commit(engine):
     assert len([e for e in recovery.history(engine,'restart') if e['kind']=='verified'])==1
 
 
-def test_three_failures_stop_retries(engine):
+def test_three_failures_stop_retries(engine, monkeypatch):
+    # Exercise generator retries without invoking an external repair CLI.
+    monkeypatch.setenv("WF_DEBUG_AGENT_ENABLED", "0")
     engine.provider=Reviewed(fail_always=True)
     result=engine.execute('budget',*blueprint(),dict(recovery=True,max_retries=2))
     attempts=[x for x in result['recovery_log'] if x['kind']=='route']

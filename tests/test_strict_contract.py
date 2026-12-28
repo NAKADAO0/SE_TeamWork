@@ -80,12 +80,10 @@ def test_planning_repairs_missing_owner_before_compile(doc, monkeypatch):
     state = dict(spec={}, project_rules={"structured":doc}, stages={"architecture":{"draft":arch}},
                  contract_reviews={"architecture":matrix})
     plan = dict(tasks=[dict(id="T", title=arch["summary"], target_files=[])], workstreams=[])
-    plan.update(proposal_handoff={"previous_plan": {"spec": "history"}}, trace={"attempts": 1})
     calls = []
     def propose(ref, handoff):
         calls.append(handoff)
         if len(calls) == 2:
-            assert set(handoff["previous_plan"]) == {"tasks", "workstreams"}
             assert "必须由一个任务负责" in handoff["mandatory_corrections"][0]
             plan["tasks"][0]["target_files"] = sum(cg.files_by_stream(doc).values(), [])
         return dict(plan_id="p",revision=len(calls))
@@ -145,7 +143,7 @@ def test_citation_location_is_checked():
     assert not cg.cited_text(data,'I21："其他技术方案"')
 
 
-def test_architecture_lead_receives_repair_findings(doc, monkeypatch):
+def test_targeted_revision_reuses_discussion(doc, monkeypatch):
     from backend.studio import runtime
     review = dict(passed=False, issues=[dict(message="补齐商家分类权限")])
     posts = [dict(id="p", role=dict(id="architect",name="架构"), summary="原讨论")]
@@ -158,113 +156,10 @@ def test_architecture_lead_receives_repair_findings(doc, monkeypatch):
     monkeypatch.setattr(runtime.db, "change", lambda *args, **kw: None)
     monkeypatch.setattr(runtime, "operation", lambda *args:args[4]())
     def turn(store, rid, kind, context, *args):
-        assert kind=="architecture_initial"
+        assert kind=="synthesis"
         assert context["review_feedback"] == review
+        assert context["proposals"] == posts
         raise runtime.Paused()
     monkeypatch.setattr(runtime, "model_turn", turn)
     with pytest.raises(runtime.Paused):
         runtime.stage_work(None, "test")
-
-
-def test_generated_flow_provenance_and_reassessment(monkeypatch):
-    from backend.studio import runtime
-    from backend.studio.structured_rules import generate
-    from fastapi import HTTPException
-
-    draft = dict(summary="订单模块负责交易", spec={})
-    state = dict(id="r", stage="architecture", status="needs_resolution", spec={},
-                 detailed_design=dict(title="订单", flows=[dict(name="交易", steps=["取消订单"])]))
-    doc = generate(state).model_dump()
-    state["project_rules"] = dict(rule_source="auto", structured=doc)
-    issue = dict(id="AC-FLOW-01.1", severity="blocking", requires_user=False)
-    state["stages"] = {"architecture": dict(draft=draft, review=dict(
-        reported_passed=True, passed=False, issues=[issue]))}
-    old = dict(contract=cg.fingerprint(doc), artifact=cg.fingerprint(cg.artifact("architecture", draft)),
-               rows=[dict(ac_id="FLOW-01.1", passed=False, evidence="无法定位审计引用：取消订单")])
-    state["contract_reviews"] = {"architecture": old}
-    monkeypatch.setattr(runtime, "baseline_issues", lambda *_: [])
-    monkeypatch.setattr(runtime, "gap_check_spec", lambda *_: {"errors": []})
-    monkeypatch.setattr(runtime, "normalize_spec_dict", lambda data: data)
-    monkeypatch.setattr(runtime, "remaining_requests", lambda *_: [])
-    blocked = deepcopy(state)
-    blocked["contract_reviews"]["architecture"]["rows"][0]["evidence"] = "缺少取消入口"
-    with pytest.raises(HTTPException):
-        runtime.reassess_stage(blocked)
-    runtime.reassess_stage(state)
-    assert state["status"] == "awaiting_confirmation"
-    assert cg.architecture_valid(state)
-    assert state["contract_reviews"]["architecture"]["deferred_to_tests"] == ["FLOW-01.1"]
-    assert not cg.valid(state["contract_reviews"]["architecture"], doc, "planning", draft)
-    assert not cg.architecture_valid(dict(state, project_rules=dict(rule_source="upload", structured=doc)))
-    state["detailed_design"]["flows"][0]["steps"] = ["禁止取消"]
-    assert not cg.architecture_valid(state)
-
-
-def test_architecture_retries_only_invalid_quotes(doc, monkeypatch):
-    seen = []
-    class PartialReviewer:
-        def complete(self, messages):
-            ids = [row["criterion"]["ac_id"] for row in json.loads(messages[-1]["content"])["checks"]]
-            seen.append(ids)
-            return json.dumps({"rows": [[key, True, "错误引文" if len(seen)==1 and key==ids[0]
-                                         else "真实证据段落"+key] for key in ids]})
-    monkeypatch.setattr(cg.chat_models, "provider", lambda *a, **k: PartialReviewer())
-    draft = dict(summary=" ".join("真实证据段落"+a["ac_id"] for _, a in cg.criteria(doc)))
-    state = dict(project_rules=dict(rule_source="upload", structured=doc))
-    checked = cg.architecture_review(state, draft)
-    assert cg.valid(checked, doc, "architecture", draft)
-    assert cg.architecture_review(state, draft, checked) == checked
-    assert list(map(len, seen)) == [60, 1]
-
-
-def test_generated_interfaces_have_one_source():
-    from backend.studio.models import DetailedDesign
-    path = Path(__file__).resolve().parents[1] / "docs/sky-takeout-v1.2/07-detailed-design.json"
-    design = json.loads(path.read_text())
-    design.pop("interfaces")
-    result = DetailedDesign.model_validate(design)
-    assert [i.path for i in result.interfaces] == [f"{c.method} {c.path}" for c in result.api_contracts]
-    design["api_contracts"].append(design["api_contracts"][0])
-    with pytest.raises(ValueError):
-        DetailedDesign.model_validate(design)
-
-def test_planner_retry_does_not_resend_saved_handoffs():
-    from backend.app.planner.prompt import build_messages, build_repair_messages
-    output = dict(tasks=[{"id": "T1"}], workstreams=[{"id": "WP1"}], assumptions=["中文 内容"], clarifications=[])
-    packet = dict(previous_plan=dict(output, proposal_handoff={"previous_plan": "nested"}, spec={}, trace={}),
-                  mandatory_corrections=["修订 T1"], detailed_design={"entities": ["Order"]})
-    saved = deepcopy(packet)
-    for messages in (build_messages({}, {}, {}, packet), build_repair_messages({}, {}, {}, "{}", [], packet)):
-        text = messages[1]["content"]
-        assert json.loads(text)["proposal_handoff"] == dict(packet, previous_plan=output)
-        assert text == json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
-    assert packet == saved
-
-
-def test_planning_rechecks_bad_quotes_without_waiving_global_limit(doc, monkeypatch):
-    ids = [a["ac_id"] for _, a in cg.criteria(doc)]
-    seen = []
-
-    class Reviewer:
-        def complete(self, messages):
-            keys = [c["criterion"]["ac_id"] for c in json.loads(messages[1]["content"])["checks"]]
-            seen.append(keys)
-            if len(seen) == 1:
-                return json.dumps({"rows": [[k, k != ids[-1], "共同证据段落" if k in ids[:4]
-                                             else "不存在的引用" if k == ids[4]
-                                             else "独立证据段落" + k] for k in keys]})
-            return json.dumps({"rows": [[k, True, "共同证据段落"] for k in keys]})
-
-    monkeypatch.setattr(cg.chat_models, "provider", lambda *a, **kw: Reviewer())
-    plan = dict(tasks=[dict(title="共同证据段落 " + " ".join("独立证据段落"+k for k in ids))])
-    matrix = cg.reviewed_artifact(doc, "planning", plan)
-    assert seen == [ids, [ids[4]]]
-    assert [r["ac_id"] for r in matrix["rows"] if not r["passed"]] == ids[:5] + ids[-1:]
-
-
-def test_directory_ownership_reports_all_conflicting_writers():
-    rules = dict(workstreams=[dict(id="WP1", owned_files=["src"])])
-    plan = dict(tasks=[dict(id="A", target_files=["src"]), dict(id="B", test_files=["src"])])
-    assert "A、B" in cg.ownership_errors(rules, plan)[0]
-    plan["tasks"][1]["test_files"] = []
-    assert not cg.ownership_errors(rules, plan)

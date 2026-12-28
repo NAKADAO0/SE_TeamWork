@@ -296,6 +296,13 @@ button[data-rewind]:hover {
 .cfg input:disabled {
   background: var(--surface);
 }
+.cfg select[name="coding_worker"] {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 9px;
+  max-width: 65%;
+  font: inherit;
+}
 .cfg details,
 .qa-record {
   margin: 10px 0;
@@ -387,3 +394,22 @@ dialog [role="alert"] {
     max-width: 90px;
   }
 }
+
+/* V3 design review: long IDs/paths remain readable in the narrow inspector. */
+.design-card { overflow-wrap: anywhere; }
+.design-card h3 { margin: 0 0 8px; }
+.design-section { margin: 12px 0; border-bottom: 1px solid #e4e8ec; padding-bottom: 8px; }
+.design-section summary { font-weight: 600; cursor: pointer; }
+.design-table-wrap { max-width: 100%; overflow-x: auto; margin: 8px 0; }
+.design-table { width: 100%; border-collapse: collapse; font-size: 13px; line-height: 1.45; }
+.design-table th, .design-table td { border: 1px solid #d8e1e6; padding: 7px; text-align: left; vertical-align: top; min-width: 5em; overflow-wrap: anywhere; }
+.design-table th { background: #f2f7fa; }
+.design-muted { color: #526372; }
+#design-flow, #studio-worker-default { background: #fff; border: 1px solid #d8e1e6; border-radius: 6px; padding: 4px; }
+
+.decision-questions { padding: 12px; border: 1px solid #d8e1e6; border-radius: 10px; margin: 12px 0; }
+.decision-question { border-top: 1px solid #d8e1e6; margin-top: 8px; padding: 10px 0; }
+.decision-question p { margin: 5px 0; }
+.decision-questions textarea { width: 100%; box-sizing: border-box; border: 1px solid #ccd8df; border-radius: 6px; padding: 8px; margin-top: 6px; resize: vertical; font: inherit; }
+.decision-options { display: flex; flex-wrap: wrap; gap: 6px; }
+.decision-question button[aria-pressed="true"] { background: #d9f0e9; border-color: #087b63; color: #075b4c; }

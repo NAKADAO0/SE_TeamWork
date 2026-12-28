@@ -10,9 +10,22 @@ from .codegen.policy import compact_rules_for_design, resolve_project_rules
 
 def architecture_handoff(state):
     stage = state.get("stages", {}).get("architecture", {})
-    if stage.get("confirmed") and stage.get("draft", {}).get("architecture"):
-        return {"architecture_decisions": stage["draft"]["architecture"]}
-    return {}
+    if state.get("design_flow")=="v3" and stage.get("confirmed") and stage.get("draft",{}).get("architecture"):
+        return {"architecture_decisions":stage["draft"]["architecture"],"logical_design":state.get("logical_design")}
+    if not stage.get("confirmed") or not stage.get("architecture_topics"):
+        return {}
+    draft = stage["draft"]
+    posts = {item["id"]: item for item in stage.get("discussion", [])}
+    return {"architecture_decisions": {
+        "confirmed_at": stage.get("confirmed_at"),
+        "topics": stage["architecture_topics"],
+        "decisions": [
+            dict(decision, topic_id=posts.get(decision["proposal_id"], {}).get("role", {}).get("topic_id"))
+            for decision in draft.get("decisions", [])
+        ],
+        "human_decisions": [item for item in state.get("decision_ledger", [])
+                            if item.get("stage_id") == "architecture" and item.get("status") == "answered"],
+    }}
 
 
 def pm_handoff(state):
@@ -42,11 +55,17 @@ def pm_handoff(state):
             **architecture_handoff(state),
         }
     if not state.get("roundtable"):
+        if state.get("design_flow")=="v3":
+            return dict(run_id=state["id"],project_input=state["source"],proposals=[], detailed_design=state["detailed_design"],
+                project_rules=compact_rules_for_design(resolve_project_rules(state),"planning"), **architecture_handoff(state))
         return None
     brief = state.get("input_brief") or {}
     packet = {"run_id": state["id"], "project_input": state["source"],
               "input_brief": {k: brief[k] for k in ("summary", "confirmed_facts", "assumptions", "open_questions") if k in brief},
               "proposals": []}
+    if (state.get("project_template") or {}).get("template_id") == "threejs-web":
+        from .templates import template_prompt_context
+        packet["web_plan"] = template_prompt_context(state, "planning")
     for stage in ("requirements", "product"):
         info = state["stages"].get(stage, {})
         artifact = next((a for a in reversed(state["artifacts"]) if a["stage_id"] == stage and not a.get("superseded")), None)

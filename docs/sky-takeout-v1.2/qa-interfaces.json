@@ -1,0 +1,5 @@
+{
+  "ARCH-04.1": "以验收条件为准，原 DDL 仅为基线。建库时保留 order_items.price，补充 order_items.unit_price_snapshot INTEGER NOT NULL（下单时复制菜品单价）和 payments.amount INTEGER NOT NULL（支付时写入订单总分数），读写均使用整型分。static/app.js 提供并实际用于页面渲染的顶层纯函数 formatMoney(cents)，返回不带符号的两位小数元字符串，支持在无 DOM 的 Node.js 中通过 module.exports.formatMoney 调用。测试通过 Node.js 加载并调用真实前端函数，不在测试内重写算法。用同店两种菜品 10 分和 20 分实际加购并下单，验证快照、求和和支付。保留原有字段和时间断言。",
+  "CUST-06.2": "GET 订单详情触发超时取消。支付前必须同时断言详情返回的 order.status 以及新连接读取的 orders.status 和 cancel_reason，支付后验证 410 且无新增成功支付。",
+  "MERCH-04.3": "商家 accept 与 reject 的预期状态均为 pending_accept。两个动作经鉴权后使用真实条件 UPDATE orders ... WHERE id=? AND status=?，检查 rowcount 为 0 时返回 HTTP 409，禁止提前用其他状态码代替条件写。保留原并发请求测试，再补确定性场景：独立请求先 accept 并提交，再提交过期的 reject。用 pytest monkeypatch 包装真实 sqlite3.connect 的连接和游标记录实际执行的 SQL、绑定参数、rowcount，委托原连接执行，不伪造请求或返回值。验证过期条件 UPDATE 的 rowcount=0、HTTP 409 和先提交状态及支付记录不变。"
+}

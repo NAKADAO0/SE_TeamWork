@@ -24,28 +24,11 @@ ENV = {"PM_BASE_URL":"http://model.invalid", "PM_API_KEY":"test-only", "PM_MODEL
 
 
 def model(kind, context, role=None):
-    from backend.studio.design_steps import SCHEMAS
-    if kind in SCHEMAS:
-        if kind.startswith("architecture_"):
-            spec = context["baseline"]
-            modules = [m["id"] for m in spec.get("modules", [])] or ["M1"]
-            reply = dict(summary="预约架构", target_stack={}, layers="单体", communication="HTTP",
-                infrastructure="统一认证", consistency="本地事务", decisions=["范围小，采用单体"],
-                boundaries=[dict(module_id=m, requirement_ids=[r["id"] for r in spec["requirements"]], responsibility="预约", directory=m, depends_on=[], owns=[]) for m in modules],
-                repo_layout=[dict(path="app/main.py", role="backend", owner_module=modules[0], responsibility="入口")])
-            if kind.endswith("initial"):
-                reply.update(reviewers=["data","security"])
-            else:
-                reply.update(responses=[dict(proposal_id=x["id"], disposition="accepted", reason="已采纳")
-                                        for x in context["proposals"]])
-        else:
-            reply = {
-                "domain": dict(entities=[],shared_types={},enums={},state_machines=[],invariants=[]),
-                "interactions": dict(api_contracts=[], flows=[]),
-                "design_repair": dict(states=dict(state_machines=[],invariants=[context.get("revision_note","预约")])),
-                "design_check": dict(summary="一致",blockers=[]),
-            }[kind]
-        return SCHEMAS[kind].model_validate(reply).model_dump()
+    if kind == "architecture_agenda":
+        return {"topics": [
+            {"id": "A1", "question": "确定接口边界", "roles": ["architect", "product"], "depends_on": []},
+            {"id": "A2", "question": "选择存储与并发策略", "roles": ["data", "security"], "depends_on": ["A1"]},
+        ]}
     if kind == "specialists":
         return {"roles": []}
     if kind == "proposal":
@@ -84,58 +67,6 @@ class StudioTests(unittest.TestCase):
     def command(self,rid,action,**extra):
         response=self.client.post('/studio/runs/'+rid+'/commands',json={"action":action,"expected_sequence":self.read(rid)["sequence"],**extra})
         response.raise_for_status();return self.read(rid)
-
-    def test_resume_planning_gate_refreshes_only_exhausted_attempts(self):
-        rid = self.create()
-        store = PlanStore(self.path)
-        with patch("backend.studio.api.work"):
-            for error, cycle in [("任务规则校验未通过：重复写入", 1),
-                                 ("模型请求超时", 1), ("任务规则校验未通过：缺证", 2)]:
-                storage.change(store, rid, "test.failed", mutate=lambda s: s.update(
-                    status="failed", stage="planning", planning_epoch=3, error=error))
-                self.command(rid, "resume")
-                state = storage.read(store, rid)
-                self.assertEqual(state["planning_epoch"], 3)
-                self.assertEqual(state["planning_retry"], cycle)
-
-    def test_coordinator_merges_and_distributes_partial_reply(self):
-        def coordinated_model(kind, context, role=None):
-            if kind == "coordinate":
-                self.assertEqual(role["id"], "coordinator")
-                self.assertEqual(set(context["candidates"]), {"D1", "D2", "R1"})
-                return dict(questions=[
-                    dict(sources=refs, topic_key=key, question=text, new_conflict="",
-                         recommendation="推荐第一项", impact="影响首版", options=[dict(label="是"), dict(label="否")])
-                    for key, text, refs in [("web", "用 Web 吗？", ["D1", "R1"]), ("pdf", "需要 PDF 吗？", ["D2"])]
-                ], internal={})
-            if kind == "distribute":
-                return dict(resolutions={"Q1":dict(quote="用 Web"), "Q2":dict(quote="", choice="支持 PDF", reason="便于打印")})
-            result = model(kind, context, role)
-            if not context.get("answers"):
-                if kind == "synthesis":
-                    result["questions"] = ["选择平台？", "导出格式？"]
-                if kind == "review":
-                    result.update(passed=False, issues=[dict(id="P", question="桌面还是网页？", severity="blocking",
-                                                             message="平台未定", requires_user=True)])
-            return result
-
-        self.mock.side_effect = coordinated_model
-        rid = self.create()
-        storage.change(PlanStore(self.path), rid, "test.roundtable",
-                       mutate=lambda s: s.update(roundtable=True, coordinated=True))
-        state = self.command(rid, "start")
-        self.assertEqual(state["status"], "needs_input", state.get("error"))
-        info = state["stages"]["requirements"]
-        self.assertEqual(info["questions"], ["用 Web 吗？", "需要 PDF 吗？"])
-        state = self.command(rid, "answer", note="用 Web")
-        self.assertEqual(state["status"], "awaiting_confirmation", state.get("error"))
-        decisions = state["answers"][-1]["decisions"]
-        self.assertEqual([d["status"] for d in decisions], ["answered", "delegated"])
-        self.assertEqual(len(decisions[0]["sources"]), 2)
-        self.assertEqual(state["stages"]["requirements"]["team_decisions"][0]["reason"], "便于打印")
-        for kind in ("proposal", "synthesis", "review"):
-            call = next(c for c in reversed(self.mock.call_args_list) if c.args[0] == kind)
-            self.assertEqual(call.args[1]["resolved_decisions"], decisions)
 
     def test_saved_sample_handoff_reaches_product_request(self):
         result = self.client.post("/studio/samples/wechat/load")
@@ -351,7 +282,7 @@ class StudioTests(unittest.TestCase):
                 value["replies"][0]["position"] = "object"
             return value
         self.mock.side_effect = meeting
-        result = self.client.post("/studio/runs", json=dict(source="校园会议室预约", roundtable=True))
+        result = self.client.post("/studio/runs", json=dict(source="校园会议室预约", roundtable=True, turbo=False))
         result.raise_for_status()
         rid = result.json()["id"]
         state = self.read(rid)
@@ -364,12 +295,30 @@ class StudioTests(unittest.TestCase):
         self.assertEqual((state["stage"],state["status"]), ("product","awaiting_confirmation"),state.get("error"))
         self.assertEqual(self.client.get("/studio/runs/"+rid+"/proposals/product").status_code,200)
 
+    def test_turbo_advances_without_user_signatures(self):
+        def meeting(kind, context, role=None):
+            if kind == "input_brief":
+                return dict(summary="预约", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
+            if kind == "agenda":
+                return dict(summary="讨论", batches=[[dict(role="product", task="流程"), dict(role="tester", task="测试")]])
+            if kind == "detailed_design":
+                return dict(title="预约详细设计", summary="预约")
+            return model(kind, context, role)
+
+        self.mock.side_effect = meeting
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        state = self.read(rid)
+        self.assertEqual(state["stage"], "architecture", state.get("error"))
+        self.assertEqual([r["actor"] for r in state["review_history"]], ["superagent"] * 2)
+
     def test_design_qa_inspects_draft_then_owner_responds_and_passes_criteria_to_codegen(self):
         def meeting(kind, context, role=None):
             if kind == "input_brief":
                 return dict(summary="预约", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
             if kind == "agenda":
                 return dict(summary="讨论", batches=[[dict(role="product", task="流程"), dict(role="tester", task="测试")]])
+            if kind == "detailed_design":
+                return dict(title="预约详细设计", summary="预约")
             result = model(kind, context, role)
             if kind == "proposal" and role["id"] == "design_qa":
                 if not context.get("draft"):
@@ -378,7 +327,7 @@ class StudioTests(unittest.TestCase):
             return result
 
         self.mock.side_effect = meeting
-        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True, turbo=False)).json()["id"]
         state = self.command(rid, "confirm")
         self.assertEqual(state["status"], "awaiting_confirmation", state.get("error"))
         posts = state["stages"]["product"]["discussion"]
@@ -387,70 +336,25 @@ class StudioTests(unittest.TestCase):
         self.assertEqual({e["role"]["id"] for e in state["executions"] if e["stage_id"] == "requirements"
                           and e.get("role")}, {"requirements", "product", "coordinator"})
         state = self.command(rid, "confirm")
-        self.assertEqual((state["stage"],state["status"]), ("architecture","awaiting_confirmation"), state.get("error"))
-        self.assertFalse(state.get("detailed_design"))
-        self.assertEqual(len(state["stages"]["architecture"]["discussion"]), 2)
-        state = self.command(rid, "confirm")
-        self.assertEqual((state["stage"],state["status"]), ("planning","ready"), state.get("error"))
-        self.assertFalse(state["stages"]["product"]["draft"]["spec"]["modules"])
-        self.assertEqual(state["spec"]["modules"][0]["id"], "M1")
-        self.assertEqual([e["node_id"] for e in state["executions"] if e["stage_id"] == "detailed_design"],
-                         ["domain", "interactions", "design_check", "write_design"])
-        self.assertIn("本地事务", self.client.get(f"/studio/runs/{rid}/documents/architecture").text)
         self.assertEqual(state["detailed_design"]["ui_acceptance"][0]["content"], "冲突时保留已选日期并聚焦时间框。")
         self.assertIn("冲突时保留已选日期并聚焦时间框。", self.client.get(f"/studio/runs/{rid}/proposals/product").text)
-        documents = self.client.get(f"/studio/runs/{rid}/documents").json()["documents"]
-        self.assertEqual([d["id"] for d in documents if d["stage_id"] == "detailed_design"],
-                         ["data_model", "states", "contracts", "flows"])
-        response = self.client.get(f"/studio/runs/{rid}/documents/overview_design")
-        self.assertIn("冲突时保留已选日期并聚焦时间框。", response.text)
-        self.assertNotIn("系统总体模块划分", response.text)
-        for key in ("data_model", "states", "contracts", "flows"):
-            response = self.client.get(f"/studio/runs/{rid}/documents/{key}?download=true")
-            self.assertEqual(response.status_code, 200)
-            self.assertIn("filename*", response.headers["content-disposition"])
+        for doc in ("overview_design", "detailed_design"):
+            response = self.client.get(f"/studio/runs/{rid}/documents/{doc}")
+            self.assertIn("冲突时保留已选日期并聚焦时间框。", response.text)
 
-        updated = self.command(rid, "revise_design", note="补充预约冲突说明")
-        self.assertEqual(updated["stage"], "planning", updated.get("error"))
-        self.assertEqual(updated["detailed_design"]["invariants"], ["补充预约冲突说明"])
-        self.assertEqual(updated["stages"]["architecture"], state["stages"]["architecture"])
+        def rewrite(kind, context, role=None):
+            return {"title":"预约详细设计", "summary":context["revision_note"]}
+
+        self.mock.side_effect = rewrite
+        updated = self.command(rid, "revise_design", note="使用 XML，不引入数据库")
+        self.assertEqual(updated["stage"], "architecture")
+        self.assertEqual(updated["detailed_design"]["summary"], "使用 XML，不引入数据库")
         self.assertEqual(updated["detailed_design"]["ui_acceptance"], state["detailed_design"]["ui_acceptance"])
         self.assertEqual(updated["stages"]["product"], state["stages"]["product"])
         self.assertEqual(updated["stages"]["requirements"], state["stages"]["requirements"])
         self.assertEqual(updated["review_history"], state["review_history"])
         self.assertEqual(self.client.get(f"/studio/runs/{rid}?sequence={state['sequence']}").json()["detailed_design"],
                          state["detailed_design"])
-
-    def test_detail_repair_returns_only_to_affected_step(self):
-        def blocked(kind, context, role=None):
-            if kind == "input_brief":
-                return dict(summary="订单", confirmed_facts=[], assumptions=[], open_questions=[], clarification=None)
-            if kind == "agenda":
-                return dict(summary="讨论", batches=[[dict(role="product", task="流程"), dict(role="tester", task="测试")]])
-            result = model(kind, context, role)
-            if kind == "design_check":
-                result["blockers"] = [dict(step="contracts", evidence="统一认证", message="补充接口认证")]
-            return result
-        self.mock.side_effect = blocked
-        rid = self.client.post("/studio/runs", json=dict(source="订单", roundtable=True)).json()["id"]
-        for stage in ("product", "architecture", "detailed_design"):
-            state = self.command(rid, "confirm")
-            self.assertEqual(state["stage"],stage,state.get("error"))
-        self.assertEqual(state["status"],"paused")
-        self.assertEqual([call.args[0] for call in self.mock.call_args_list][-7:],
-                         ["domain", "interactions", "design_check", "design_repair", "design_check", "design_repair", "design_check"])
-        self.mock.reset_mock()
-        self.mock.side_effect = model
-        updated = self.command(rid, "revise_design", note="按已确认架构补充认证")
-        self.assertEqual(updated["status"], "ready", updated.get("error"))
-        self.assertEqual([call.args[0] for call in self.mock.call_args_list],["design_repair","design_check"])
-        self.assertNotIn("blocked_parts", updated)
-        self.assertEqual(updated["stages"]["architecture"],state["stages"]["architecture"])
-        self.assertEqual(updated["project_rules"]["rule_source"],"auto")
-        from backend.studio.contract_gate import architecture_valid
-        self.assertTrue(architecture_valid(updated))
-        updated["stages"]["architecture"]["draft"]["architecture"]["consistency"] = "不一致"
-        self.assertFalse(architecture_valid(updated))
 
     def test_design_revision_cannot_skip_product_or_reopen_execution(self):
         rid = self.create()
@@ -479,7 +383,7 @@ class StudioTests(unittest.TestCase):
                 result["disagreements"] = ["补充产品范围依据"]
             return result
         self.mock.side_effect = meeting
-        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True, turbo=False)).json()["id"]
         state = self.read(rid)
         self.assertEqual([p["role"]["id"] for p in state["stages"]["requirements"]["discussion"]
                           if ":d2:" in p["id"]], ["product"])
@@ -498,7 +402,7 @@ class StudioTests(unittest.TestCase):
                                               options=["方案一","方案二"])
             return result
         self.mock.side_effect = meeting
-        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True)).json()["id"]
+        rid = self.client.post("/studio/runs", json=dict(source="预约", roundtable=True, turbo=False)).json()["id"]
         state = self.read(rid)
         ballots = [e["output"]["votes"] for e in state["executions"] if ":d2:vote:" in e["key"]]
         self.assertEqual([len(votes) for votes in ballots], [1,1])
@@ -569,7 +473,7 @@ class StudioTests(unittest.TestCase):
                 with self.subTest(source=source):
                     received.clear()
                     options = dict(attachments=[dict(name="补充规格.md", text=attachment)]) if source == conflict else {}
-                    response = self.client.post("/studio/runs", json=dict(source=source, roundtable=True, **options))
+                    response = self.client.post("/studio/runs", json=dict(source=source, roundtable=True, turbo=False, **options))
                     response.raise_for_status()
                     rid = response.json()["id"]
                     state = self.read(rid)
@@ -671,7 +575,7 @@ class StudioTests(unittest.TestCase):
             return result
         self.mock.side_effect=fail_review
         rid=self.create();state=self.command(rid,'start')
-        self.assertEqual(state['status'],'needs_resolution',state.get('error'))
+        self.assertEqual(state['status'],'needs_input',state.get('error'))
         self.assertEqual(len(state['artifacts']),3)
         self.assertEqual(sum(f.get('trigger')=='automatic_revision' for f in state['feedback']),2)
         self.assertEqual(state['feedback'][0]['source_node'],'generate')
@@ -679,11 +583,6 @@ class StudioTests(unittest.TestCase):
         self.assertTrue(all(f['resolved'] for f in state['feedback']))
         self.assertEqual(sum(c.args[0]=='review' for c in self.mock.call_args_list),3)
         self.assertEqual(sum(c.args[0]=='proposal' for c in self.mock.call_args_list),4)
-
-        self.mock.side_effect=model
-        repaired=self.command(rid,'replan',note='补充接口设计并重新审查')
-        self.assertEqual(repaired['status'],'awaiting_confirmation')
-        self.assertEqual(repaired['stage_budgets'],state['stage_budgets'])
 
     def test_explicit_risk_acceptance_keeps_failed_review_and_requires_confirmation(self):
         def fail_review(kind,context,role=None):
@@ -816,7 +715,7 @@ class StudioTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing-id.*unknown-id"):
             validate_decisions({"decisions": [{"proposal_id": "unknown-id"}]}, [{"id": "missing-id"}])
 
-    def test_imported_architecture_lead_reviews_and_pm_handoff(self):
+    def test_imported_architecture_topics_have_scoped_replies_and_pm_handoff(self):
         rid = self.create()
         storage.change(PlanStore(self.path), rid, "test.import", mutate=lambda s: s.update(
             stage="architecture", imported_design={"name": "验收.md"},
@@ -824,34 +723,53 @@ class StudioTests(unittest.TestCase):
         ready = self.command(rid, "start")
         self.assertEqual(ready["status"], "awaiting_confirmation", ready.get("error"))
         discussion = ready["stages"]["architecture"]["discussion"]
-        self.assertEqual([x["role"]["id"] for x in discussion], ["data","security"])
-        self.assertEqual([c.args[0] for c in self.mock.call_args_list],
-                         ["architecture_initial", "proposal", "proposal", "architecture_final"])
+        self.assertEqual(len(discussion), 8)
+        self.assertEqual({item["role"]["topic_id"] for item in discussion}, {"A1", "A2"})
+        by_id = {item["id"]: item for item in discussion}
+        for item in discussion:
+            for reply in item["replies"]:
+                self.assertEqual(by_id[reply["proposal_id"]]["role"]["topic_id"], item["role"]["topic_id"])
+        data_slot = next(call.args[1] for call in self.mock.call_args_list
+                         if call.args[0] == "proposal" and call.args[1].get("architecture_topic", {}).get("id") == "A2")
+        self.assertEqual({item["role"]["topic_id"] for item in data_slot["upstream_topic_proposals"]}, {"A1"})
         state = self.command(rid, "confirm")
         from backend.studio.adapter import pm_handoff
-        self.assertEqual(pm_handoff(state)["architecture_decisions"]["consistency"], "本地事务")
-        self.assertEqual(state["detailed_design"], {"title":"验收蓝图"})
+        handoff = pm_handoff(state)["architecture_decisions"]
+        self.assertEqual({item["topic_id"] for item in handoff["decisions"]}, {"A1", "A2"})
 
-    def test_architecture_replan_invalidates_detail_and_preserves_history(self):
+    def test_architecture_replan_refreshes_only_changed_blueprint(self):
         rid = self.create()
         for _ in range(3):
             self.command(rid, "start")
             self.command(rid, "confirm")
         old = {"repo_layout": [{"path": "old.py"}]}
         storage.change(PlanStore(self.path), rid, "test.seed", mutate=lambda s: s.update(
-            coordinated=True, roundtable=True, detailed_design=old, stage="confirmation", review_history=[],
+            coordinated=True, roundtable=True, detailed_design=old, stage="confirmation",
             plan_ref={"plan_id": "old", "revision": 1}, execution={"old": True}, validation={"old": True}))
         before = self.read(rid)
-        state = self.command(rid, "replan", target_stage="architecture", note="重新设计事务策略")
+        state = self.command(rid, "replan", target_stage="architecture", note="仅修改任务分工")
         self.assertIsNone(state["plan_ref"])
         self.assertNotIn("execution", state)
         self.assertNotIn("validation", state)
-        self.assertNotIn("detailed_design", state)
-        self.assertEqual(state["status"], "awaiting_confirmation", state.get("error"))
+        self.assertEqual(self.command(rid, "confirm")["detailed_design"], old)
+        edited = copy.deepcopy(before["spec"])
+        edited["design_items"][0]["description"] = "新增消息附件接口 POST /attachments"
+        new = {"repo_layout": [{"path": "attachments.py"}]}
+
+        def revised(kind, context, role=None):
+            if kind == "detailed_design":
+                self.assertEqual(context["design_spec"], edited)
+                self.assertNotIn("detailed_design", context["approved_proposals"])
+                return new
+            return model(kind, context, role)
+
+        self.mock.side_effect = revised
+        self.command(rid, "replan", target_stage="architecture", note="增加附件接口", spec=edited)
         state = self.command(rid, "confirm")
         self.assertEqual(state["stage"], "planning", state.get("error"))
+        self.assertEqual(state["detailed_design"], new)
         from backend.studio.adapter import pm_handoff
-        self.assertEqual(pm_handoff(state)["detailed_design"]["repo_layout"][0]["path"], "app/main.py")
+        self.assertEqual(pm_handoff(state)["detailed_design"], new)
         snapshot = self.client.get(f"/studio/runs/{rid}?sequence={before['sequence']}").json()
         self.assertEqual(snapshot["detailed_design"], old)
 

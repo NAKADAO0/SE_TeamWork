@@ -8,7 +8,7 @@ from uuid import uuid4
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
-from . import storage, chat_models, output_limits
+from . import storage, chat_models
 from .execution_api import core_for
 from .iterations import impact
 from .workspace_git import bind_workspace_remote, publish_workspace_commit, workspace_git_status
@@ -179,9 +179,24 @@ def iteration_router(store, adapter):
             'source', 'input_mode', 'spec', 'stages', 'artifacts', 'detailed_design',
             'input_brief', 'roundtable', 'roundtable_messages', 'review_history',
             'coordinated', 'role_memories', 'orchestration_config', 'answers',
-            'feedback', 'decision_ledger', 'stage_budgets',
+            'feedback', 'decision_ledger', 'stage_budgets', 'project_rules', 'contract_reviews',
+            'turbo', 'auto_supervise', 'visual_review', 'search_config',
         )
         state = {key: copy.deepcopy(parent[key]) for key in reuse_keys if key in parent}
+        # An empty legacy rule book cannot certify the newly compiled plan.
+        rules = state.get("project_rules") or {}
+        if not (rules.get("structured") or rules.get("detailed_rules") or rules.get("domain_invariants")):
+            state.pop("project_rules", None)
+            state.pop("contract_reviews", None)
+        from . import recovery
+        revisions = [e for e in recovery.history(engine,rid)
+                     if e['kind']=='arbitration_decision' and e.get('action')=='request_baseline_revision']
+        if revisions:
+            rules = copy.deepcopy(parent.get('project_rules') or {})
+            rules.pop('frozen_by', None)
+            state['project_rules'] = dict(rules,status='draft',revision=int(rules.get('revision') or 1)+1)
+            state['baseline_revision'] = dict(parent=rid, previous_digest=rules.get('digest'),
+                conflicts=[e['conflict_id'] for e in revisions], reasons=[e['reason'] for e in revisions])
         if parent.get('project_template'):
             tpl = copy.deepcopy(parent['project_template'])
             tpl['status'] = 'draft'
@@ -215,7 +230,10 @@ def iteration_router(store, adapter):
             state['version'] = 1 + max((int(json.loads(row[0]).get('version') or 0) for row in rows), default=0)
             db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (child, state['updated_at'], json.dumps(state, ensure_ascii=False)))
             chat_models.inherit(db, rid, child)
-        return storage.change(store, child, 'rerun.created', dict(parent=rid, plan_ref=new_ref, repairs=repairs))
+        result = storage.change(store, child, 'rerun.created', dict(parent=rid, plan_ref=new_ref, repairs=repairs))
+        if state.get('turbo') and state.get('auto_supervise') and hasattr(store, 'register_supervision'):
+            store.register_supervision(child)
+        return result
 
     @router.post('/runs/{rid}/rewind', status_code=201)
     def rewind_run(rid: str, body: RewindRequest, request: Request):
@@ -233,20 +251,25 @@ def iteration_router(store, adapter):
         child = 'RUN-' + uuid4().hex[:12]
         project = parent.get('project_id', rid)
         ts = storage.now()
-        keep_stages = ('input', 'requirements', 'product', 'architecture', 'detailed_design')
+        keep_stages = ('input', 'requirements', 'product', 'detailed_design')
         state = {
             key: copy.deepcopy(parent[key])
             for key in (
                 'source', 'input_mode', 'spec', 'input_brief', 'detailed_design',
                 'roundtable', 'coordinated', 'answers', 'feedback',
                 'orchestration_config', 'stage_budgets',
+                'turbo', 'auto_supervise', 'visual_review', 'search_config',
             )
             if key in parent
         }
+        if isinstance(state.get('stage_budgets'), dict) and 'architecture' in state['stage_budgets']:
+            arch_budget = dict(state['stage_budgets']['architecture'])
+            arch_budget['used'] = 0
+            state['stage_budgets']['architecture'] = arch_budget
         parent_stages = parent.get('stages') or {}
         state['stages'] = {
             k: copy.deepcopy(parent_stages[k])
-            for k in ('requirements', 'product', 'architecture')
+            for k in ('input', 'requirements', 'product')
             if k in parent_stages
         }
         state['artifacts'] = [
@@ -267,7 +290,7 @@ def iteration_router(store, adapter):
         ]
         state['executions'] = [
             copy.deepcopy(e) for e in (parent.get('executions') or [])
-            if isinstance(e, dict) and e.get('stage_id') not in ('planning', 'confirmation', 'execution')
+            if isinstance(e, dict) and e.get('stage_id') not in ('architecture', 'planning', 'confirmation', 'execution')
         ]
         if isinstance(parent.get('role_memories'), dict):
             state['role_memories'] = {
@@ -284,10 +307,10 @@ def iteration_router(store, adapter):
             project_id=project,
             created_at=ts,
             updated_at=ts,
-            stage='planning',
+            stage='architecture',
             status='ready',
             sequence=0,
-            planning_epoch=parent.get('planning_epoch', 1)+1,
+            planning_epoch=1,
             plan_ref=None,
             validation=None,
             execution=None,
@@ -309,7 +332,10 @@ def iteration_router(store, adapter):
             state['version'] = 1 + max((int(json.loads(row[0]).get('version') or 0) for row in rows), default=0)
             db.execute("INSERT INTO studio_runs VALUES (?,?,?)", (child, state['updated_at'], json.dumps(state, ensure_ascii=False)))
             chat_models.inherit(db, rid, child)
-        return storage.change(store, child, 'rewind.created', dict(parent=rid, target='design_end'))
+        result = storage.change(store, child, 'rewind.created', dict(parent=rid, target='design_end'))
+        if state.get('turbo') and state.get('auto_supervise') and hasattr(store, 'register_supervision'):
+            store.register_supervision(child)
+        return result
 
     @router.post('/runs/{rid}/contract-proposals')
     def propose(rid: str, body: ContractChange, request: Request):
@@ -355,7 +381,7 @@ def iteration_router(store, adapter):
                         item["version"] = proposed["version"]
                 delta = dict(proposed["delta"], proposal=proposed)
             else:
-                with chat_models.scope(store, rid), output_limits.interactive(store, rid, "impact", "迭代影响分析", request):
+                with chat_models.scope(store, rid):
                     delta = impact(engine.provider, plan, design, body.change,
                                    lambda usage:engine.emit(rid, 'model.usage', dict(node='impact', usage=usage)))
         except chat_models.Blocked as exc:

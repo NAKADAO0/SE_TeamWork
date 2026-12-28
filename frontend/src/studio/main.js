@@ -1,4 +1,3 @@
-import { repairPending } from "../shared/review.js";
 import { architectureMarkup, architectureTaskBoard, architectureFinalMarkup } from "./architecture.js";
 import { bindDecisionAnswers, readDecisionAnswer } from "./content.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
@@ -226,15 +225,15 @@ const FLOW_GROUPS = [
   {
     id: "design_spec",
     label: "Design Spec",
-    subtitle: "输入 · 需求 · 产品 · 架构 · 详设",
-    stages: ["input", "requirements", "product", "architecture", "detailed_design"],
+    subtitle: "输入 · 需求 · 产品 · 详设",
+    stages: ["input", "requirements", "product", "detailed_design"],
     checkpoint: { id: "cp_design_spec", label: "Design Spec 检查点" },
   },
   {
     id: "arch_orch",
-    label: "任务编排与执行",
-    subtitle: "规划 · 确认 · 调度",
-    stages: ["planning", "confirmation", "execution"],
+    label: "架构与编排执行",
+    subtitle: "架构 · 规划 · 确认 · 调度",
+    stages: ["architecture", "planning", "confirmation", "execution"],
     checkpoint: { id: "cp_arch_orch", label: "架构与编排检查点" },
   },
   {
@@ -695,11 +694,11 @@ function renderCheckpoint(cpId) {
         <div class="checkpoint-stat-card"><span>输入简报</span><strong>${viewed.input_brief ? "已收敛" : "待生成"}</strong><p>${h(viewed.input_brief?.summary || viewed.source.slice(0, 120))}</p></div>
         <div class="checkpoint-stat-card"><span>《需求规格说明书》</span><strong>${reqCount} 项需求 · ${reqKwList.length} 关键词</strong><p>${h(reqArt?.summary || "等待需求分析收敛")}</p></div>
         <div class="checkpoint-stat-card"><span>《概要设计说明书》</span><strong>${kwList.length} 个产品方案关键词</strong><p>${h(prodArt?.summary || "等待产品方案收敛")}</p></div>
-        <div class="checkpoint-stat-card"><span>《详细设计说明书》</span><strong>${viewed.detailed_design ? `${entitiesCount} 表 · ${ifaceCount} 接口` : "未生成"}</strong><p>${h(viewed.detailed_design?.summary || "总体架构确认后生成")}</p></div>
+        <div class="checkpoint-stat-card"><span>《详细设计说明书》</span><strong>${viewed.detailed_design ? `${entitiesCount} 表 · ${ifaceCount} 接口` : "未生成"}</strong><p>${h(viewed.detailed_design?.summary || "产品设计确认后生成")}</p></div>
       </div>
       ${reqKwList.length ? `<div class="checkpoint-section"><h4>需求分析关键词</h4><div class="rt-keyword-list">${reqKwList.map((k) => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></div>` : ""}
       ${kwList.length ? `<div class="checkpoint-section"><h4>概要设计方案关键词</h4><div class="rt-keyword-list">${kwList.map((k) => `<span class="rt-keyword-chip">${h(k)}</span>`).join("")}</div></div>` : ""}
-      ${designDocs.length ? documentTabsMarkup(designDocs, { runId: viewed.id, activeDocId: activeDocTabs.design_spec, groupKey: "design_spec", heading: "设计文档集中审阅（Markdown）", subtitle: "需求、产品、总体架构与详细设计文档，支持在线预览与下载 .md" }) : ""}`;
+      ${designDocs.length ? documentTabsMarkup(designDocs, { runId: viewed.id, activeDocId: activeDocTabs.design_spec, groupKey: "design_spec", heading: "Design Spec 三大说明书集中审阅（Markdown）", subtitle: "圆桌讨论已自动收束为《需求规格说明书》《概要设计说明书》《详细设计说明书》，支持在线预览与下载 .md" }) : ""}`;
   } else if (cpId === "cp_arch_orch") {
     const tasksCount = currentPlan?.plan?.tasks?.length ?? viewed.execution?.nodes?.length ?? 0;
     const batchesCount = viewed.execution?.batches?.length ?? 0;
@@ -819,14 +818,7 @@ function renderDetail() {
     const mdDoc = runDocuments.find((d) => d.id === "detailed_design");
     $("detail-title").textContent = doc?.title || "详细设计说明书";
     if (!doc) {
-      $("details").innerHTML = "<p>总体架构确认后自动生成详细设计，独立评审通过后可进行任务规划。</p>";
-      return;
-    }
-    if (doc.design_version === 3) {
-      const pages = runDocuments.filter(d => d.stage_id === "detailed_design" && d.group === "design_spec");
-      $("details").innerHTML = documentTabsMarkup(pages, {
-        runId: viewed.id, activeDocId: activeDocTabs.detailed_design, groupKey: "detailed_design",
-      });
+      $("details").innerHTML = "<p>产品设计确认后生成详细设计文档，供系统架构阶段使用。</p>";
       return;
     }
     const actionLinks = !replaying ? `<p class="design-doc-links"><a href="${url}" target="_blank" rel="noopener">打开 HTML 全文</a> · <a href="${url}?download=true" download>下载 HTML</a></p>` : "";
@@ -1054,11 +1046,7 @@ function renderStageActions() {
     front &&
     !["running", "pausing", "confirming"].includes(liveRun.status)
   ) {
-    const repairing = current && repairPending(viewed);
-    const answering = current && viewed.status === "needs_input" && !repairing;
-    const canAcceptRisk = repairing && !stageInfo().hard_conflicts?.length &&
-      stageInfo().review.issues.some(i => i.severity === "blocking");
-    revisionToolsHtml += `<details class="stage-revise-details" ${answering && selectedStage !== "architecture" ? "open" : ""}><summary>${answering ? "回答问题并重新审查" : "请求修订本阶段"}</summary><p class="muted">本阶段及下游结果将失效，历史记录保留。不会自动改变需求范围。</p><label for="answer">回答或修改原因</label><textarea id="answer" rows="3" maxlength="12000"></textarea><details><summary>直接编辑规格 JSON（可选）</summary><p class="muted">提交内容视为你明确提出的基线变更，仍需重新审查与确认。</p><textarea id="edited-spec" rows="8" aria-label="修改后的规格 JSON"></textarea></details><div class="actions"><button data-replan>提交并重新审查</button>${canAcceptRisk ? "<button data-accept-risk>明确接受当前风险</button>" : ""}</div></details>`;
+    revisionToolsHtml += `<details class="stage-revise-details" ${current && viewed.status === "needs_input" && selectedStage !== "architecture" ? "open" : ""}><summary>${current && viewed.status === "needs_input" ? "回答问题并重新审查" : "请求修订本阶段"}</summary><p class="muted">本阶段及下游结果将失效，历史记录保留。不会自动改变需求范围。</p><label for="answer">回答或修改原因</label><textarea id="answer" rows="3" maxlength="12000"></textarea><details><summary>直接编辑规格 JSON（可选）</summary><p class="muted">提交内容视为你明确提出的基线变更，仍需重新审查与确认。</p><textarea id="edited-spec" rows="8" aria-label="修改后的规格 JSON"></textarea></details><div class="actions"><button data-replan>提交并重新审查</button>${current && viewed.status === "needs_input" && !stageInfo().questions?.length && !stageInfo().review?.issues?.some((i) => i.requires_user) ? "<button data-accept-risk>明确接受当前风险</button>" : ""}</div></details>`;
   }
   if (
     !skipArchDiscussionFooter &&
@@ -1593,7 +1581,7 @@ $("stage-actions").onclick = (e) => {
     notice("修改后的规格不是有效 JSON。");
     return;
   }
-  command(liveRun.status === "needs_input" && !repairPending(liveRun) ? "answer" : "replan", {
+  command(liveRun.status === "needs_input" ? "answer" : "replan", {
     note,
     target_stage: selectedStage,
     ...(spec ? { spec } : {}),

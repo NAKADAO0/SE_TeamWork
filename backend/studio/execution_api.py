@@ -8,16 +8,17 @@ from backend.chat_mode import chat_enabled
 from pathlib import Path
 import threading
 from contextlib import closing
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import field_validator, BaseModel, Field, ValidationError
 
 from .execution_core import ExecutionCore
 from .sandbox import verification_command, PreviewManager
 from .documents import _load_plan_bundle
 from .release import approved_commit, candidate_archive
-from . import storage, chat_models, chat_guard, output_limits
+from . import storage, chat_models, chat_guard, arbitration
 
 _init_lock = threading.Lock()
 
@@ -69,6 +70,8 @@ def _merge_execution_lanes(dsl, lanes):
         lane['execution_status'] = executed.get('status')
         if executed.get('sandbox'):
             lane['sandbox'] = executed['sandbox']
+        if executed.get('worker_result'):
+            lane['worker_result'] = executed['worker_result']
         task_map = {task.get('id'): task for task in (lane.get('tasks') or [])}
         for item in executed.get('tasks') or []:
             target = task_map.get(item.get('id'))
@@ -92,6 +95,7 @@ def real_projection(store, rid, dsl):
     dsl['execution_state'] = dict(
         status=state['status'],
         checkpoint_id=state.get('checkpoint_id'),
+        timing=state.get('timing', {}),
         report=report,
         completed=state['status'] == 'complete',
         workstreams=workstreams,
@@ -131,14 +135,30 @@ class Milestone(BaseModel):
     checks: list[str]
 
 
-class OutputDecision(BaseModel):
-    request_id: str
-    expand: bool
-    note: str = Field(default="", max_length=12000)
+class ExecutionLimits(BaseModel):
+    model_config = {'extra': 'forbid'}
+    calls: int = Field(default=200, ge=1, le=10000)
+    task_calls: int = Field(default=15, ge=1, le=1000)
+    generations: int = Field(default=3, ge=1, le=20)
+    debug: int = Field(default=3, ge=1, le=30)
+    identical: int = Field(default=2, ge=1, le=10)
 
 
 class ExecuteBody(BaseModel):
-    output_decision: OutputDecision | None = Field(default=None, exclude=True)
+    dynamic_dispatch: bool = True
+    early_development: bool = False
+    model_parallelism: int = Field(default=4, ge=1, le=16)
+    repair_parallelism: int = Field(default=2, ge=1, le=4)
+    execution_limits: ExecutionLimits | None = None
+    lane_config: dict[str, dict] = Field(default_factory=dict)
+    coding_worker_default: Literal["legacy", "codex_workspace"] | None = None
+
+    @field_validator("lane_config")
+    @classmethod
+    def validate_lanes(cls, value):
+        from .coding_worker import validate_lane
+        return {lane: validate_lane(lane, config) for lane, config in value.items()}
+
     milestones: list[Milestone] | None = None
     run_budget: dict[str,int] | None = None
     flow_digest: str | None = Field(default=None,pattern=r'^[a-f0-9]{64}$')
@@ -161,6 +181,10 @@ class QuickApproveBody(BaseModel):
 
 
 class LaneSettings(BaseModel):
+    coding_worker: str | None = None
+    max_local_repairs: int = Field(default=3, strict=True, ge=0, le=3)
+    lane_timeout_s: int = Field(default=1200, strict=True, ge=1, le=1200)
+
     token_budget: int = Field(default=16000, ge=256, le=16000)
     max_retries: int = Field(default=2, ge=0, le=5)
     timeout: int = Field(default=60, ge=1, le=300)
@@ -169,15 +193,30 @@ class LaneSettings(BaseModel):
 class DispatchSettings(BaseModel):
     parallelism: int = Field(default=4, ge=1, le=4)
     qa_budget: int = Field(default=3, ge=0, le=3)
+    coding_worker_default: Literal["legacy", "codex_workspace"] | None = None
 
 
 def sandbox_options(state, plan, options):
     config = state.get('orchestration_config', {})
     if 'token_budget' not in config.get('BP-PARSE', {}) and options.get('token_budget') == 4000:
         options['token_budget'] = 16000
-    options.update(DispatchSettings.model_validate(config.get('BP-FANOUT', {})).model_dump())
-    options['lane_config'] = {w['id']: LaneSettings.model_validate(config[w['id']]).model_dump(exclude_unset=True)
-                              for w in plan['workstreams'] if w['id'] in config}
+    fanout = config.get('BP-FANOUT', {})
+    dispatch = DispatchSettings.model_validate(fanout).model_dump()
+    default = options.get('coding_worker_default') or dispatch.pop('coding_worker_default')
+    dispatch.pop('coding_worker_default', None)
+    options.update(dispatch)
+    if default:
+        options['coding_worker_default'] = default
+    for key in ("model_parallelism", "repair_parallelism", "early_development"):
+        if key in fanout and key not in options:
+            options[key] = getattr(ExecuteBody.model_validate({key: fanout[key]}), key)
+    from .coding_worker import validate_lane
+    lanes = options.setdefault('lane_config', {})
+    for w in plan['workstreams']:
+        key = w['id']
+        if key in config or key in lanes:
+            stored = LaneSettings.model_validate(config.get(key, {})).model_dump(exclude_unset=True)
+            lanes[key] = validate_lane(key, {**stored, **lanes.get(key, {})})
     if state.get('repository') and not state.get('iteration'):
         from .chat_delivery import iteration_for
         try:
@@ -189,12 +228,51 @@ def sandbox_options(state, plan, options):
     return options
 
 
-def _diagnose(store, rid, *args, request=None, **kwargs):
+def _design_with_owned_files(state):
+    """Merge strict project_rules owned_files into repo_layout for validation/execution."""
+    design = state.get('detailed_design') or {}
+    # Already persisted designs predate the target stack validator.
+    stack = design.get('target_stack') or {}
+    if str(stack.get('backend')).strip().casefold() == 'fastapi':
+        design = dict(design, target_stack=dict(stack, backend='fastapi'))
+    layout = list(design.get('repo_layout') or [])
+    known = {item.get('path') for item in layout if isinstance(item, dict) and isinstance(item.get('path'), str)}
+    rules = state.get('project_rules') or {}
+    ws_list = (
+        ((rules.get('structured') or {}).get('workstreams'))
+        or (((rules.get('strict_contract') or {}).get('contract') or {}).get('workstreams'))
+        or []
+    )
+    added = []
+    for ws in ws_list:
+        if not isinstance(ws, dict):
+            continue
+        for rel in (ws.get('owned_files') or []):
+            if not isinstance(rel, str) or not rel.strip():
+                continue
+            norm = rel.strip().replace('\\', '/')
+            if norm in known:
+                continue
+            known.add(norm)
+            if norm.startswith('tests/'):
+                role = 'test'
+            elif norm.startswith('static/'):
+                role = 'frontend'
+            elif norm.startswith('docs/'):
+                role = 'docs'
+            else:
+                role = 'backend'
+            added.append({'path': norm, 'role': role, 'purpose': f"Synced from project_rules {ws.get('id', '')}"})
+    if not added:
+        return design
+    return dict(design, repo_layout=layout + added)
+
+
+def _diagnose(store, rid, *args, **kwargs):
     from . import preflight_repair
     with chat_models.scope(store, rid):
         try:
-            with output_limits.interactive(store, rid, "preflight", "计划预检修复", request):
-                return preflight_repair.diagnose_and_repair(*args, **kwargs)
+            return preflight_repair.diagnose_and_repair(*args, **kwargs)
         except chat_models.Blocked as exc:
             raise HTTPException(409, str(exc.args[0])) from exc
 
@@ -211,14 +289,17 @@ def execution_router(store):
         from .codegen.policy import resolve_project_rules
         from .flow import compile_flow
         from .execution_core import android_build_plan
-        design = state['detailed_design']
+        design = _design_with_owned_files(state)
         opts = dict(options or {})
         if not opts.get('project_policy_digest'):
-            opts['project_policy_digest'] = resolve_project_rules(state, plan)['digest']
+            opts['project_policy_digest'] = resolve_project_rules(dict(state, detailed_design=design), plan)['digest']
         if isinstance(cfg, dict) and cfg.get('policies') and not chat_enabled():
             raise HTTPException(422, '分级策略需启用对话工作台')
         try:
-            return compile_flow(android_build_plan(design, plan), design, opts, cfg)
+            from . import codex_worker
+            effective_plan = android_build_plan(design, plan)
+            codex_worker.resolve_lanes(design, effective_plan, opts)
+            return compile_flow(effective_plan, design, opts, cfg)
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(422, '编排定义无效：'+str(exc)) from exc
 
@@ -258,8 +339,22 @@ def execution_router(store):
         )
         return updated_state, new_doc
 
+    @router.get('/codex-workspace-capability')
+    def codex_workspace_capability(rid: str, request: Request):
+        from .iteration_api import require_local
+        from . import codex_worker
+        require_local(request)
+        state = storage.read(store, rid)
+        plan = _load_plan_bundle(state, store)['plan']
+        info = codex_worker.capability_probe()
+        if plan:
+            inventory = codex_worker.lane_inventory(_design_with_owned_files(state), plan,
+                                                    sandbox_options(state, plan, {}))
+            info.update(inventory)
+        return info
+
     @router.get('/workflow')
-    def flow(rid: str, request: Request):
+    def flow(rid: str):
         engine = core(rid)
         state = storage.read(store,rid)
         saved = engine.read(rid)
@@ -275,7 +370,9 @@ def execution_router(store):
                 frozen = compile_canvas(state,plan,opts,state.get('flow_config',{}))
             except HTTPException as exc:
                 ref = state.get('plan_ref') or {}
-                if exc.status_code != 422 or not ref.get('plan_id') or ref.get('revision') is None:
+                if (state.get('design_flow') == 'v3' or opts.get('coding_worker_default') == 'codex_workspace'
+                        or any(c.get('coding_worker') == 'codex_workspace' for c in opts.get('lane_config', {}).values())
+                        or exc.status_code != 422 or not ref.get('plan_id') or ref.get('revision') is None):
                     raise
                 from . import preflight_repair
                 with _init_lock:
@@ -293,7 +390,9 @@ def execution_router(store):
                         frozen = compile_canvas(state, plan, sandbox_options(state, plan, {}), state.get('flow_config', {}))
                         return dict(**frozen, locked=False, sequence=state['sequence'])
                     except HTTPException as inner_exc:
-                        if inner_exc.status_code != 422:
+                        if (inner_exc.status_code != 422 or state.get('design_flow') == 'v3'
+                                or (state.get('orchestration_config') or {}).get('BP-FANOUT', {}).get('coding_worker_default') == 'codex_workspace'
+                                or any((c or {}).get('coding_worker') == 'codex_workspace' for c in (state.get('orchestration_config') or {}).values())):
                             raise
                         cur_ref = state.get('plan_ref') or {}
                         if not cur_ref.get('plan_id') or cur_ref.get('revision') is None:
@@ -301,7 +400,7 @@ def execution_router(store):
                         repaired_plan, repairs = _diagnose(store, rid,
                             state.get('detailed_design', {}),
                             plan,
-                            validator=engine.validate, request=request,
+                            validator=engine.validate,
                             provider=None,
                             on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
                         )
@@ -336,27 +435,23 @@ def execution_router(store):
                                      lambda s:s.update(flow_config=cfg),state['sequence'])
             return dict(**compiled,locked=False,sequence=updated['sequence'])
 
-    def launch(rid, body, request):
+    def launch(rid, body):
         engine = core(rid)
-        retry = None
-        stop = (engine.read(rid) or {}).get("budget_stop") or {}
-        decision = body.output_decision
-        if stop.get("reason") == "output_truncated" or decision:
-            if not decision or stop.get("request_id") != decision.request_id:
-                raise HTTPException(409, "请刷新并确认当前截断节点的输出额度")
-            try:
-                retry = output_limits.approve(stop, decision.expand, decision.note)
-            except ValueError as exc:
-                raise HTTPException(409, str(exc)) from exc
         state = storage.read(store, rid)
         plan = _load_plan_bundle(state, store)['plan']
         if not plan:
             raise HTTPException(409, '缺少已确认任务计划')
         from . import contract_gate as cg
+        if state.get('baseline_revision'):
+            rules = state.get('project_rules') or {}
+            if (rules.get('status')!='frozen' or not (rules.get('frozen_by') or {}).get('reviewer')
+                    or rules.get('digest')==state['baseline_revision']['previous_digest']):
+                raise HTTPException(409,'请在新运行中修订基线，由负责人确认并重新冻结')
         doc = (state.get("project_rules") or {}).get("structured")
         reviews = state.get("contract_reviews", {})
         if doc:
-            if (not cg.architecture_valid(state)
+            arch = state.get("stages", {}).get("architecture", {}).get("draft") or {}
+            if (not cg.valid(reviews.get("architecture"), doc, "architecture", arch)
                     or not cg.valid(reviews.get("planning"), doc, "planning", plan)
                     or cg.ownership_errors(doc, plan)):
                 raise HTTPException(409, "缺少当前架构或任务的完整规则审查，请修订后重新确认")
@@ -365,28 +460,60 @@ def execution_router(store):
         with closing(store.connect()) as conn:
             if not confirmed_snapshot(conn, ref['plan_id'], ref['revision']):
                 raise HTTPException(409, '执行前请先人工确认有效计划')
-        from . import preflight_repair
+        from . import preflight_repair, codex_worker
+        from .execution_core import android_build_plan
         repairs = []
         plan_repaired = False
-        design = state.get('detailed_design', {})
-        from . import v3_execution
-        if v3_execution.required(design):
+        design = _design_with_owned_files(state)
+        bound_v3 = state.get('design_flow') == 'v3'
+        if bound_v3:
+            from . import v3_flow
             try:
-                with chat_models.scope(store, rid), output_limits.interactive(
-                        store, rid, "preflight", "生成数据库与冒烟场景", request):
-                    design = v3_execution.prepare(engine, rid, design)
-            except chat_models.Blocked as exc:
+                if not v3_flow.verify_prepared(state, design, plan) or android_build_plan(design, plan) != plan:
+                    raise ValueError("正式执行计划与已确认的 V3 设计不一致")
+            except ValueError as exc:
                 raise HTTPException(409, str(exc)) from exc
-            except (ValueError, KeyError, RuntimeError) as exc:
-                raise HTTPException(422, "工程设计补全失败：" + str(exc)) from exc
-        repaired_plan, repairs = _diagnose(store, rid,
-            design,
-            plan,
-            validator=engine.validate, request=request,
-            provider=engine.provider,
-            on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
-            on_usage=lambda usage: engine.emit(rid, 'model.usage', dict(node='plan_repair_agent', usage=usage)),
-        )
+        # Explicit work-package backend selection must be resolved and probed
+        # before any automatic plan repair, template freeze or model call.
+        saved_opts = (engine.read(rid) or {}).get('options')
+        try:
+            if saved_opts is not None:
+                for lane, cfg in body.lane_config.items():
+                    if 'coding_worker' in cfg and cfg['coding_worker'] != saved_opts.get('lane_config', {}).get(lane, {}).get('coding_worker'):
+                        raise HTTPException(409, '执行器选择已冻结，请新建版本')
+                if body.coding_worker_default is not None and body.coding_worker_default != (saved_opts.get('coding_worker_default') or 'legacy'):
+                    raise HTTPException(409, '执行器选择已冻结，请新建版本')
+                selected_opts = saved_opts
+            else:
+                selected_opts = body.model_dump(exclude_unset=True)
+                if chat_enabled():
+                    sandbox_options(state, plan, selected_opts)
+                codex_worker.resolve_lanes(design, android_build_plan(design, plan), selected_opts)
+            selected_cli = any(c.get('coding_worker') == codex_worker.BACKEND for c in selected_opts.get('lane_config', {}).values())
+            if selected_cli:
+                if not chat_enabled():
+                    raise HTTPException(422, 'Codex 工作区执行器只通过正式 Studio 验收流程运行')
+                # A completed frozen execution is replayable even if its
+                # original CLI is currently unavailable; no new process runs.
+                if (engine.read(rid) or {}).get('status') != 'complete':
+                    status = codex_worker.capability_probe()
+                    if not status['available']:
+                        raise HTTPException(409, dict(reason_code='codex_workspace_unavailable', reason=status['reason']))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if bound_v3 or selected_cli:
+            # V3 and explicit workspace execution are tied to the confirmed file
+            # owners and plan digest. Repairing it silently changes authority.
+            repaired_plan = plan
+        else:
+            repaired_plan, repairs = _diagnose(store, rid,
+                design,
+                plan,
+                validator=engine.validate,
+                provider=engine.provider,
+                on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
+                on_usage=lambda usage: engine.emit(rid, 'model.usage', dict(node='plan_repair_agent', usage=usage)),
+            )
         remaining_blockers = preflight_repair.find_preflight_blockers(design, repaired_plan, validator=engine.validate)
         if remaining_blockers:
             detail_msg = '；'.join(f"[{b['rule_id']}] {b['message']}" for b in remaining_blockers)
@@ -394,8 +521,8 @@ def execution_router(store):
                 detail_msg += f"（已尝试 {len(repairs)} 次自动修复仍未完全收敛）"
             raise HTTPException(422, detail_msg)
         if repairs and doc:
-            with chat_models.scope(store, rid), output_limits.interactive(store, rid, "preflight_review", "修复后复审", request):
-                matrix = cg.reviewed_artifact(doc, "planning", repaired_plan)
+            with chat_models.scope(store, rid):
+                matrix = cg.audit(doc, "planning", repaired_plan)
             gaps = cg.failures(matrix) + cg.ownership_errors(doc, repaired_plan)
             if gaps:
                 raise HTTPException(409, "预检修改未通过规则审查："+"；".join(gaps))
@@ -412,7 +539,7 @@ def execution_router(store):
         tpl_defaults = template_execution_defaults(state)
         fanout = (state.get('orchestration_config') or {}).get('BP-FANOUT', {})
         context_cfg = (state.get('orchestration_config') or {}).get('BP-PARSE', {})
-        options = {k:v for k,v in {**tpl_defaults, **context_cfg, **fanout}.items() if k in ('max_retries','timeout','token_budget','coverage_threshold','verify_command','scope_paths','parallelism','qa_budget')}
+        options = {k:v for k,v in {**tpl_defaults, **context_cfg, **fanout}.items() if k in ('max_retries','timeout','token_budget','coverage_threshold','verify_command','scope_paths','parallelism','qa_budget','model_parallelism','repair_parallelism','early_development','coding_worker_default')}
         options.update(body.model_dump(exclude_unset=True))
         try:
             from .codegen.policy import resolve_project_rules
@@ -423,7 +550,7 @@ def execution_router(store):
             if tpl_binding.get('template_id'):
                 options['template_id'] = tpl_binding['template_id']
                 options['template_digest'] = tpl_binding.get('template_digest', '')
-            resolved_rules = resolve_project_rules(state, plan)
+            resolved_rules = resolve_project_rules(dict(state, detailed_design=design), plan)
             saved_rules = state.get('project_rules') or {}
             if saved_rules.get('status') == 'frozen' and saved_rules.get('digest') != resolved_rules['digest']:
                 raise HTTPException(409, '验收基准已改变，请创建新版本并重新确认')
@@ -434,9 +561,15 @@ def execution_router(store):
             options['project_policy'] = resolved_rules
             options['project_policy_digest'] = resolved_rules['digest']
             from .acceptance import freeze
-            freeze(state['detailed_design'], plan, options)
+            if bound_v3 and not design.get("engineering_v2") and design.get("v3_coverage_floor") is not None:
+                options["coverage_threshold"] = max(options.get("coverage_threshold") or 0, design["v3_coverage_floor"])
+            if state.get("visual_review") and design.get("target_stack",{}).get("backend") == "fastapi":
+                options["visual_review"] = True
+            freeze(design, plan, options)
             if plan_repaired:
                 options['plan_repaired'] = True
+            if bound_v3:
+                options['design_flow'] = 'v3'
             if tpl_binding.get('template_id') and tpl_binding.get('status') != 'frozen':
                 def _freeze_tpl(s):
                     cur = dict(s.get('project_template') or {})
@@ -447,6 +580,13 @@ def execution_router(store):
             if chat_enabled():
                 sandbox_options(state, plan, options)
                 options['recovery'] = True
+                options['turbo'] = bool(state.get('turbo'))
+                options['auto_supervise'] = bool(state.get('auto_supervise') and options['turbo'])
+                # Freeze the selections determined before any repair or mutation.
+                if selected_cli or saved_opts is not None:
+                    options['lane_config'] = selected_opts.get('lane_config', {})
+                    options['coding_worker_default'] = selected_opts.get('coding_worker_default')
+                codex_worker.resolve_lanes(design, android_build_plan(design, plan), options)
                 options['flow'] = compile_canvas(state,plan,options,state.get('flow_config',{}))
                 if not plan_repaired and body.flow_digest and body.flow_digest != options['flow']['digest']:
                     raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')
@@ -454,8 +594,10 @@ def execution_router(store):
             if options.get('run_budget'):
                 Window(options['run_budget'],None)
             if options.get('milestones'):
-                deps = options.get('flow',{}).get('deps') or engine.validate(design,plan)
+                deps = options.get('flow',{}).get('deps') or engine.validate(state['detailed_design'],plan)
                 compile_stages(state['detailed_design'],plan,deps,options['milestones'],options['baseline']['required'])
+        except arbitration.Blocked as exc:
+            raise HTTPException(409, dict(reason_code='contract_conflict',conflicts=exc.conflicts)) from exc
         except ValueError as exc:
             raise HTTPException(422, '蓝图执行配置不合法：'+str(exc)) from exc
         if not options.get('verify_command'):
@@ -469,22 +611,16 @@ def execution_router(store):
         except ValueError as exc:
             raise HTTPException(422,str(exc)) from exc
         def work():
-            token = output_limits.execution_retry.set(retry)
             try:
-                result = engine.execute(rid, state['detailed_design'], plan, options)
+                result = engine.execute(rid, design, plan, options)
                 if result.get('status') == 'complete' and body.submit_review:
                     submit_review(rid)
             except Exception as exc:
                 engine.emit(rid, 'execution.error', dict(error=str(exc)))
-            finally:
-                output_limits.execution_retry.reset(token)
         with _init_lock:
             thread = store._execution_threads.get(rid)
             if thread and thread.is_alive():
                 raise HTTPException(409,'执行已启动')
-            latest = (engine.read(rid) or {}).get("budget_stop") or {}
-            if latest.get("request_id") != stop.get("request_id"):
-                raise HTTPException(409, "执行状态已变化，请刷新后重试")
             if storage.read(store,rid)['sequence'] != state['sequence']:
                 raise HTTPException(409,'配置已变化，请重新执行')
             if chat_models.ledger.load(store, rid):
@@ -494,9 +630,11 @@ def execution_router(store):
             thread.start()
         return dict(status='running', thread_id=f'execution:{rid}')
 
+    store.supervised_launch = launch
+
     @router.post('/orchestration-execute', status_code=202)
-    def execute(rid: str, request: Request, body: ExecuteBody = ExecuteBody()):
-        return launch(rid, body, request)
+    def execute(rid: str, body: ExecuteBody = ExecuteBody()):
+        return launch(rid, body)
 
     @router.post('/orchestration-pause', status_code=202)
     def pause(rid: str, body: PauseBody = PauseBody()):
@@ -506,6 +644,23 @@ def execution_router(store):
         except ValueError as exc:
             raise HTTPException(409, str(exc)) from exc
         return dict(status='pause_requested')
+
+    @router.get('/visual/{digest}')
+    def screenshot(rid: str, digest: str, request: Request):
+        import base64
+        import hashlib
+        from fastapi.responses import Response
+        from .iteration_api import require_local
+        require_local(request)
+        with core(rid).db() as db:
+            row = db.execute("SELECT output FROM execution_outputs WHERE run_id=? AND key=?",
+                             (rid, "visual:"+digest)).fetchone()
+        if not row:
+            raise HTTPException(404, "无此截图")
+        data = base64.b64decode(row[0],validate=True)
+        if hashlib.sha256(data).hexdigest()!=digest:
+            raise HTTPException(409, "截图摘要不一致")
+        return Response(data, media_type="image/png", headers={"Cache-Control":"no-store"})
 
     @router.get('/orchestration-execution')
     def read(rid: str):
@@ -524,6 +679,39 @@ def execution_router(store):
         # Prompt and context are bounded and contain no server credential values.
         return dict(state=state, checkpoints=engine.history(rid))
 
+    @router.post('/arbitration-decision')
+    def arbitrate(rid:str, body:dict, request:Request, background:BackgroundTasks):
+        from .iteration_api import require_local
+        require_local(request)
+        if (not chat_enabled() or not request.headers.get('origin')
+                or request.client.host not in ('127.0.0.1','::1','testclient')):
+            raise HTTPException(403,'请在本机工作台裁决')
+        engine = core(rid)
+        try:
+            outcome = engine.hitl(rid,body.get('task_id'),recheck=True,
+                                  checkpoint=body.get('checkpoint'),arbitration_body=body)
+        except ValueError as exc:
+            raise HTTPException(409,str(exc)) from exc
+        if outcome['status']=='ready_to_resume':
+            background.add_task(engine.execute,rid)
+        return outcome
+
+    @router.get('/file-provenance')
+    def file_provenance(rid: str):
+        from . import provenance
+        engine = core(rid)
+        state = engine.graph.get_state(engine.config(rid)).values
+        if not state:
+            raise HTTPException(404, '尚未启动执行')
+        writes = provenance.history(engine, rid)
+        if not writes:
+            return dict(run_id=rid, available=False, files=[], writes=[])
+        box = engine.workspace(rid)
+        return dict(run_id=rid, available=True, writes=writes,
+                    verified_commit=(state.get('report') or {}).get('commit_sha'),
+                    dirty=bool(box.git('status','--porcelain')),
+                    **provenance.snapshot(engine,rid,box))
+
     @router.post('/recovery-decision')
     def decide(rid:str, body:dict, request:Request, background:BackgroundTasks):
         import sqlite3
@@ -538,12 +726,83 @@ def execution_router(store):
         if not body.get('checkpoint') or body['checkpoint']!=engine.read(rid).get('checkpoint_id'):
             raise HTTPException(409,'检查点已变化')
         try:
-            recovery.decide(engine,rid,str(body.get('lane')),str(body.get('revision')),body['approved'])
+            items = body.get('items', [body])
+            if not isinstance(items, list) or not items or not all(isinstance(i, dict) for i in items):
+                raise ValueError('审批列表无效')
+            pairs = [(str(i.get('lane')), str(i.get('revision'))) for i in items]
+            if len({lane for lane, _ in pairs}) != len(pairs):
+                raise ValueError('重复泳道')
+            if len(pairs) > 1:
+                for lane, revision in pairs:
+                    recovery.validate_decision(engine, rid, lane, revision)
+            for lane, revision in pairs:
+                recovery.decide(engine, rid, lane, revision, body['approved'])
         except (ValueError,sqlite3.IntegrityError) as exc:
             raise HTTPException(409,'审批无效或已处理：'+str(exc)) from exc
         if body['approved']:
             background.add_task(engine.execute,rid)
         return dict(approved=body['approved'])
+
+    @router.get('/debug-agent')
+    def list_debug_agent_runs(rid: str, lane: str | None = Query(default=None)):
+        from . import debug_agent
+        engine = core(rid)
+        items = debug_agent.history(engine, rid, lane_id=lane)
+        return dict(run_id=rid, enabled=debug_agent.enabled(), max_rounds=debug_agent.max_rounds(), items=items)
+
+    @router.post('/debug-agent')
+    def trigger_debug_agent(rid: str, body: dict = {}, request: Request = None):
+        from . import debug_agent
+        from .iteration_api import require_local
+        if request is not None:
+            require_local(request)
+        engine = core(rid)
+        lane_id = str(body.get('lane') or '').strip() or None
+        dry_run = bool(body.get('dry_run', False))
+        timeout = body.get('timeout')
+        try:
+            ctx = debug_agent.collect_run_error_context(engine, rid, lane_id=lane_id)
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+        error_detail = str(body.get('error_detail') or ctx['error_detail'] or '').strip()
+        if not error_detail:
+            raise HTTPException(409, '当前运行没有可诊断的错误信息，可通过 error_detail 手动传入')
+        allowed_files = body.get('allowed_files')
+        if not isinstance(allowed_files, list):
+            allowed_files = ctx['allowed_files']
+        allowed_files = sorted(set(allowed_files) & set(ctx['allowed_files']))
+        ws = engine.workspace(rid)
+        target_lane = ctx['lane_id']
+        from . import recovery
+        events = recovery.history(engine,rid)
+        lanes = {e['lane'] for e in events}
+        if any(arbitration.pending(events, key) for key in lanes):
+            raise HTTPException(409,'契约冲突等待裁决，禁止手动修复')
+        if recovery.classify(ctx.get('error_detail') or '')[0] in ('billing','contract') or '高风险操作等待用户审批' in str(ctx.get('error_detail')):
+            raise HTTPException(409,'请先处理计费、契约或审批问题')
+        workdir = ws.root
+        if target_lane and target_lane != 'integration':
+            try:
+                wt = ws.worktree(target_lane)
+                if wt and Path(wt.root).is_dir():
+                    workdir = wt.root
+            except Exception:
+                workdir = ws.root
+        result = debug_agent.run_debug_agent(
+            core=engine,
+            run_id=rid,
+            workdir=workdir,
+            stage=str(body.get('stage') or ctx['stage']),
+            lane_id=target_lane,
+            error_detail=error_detail,
+            allowed_files=allowed_files,
+            protected_files=ctx['protected_files'],
+            extra_context=ctx['extra_context'],
+            timeout=int(timeout) if timeout else None,
+            dry_run=dry_run,
+            verify_command=str(body['verify_command']) if body.get('verify_command') else None,
+        )
+        return result
 
     @router.get('/orchestration-stream')
     async def stream(rid: str, request: Request, after: int = Query(default=0, ge=0)):
@@ -768,7 +1027,7 @@ def execution_router(store):
         return dict(review=approved, release_digest=release_digest, manifest_digest=manifest_digest, commit_sha=body.commit_sha)
 
     @router.post('/execution-review')
-    def submit_review(rid: str, request: Request = None):
+    def submit_review(rid: str):
         engine = core(rid)
         result = engine.read(rid)
         if result.get('status') != 'complete':
@@ -800,7 +1059,7 @@ def execution_router(store):
                   previous_sha=(current or {}).get('commit_sha'), author='Execution Core', change_ref=rid, mode='live', diff=diff))
         from . import chat_models
         try:
-            with chat_models.scope(store, rid), output_limits.interactive(store, rid, "code_review", "代码审查", request):
+            with chat_models.scope(store, rid):
                 return routes[('/plans/{pid}/review/ai', 'POST')](
                     ref['plan_id'], Snapshot(revision=ref['revision'], commit_sha=report['commit_sha']))
         except chat_models.Blocked as exc:

@@ -34,11 +34,11 @@ def validate(routes, deps):
         for key in ('inputs','fields'):
             names=contract.get(key,[])
             if (not isinstance(names,list) or len(names)>8 or
-                    any(not isinstance(k,str) or not re.fullmatch(r'[\w.-]{1,48}',k) for k in names)
+                    any(not isinstance(k,str) or not re.fullmatch(r'[\w.-]{1,48}',k) or not re.search(r'[\w\u4e00-\u9fff]',k) for k in names)
                     or len(set(names))!=len(names)):
                 raise ValueError('契约名称请使用不重复的文字、数字、点、横线或下划线，最多 8 项')
         name=contract.get('output','')
-        if not isinstance(name,str) or (name and not re.fullmatch(r'[\w.-]{1,48}',name)):
+        if not isinstance(name,str) or (name and (not re.fullmatch(r'[\w.-]{1,48}',name) or not re.search(r'[\w\u4e00-\u9fff]',name))):
             raise ValueError('交付物名称无效')
         if name:
             if name in owners:

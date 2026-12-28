@@ -180,7 +180,9 @@ class FullPipelineE2E(unittest.TestCase):
         executed = 0
         mutations = 0
         skipped = 0
-        with httpx.Client(base_url=preview_url, timeout=20, follow_redirects=True) as http:
+        # The preview server is on 127.0.0.1; never route local health/CRUD calls
+        # through HTTP(S)_PROXY (which may return 502 or reject malformed NO_PROXY).
+        with httpx.Client(base_url=preview_url, timeout=20, follow_redirects=True, trust_env=False) as http:
             for scenario in scenarios:
                 context = {}
                 for step in scenario.get("steps") or []:

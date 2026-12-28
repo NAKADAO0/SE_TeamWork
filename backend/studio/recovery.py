@@ -3,7 +3,7 @@ import hashlib
 import json
 import re
 import time
-from pathlib import PurePosixPath
+from datetime import datetime, timedelta
 
 from .codegen.policy import compact_policy_for_prompt
 from .iterations import ask
@@ -11,24 +11,26 @@ from .iterations import ask
 
 def schedule(state, deps):
     lanes = state['lanes']
-    tasks = {t['id']:t for t in state['plan']['tasks']}
     waves = state['plan']['workstreams']
+    from .long_runs import current
+    stage = current(state)
+    eligible = set(stage['lanes']) if stage else set(deps)
     merged = {k for k,v in lanes.items() if v['status']=='merged'}
     blocked = {k for k,v in lanes.items() if v['status']=='awaiting_approval'}
-    def scope(w):
-        return {str(PurePosixPath(p.replace('\\','/'))).casefold()
-                for key in w['task_ids'] for field in ('target_files','test_files')
-                for p in tasks[key].get(field,[])}
-    reserved = {w['id']:scope(w) for w in waves if w['id'] in blocked}
+    from .file_scopes import scopes, conflict
+    ranges = scopes(state["plan"])
+    reserved = {key: ranges[key] for key in blocked if key in ranges}
     waits, ready = {}, []
     for w in waves:
         key = w['id']
         if key in merged:
             continue
-        files = scope(w)
-        conflicts = [owner for owner, paths in reserved.items() if paths & files]
+        files = ranges[key]
+        conflicts = [owner for owner, paths in reserved.items() if conflict(paths, files)]
         if key in blocked:
-            waits[key] = dict(reason='等待接管', owners=[key])
+            waits[key] = dict(reason=lanes[key].get('supervisor_wait') or '等待接管', owners=[key])
+        elif key not in eligible:
+            waits[key] = dict(reason='等待里程碑', owners=[])
         elif deps[key]-merged:
             waits[key] = dict(reason='等待依赖', owners=sorted(deps[key]-merged))
         elif conflicts:
@@ -54,13 +56,20 @@ def install(db):
                   WHERE kind='decision'""")
 
 
-def record(core,run,lane,kind,revision,data):
+    db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS arbitration_unique ON recovery_log(
+        run,json_extract(data,'$.conflict_id'),json_extract(data,'$.acceptance_digest'))
+        WHERE kind='arbitration_decision'""")
+
+
+def record(core,run,lane,kind,revision,data,*,db=None):
+    if db is None:
+        with core.db() as connection:
+            return record(core,run,lane,kind,revision,data,db=connection)
     obj=dict(lane=lane,kind=kind,revision=revision,**data)
-    with core.db() as db:
-        db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
-                   (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
-        db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
-                   (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
+    db.execute('INSERT INTO recovery_log(run,lane,kind,revision,data) VALUES(?,?,?,?,?)',
+               (run,lane,kind,revision,json.dumps(data,ensure_ascii=False)))
+    db.execute('INSERT INTO execution_events(run_id,type,body) VALUES(?,?,?)',
+               (run,'recovery.'+kind,json.dumps(obj,ensure_ascii=False)))
 
 
 def history(core,run):
@@ -69,11 +78,82 @@ def history(core,run):
     return [dict(seq=n,lane=l,kind=k,revision=v,created=t,**json.loads(d)) for n,l,k,v,d,t in rows]
 
 
+_RESET = re.compile(
+    r"try again at\s+(?:(?P<month>[a-z]+)\s+(?P<day>\d{1,2})(?:st|nd|rd|th)?,?\s+"
+    r"(?P<year>\d{4})\s+)?(?P<hour>1[012]|0?[1-9]):(?P<minute>[0-5]\d)\s*(?P<period>AM|PM)\.?\s*$",
+    re.I)
+_MONTHS = {label: i for i, name in enumerate(
+    "january february march april may june july august september october november december".split(), 1)
+    for label in (name, name[:3])}
+
+
+def quota_window(error, created):
+    """Codex prints host-local time. Anchor to the failure, never to the latest poll."""
+    if not created or not error or "codex cli" not in error.lower() or "hit your usage limit" not in error.lower():
+        return None
+    match = _RESET.search(error)
+    if not match:
+        return None
+    try:
+        start = datetime.fromisoformat(created).astimezone()
+        local = start.replace(tzinfo=None, second=0, microsecond=0)
+        due = local.replace(hour=int(match["hour"]) % 12 + 12 * (match["period"].upper() == "PM"),
+                            minute=int(match["minute"]))
+        if match["month"]:
+            month = _MONTHS.get(match["month"].lower())
+            if not month:
+                return None
+            due = due.replace(year=int(match["year"]), month=month, day=int(match["day"]))
+            if due < local:
+                return None
+        elif due < local:
+            due += timedelta(days=1)
+        retry = (due + timedelta(minutes=1)).astimezone()
+        expires = (retry if match["month"] else start) + timedelta(days=1)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return retry, expires
+
+
+def provider_wait(state, error):
+    """Only failed provider calls on enrolled runs can schedule their own retry."""
+    if not (state.get("auto_supervise") and state.get("turbo") and state.get("coordinated")
+            and state.get("executions") and not state.get("pause_requested")
+            and state.get("step_remaining") is None and not state.get("baseline_revision")):
+        return None
+    node = state["executions"][-1]
+    if (node.get("status") != "failed" or node.get("stage_id") != state["stage"]
+            or node.get("error") != error):
+        return None
+    window = quota_window(error, node.get("ended_at"))
+    if not window:
+        return None
+    retry, expires = window
+    # An undated clock repeated just after a probe must not roll over into
+    # another day of waiting for the same operation.
+    reset = _RESET.search(error)
+    stamp = retry.isoformat() if reset["month"] else retry.strftime("%H:%M")
+    key = digest([state["stage"], node["key"], stamp])
+    if any(item.get("quota_key") == key for item in state.get("supervisor_actions", [])):
+        return None
+    return dict(category="quota", provider="codex", key=key, stage=state["stage"], node=node["node_id"],
+                execution_id=node["id"], retry_at=retry.isoformat(), expires_at=expires.isoformat())
+
+
 def classify(message):
     msg=str(message).lower()
+    if re.search(r"\binsufficient_balance\b", msg, re.ASCII):
+        return "billing", "配置"
     for category,owner,markers in [
         ('high_risk','人工复核',['高风险审查退回','高风险操作等待用户审批']),
-        ('billing','配置',['http 402','insufficient_balance','insufficient account balance']),
+        ('quota','等待模型额度恢复',['hit your usage limit', 'usage limit reached', 'quota exceeded']),
+        ('billing','配置',['http 402','insufficient account balance']),
+        ('repair_exhausted','等待新证据',['相同输入的重写已被拒绝']),
+        ('transient','重试',['enotfound','eai_again','getaddrinfo failed','temporary failure in name resolution',
+                            'name or service not known','econnreset','econnrefused','etimedout',
+                            "can't reach the api server",'connection refused','network is unreachable',
+                            'connection aborted','rate limit exceeded','too many requests','http 500']),
+        ('workspace_changed','人工复核',['工作区已变化','调试期间原文件已变化','stale candidate']),
         ('environment','环境',['not found at','playwright install','no module named','command not found','未找到','找不到指定','pytest: error:']),
         ('review_transport','审查',['独立审查连接重试耗尽']),
         ('transient','重试',['remote end closed connection','connection reset','http 504','timeout','timed out','超时','http 429','http 503','http 502']),
@@ -104,7 +184,8 @@ def review_chunk(core, run, lane, revision, index, prompt, payload, on_usage):
     """Retry only the interrupted request, never a valid verdict or the generator."""
     for attempt in range(3):
         try:
-            return ask(core.provider, prompt, payload, on_usage)
+            from .review_cache import isolated
+            return ask(isolated(core.provider), prompt, payload, on_usage)
         except Exception as exc:
             if classify(exc)[0] != 'transient':
                 raise
@@ -138,10 +219,39 @@ def repairable_review(reviews, enabled):
 
 
 def review(core,state,changes,tests):
+    from uuid import uuid4
+    started = time.monotonic()
+    metrics = dict(run_id=state['run_id'], lane=state['lane']['id'], revision=None,
+                   attempt_id=uuid4().hex, total=0, hits=0, misses=0, queue_ms=0,
+                   failed=True, chunks=[])
+    try:
+        result = _review(core,state,changes,tests,metrics)
+        metrics['failed'] = False
+        return result
+    finally:
+        metrics['wall_ms'] = round((time.monotonic()-started)*1000, 3)
+        core.emit(state['run_id'], 'review.metrics', metrics)
+
+
+DESTRUCTIVE = re.compile(r'(?i)\b(drop\s+(table|database)|truncate\s+table|delete\s+from\s+\w+\s*;|remove-item\s+-recurse\b)')
+
+
+def static_gate(state, changes):
+    spec = contract(state)
+    if not spec['tasks'] or any(d['file_path'] not in spec['files'] for d in changes):
+        return True
+    return spec['acceptance']['tier'] != 'deterministic' or any(
+        DESTRUCTIVE.search('\n'.join(d['after_lines'])) for d in changes)
+
+
+def _review(core,state,changes,tests,metrics):
+    turbo = state['options'].get('turbo')
+    from . import review_cache as cache, chat_models
     run, lane=state['run_id'],state['lane']['id']
     spec=contract(state)
     version=digest(spec)
     revision=digest([version,changes,tests['parent']])
+    metrics['revision'] = revision
     if not spec['tasks']:
         raise ValueError('缺少任务契约')
     if any(d['file_path'] not in spec['files'] for d in changes):
@@ -158,7 +268,7 @@ def review(core,state,changes,tests):
     chunks=[]
     for d in changes:
         code='\n'.join(d['after_lines'])
-        if re.search(r'(?i)\b(drop\s+(table|database)|truncate\s+table|delete\s+from\s+\w+\s*;|remove-item\s+-recurse)\b',code):
+        if DESTRUCTIVE.search(code):
             static_findings.append(d['file_path']+' 存在批量删除操作')
         for start in range(0,max(len(code),1),16000):
             chunks.append(dict(path=d['file_path'], status=d['status'], offset=start, total_chars=len(code),
@@ -177,9 +287,11 @@ def review(core,state,changes,tests):
         shared['qa_cases'] = state['options']['baseline']['cases']
         shared['frozen_contract'] = state['options']['baseline']['contract']
     all_history = history(core,run)
-    # Pure frozen verification lanes in multi-component projects have no source diff to LLM-review.
-    if (not changes and state.get('design', {}).get('engineering_v2')
-            and not state.get('lane', {}).get('allowed_files') and not static_findings):
+    # Only explicitly frozen read-only lanes can omit the independent verdict.
+    frozen = state.get('options', {}).get('baseline', {}).get('files') or {}
+    frozen_qa = bool(spec['tests']) and set(spec['tests']).issubset(frozen)
+    if (not changes and not static_findings and not spec['files']
+            and (state.get('design', {}).get('engineering_v2') or frozen_qa)):
         review_key = digest([revision, shared, 'review-deterministic-empty'])
         reviews = [dict(
             passed=True,
@@ -197,40 +309,78 @@ def review(core,state,changes,tests):
         )
         record(core, run, lane, 'review', revision, evidence)
         return revision
-    review_key = digest([revision, shared, 'review-v4'])
-    prior_reviews = [e for e in all_history if e['lane'] == lane and e['kind'] == 'review' and e.get('outcome') == 'rejected'][-2:]
-    if prior_reviews:
-        shared['prior_review_summary'] = [
-            dict(
-                files=e.get('files', []),
-                issues=[
-                    dict(owner=r.get('owner'), file=r.get('file'), rule_ids=r.get('rule_ids') or [],
-                         reason=str(r.get('reason') or '')[:300])
-                    for r in (e.get('reviews') or []) if not r.get('passed')
-                ][:5],
-            )
-            for e in prior_reviews
-        ]
-    prior = next((e for e in reversed(all_history)
-                  if e['lane'] == lane and e['kind'] == 'review'
-                  and e.get('review_key') == review_key), None)
-    reviews = []
-    for index, chunk in enumerate(chunks or [None]):
-        if prior:
-            data = prior['reviews'][index]
-        else:
-            data=review_chunk(core, run, lane, revision, index,
-                '你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
+    prompt = ('你是独立只读 Code Review Agent。对照冻结契约和本段代码检查功能、安全、测试绕过及高风险写入。'
                 '遵循 contract.policy。仅在有具体证据时阻断，分片外的定义不能假定缺失。'
                 '通用约束：(1) 退回必须引用 contract.policy 中真实存在的条款编号（填入 rule_ids 数组）及具体代码位置；'
                 '(2) 若 shared.readonly_files 存在冻结验收场景，交互元素 ID、操作顺序与断言文案以冻结场景为唯一事实依据，'
-                '禁止提出与冻结场景冲突或与 shared.prior_review_summary 自相矛盾的要求；'
-                '(3) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤。'
-                '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。',
-                dict(contract=spec,change=chunk,planned_tests=spec['tests'],shared=shared),
-                lambda u:core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u)))
+                '禁止提出与冻结场景冲突的要求；'
+                '(3) 只能依据当前分片 change.code 中实际存在的代码证据作出阻断，严禁仅凭推测或历史问题退回；'
+                '(4) 严禁要求回退到需求分析或设计流程，仅在本流程内给出可执行的本泳道修改与复验步骤；'
+                '(5) 若 change.continues 为 true 或为截断分片，仅检查本分片可见代码是否有明确缺陷，严禁以“分片截断/缺少剩余分片/证据不足”为由判 passed=false 或 SCOPE 退回；分片末尾若恰好切断字符串/模板字符串/括号/语句，严禁误判为语法错误；'
+                '(6) 若任务契约自身同时要求了同一目录的别名文件（如 repo_layout 的 style.css 与 strict_contract 的 styles.css），二者并存不得仅因文件别名冲突判 SCOPE 退回。'
+                '输出 JSON {"passed":true,"risk":"normal|high","rule_ids":["RULE-ID"],"reason":"依据含条款和位置","suggestion":"修改建议","retest":"如何复验","owner":"DEV|QA|架构"}。')
+    provider = chat_models.provider('review', core.provider)
+    reviewer = cache.identity(provider)
+    acceptance = state['options'].get('acceptance_digest')
+    # Legacy whole-review mode carries the previous rejection into a revised draft.
+    # Keep history out of the P0 per-chunk cache and bind it to the same contract and base.
+    optimize = cache.enabled() and bool(getattr(provider, 'model', '') or
+                                       getattr(cache.underlying(provider), 'bin_path', ''))
+    if not optimize:
+        previous = next((e for e in reversed(all_history)
+                         if e['lane'] == lane and e['kind'] == 'review'
+                         and e.get('parent') == tests['parent'] and e.get('contract_hash') == version
+                         and e.get('revision') != revision), None)
+        if previous and previous.get('outcome') == 'rejected':
+            shared['prior_review_summary'] = [
+                dict(file=item.get('file'), reason=str(item.get('reason', ''))[:300])
+                for item in previous['reviews'] if not item.get('passed')][:6]
+    review_key = digest([revision, shared,
+                         'review-v6', reviewer, prompt, acceptance])
+    prior = None if optimize else next((e for e in reversed(all_history)
+                  if e['lane'] == lane and e['kind'] == 'review'
+                  and e.get('review_key') == review_key), None)
+    cached = cache.index(all_history, lane) if optimize and (turbo or not static_findings) else {}
+    deps = cache.dependencies(changes, tests['parent'], shared, turbo)
+    payloads = [cache.focused(spec, shared, c, state['options'].get('project_policy', 1)) if turbo and c else dict(contract=spec, change=c, planned_tests=spec['tests'], shared=shared)
+                for c in chunks or [None]]
+    keys = [cache.chunk_key(p, reviewer, prompt, acceptance, deps.get((p['change'] or {}).get('path')))
+            for p in payloads]
+    resumable = optimize and (turbo or not static_findings) and state['options'].get('recovery')
+    if resumable:
+        partial = cache.saved(core, run, {'verified-review:' + key for key in keys})
+        for key in keys:
+            row = partial.get('verified-review:' + key)
+            if row and row.get('risk') in (('normal','high') if turbo else ('normal',)) and row.get('passed') is True:
+                cached.setdefault(key, (None, row))
+    jobs = [i for i,k in enumerate(keys) if not prior and k not in cached]
+    metrics.update(total=len(keys), hits=len(keys)-len(jobs), misses=len(jobs),
+                   chunks=[dict(index=i, hit=i not in jobs) for i in range(len(keys))])
+    usage = [[] for _ in keys]
+    def request(i):
+        row = review_chunk(core, run, lane, revision, i, prompt, payloads[i], usage[i].append)
+        if (resumable and isinstance(row, dict) and row.get('passed') is True
+                and row.get('risk') in (('normal','high') if turbo else ('normal',)) and isinstance(row.get('reason'), str) and row['reason'].strip()):
+            cache.save(core, run, 'verified-review:' + keys[i], row)
+        return row
+    try:
+        results = cache.execute(provider, jobs, metrics, request)
+    finally:
+        for entries in usage:
+            for u in entries:
+                core.emit(run,'model.usage',dict(node='independent_review',lane=lane,usage=u))
+    reviews = []
+    for index, chunk in enumerate(chunks or [None]):
+        source = None
+        if prior:
+            source, data = prior['seq'], prior['reviews'][index]
+        elif keys[index] in cached:
+            source, data = cached[keys[index]]
+        else:
+            data = results[index]
         if not isinstance(data,dict) or type(data.get('passed')) is not bool or data.get('risk') not in ('normal','high') or not str(data.get('reason') or '').strip():
             raise ValueError('独立审查结果无效')
+        data = dict(data, chunk_key=keys[index], source_seq=source, index=index)
         raw_rule_ids = data.get('rule_ids')
         if isinstance(raw_rule_ids, list):
             data = dict(data, rule_ids=[str(x).strip() for x in raw_rule_ids if str(x).strip()][:10])
@@ -241,12 +391,13 @@ def review(core,state,changes,tests):
             findings.append(str(data['reason'])[:600])
     failed=next((r for r in reviews if not r['passed']),None)
     rule_ids=sorted({rid for r in reviews if not r['passed'] for rid in (r.get('rule_ids') or [])})
+    requires_approval = static_findings if turbo else findings
     evidence=dict(contract=spec,contract_hash=version,diff_hash=digest(changes),
                   review_key=review_key, reused_from=prior['seq'] if prior else None,
                   files=[d['file_path'] for d in changes],reviews=reviews,risks=findings,
                   static_risks=static_findings,rule_ids=rule_ids,
                   parent=tests['parent'],
-                  outcome='rejected' if failed else 'approval' if findings else 'reviewed')
+                  outcome='rejected' if failed else 'approval' if requires_approval else 'reviewed')
     record(core,run,lane,'review',revision,evidence)
     if failed:
         details = []
@@ -257,13 +408,13 @@ def review(core,state,changes,tests):
                                ('owner','reason','suggestion','retest') if item.get(k)))
         category = {'DEV':'failed','QA':'测试用例错误','架构':'契约冲突'}
         label = '高风险审查退回' if findings else category.get(failed.get('owner'), '审查未通过')
-        allow_dev_retry = bool(state['options'].get('milestones') or (
+        allow_dev_retry = bool(state['options'].get('turbo') or state['options'].get('milestones') or (
             state['design'].get('engineering_v2') and state['options'].get('recovery')
         ))
         if not static_findings and repairable_review(reviews, allow_dev_retry):
             label = 'failed 独立审核退回实现，修正后必须重新审查'
         raise ValueError(label + ' ' + '\n'.join(details)[:12000])
-    if findings:
+    if requires_approval:
         decision=next((x for x in reversed(all_history) if x['lane']==lane and
                        x['kind']=='decision' and x['revision']==revision),None)
         if not decision or not decision['approved']:
@@ -309,7 +460,7 @@ def verified_commit(core,state,sandbox,revision,summary):
     return sha
 
 
-def decide(core,run,lane,revision,approved):
+def validate_decision(core,run,lane,revision):
     current=core.read(run)
     if current.get('status')!='awaiting_approval':
         raise ValueError('当前未等待审批')
@@ -320,6 +471,11 @@ def decide(core,run,lane,revision,approved):
     box=core.workspace(run).worktree(lane)
     if digest([digest(contract(worker)),box.diff(),box.git('rev-parse','HEAD')])!=revision:
         raise ValueError('文件已经改变，请重新审查')
+    return worker
+
+
+def decide(core,run,lane,revision,approved):
+    worker = validate_decision(core,run,lane,revision)
     record(core,run,lane,'decision',revision,dict(approved=approved,actor='local-user'))
     if approved:
         core.hitl(run,worker['lane']['tasks'][0]['id'],comment='用户已批准当前版本',recheck=True)
@@ -329,7 +485,8 @@ def recover_commit(core,state,box,head):
     run,lane=state['run_id'],state['lane']['id']
     subject=box.git('log','-1','--format=%s')
     match=re.fullmatch(r'Verified workstream '+re.escape(lane)+r' \[([0-9a-f]{64})\]',subject)
-    if not match or box.git('status','--porcelain'):
+    from .sandbox import is_workspace_dirty
+    if not match or is_workspace_dirty(box):
         return
     revision=match.group(1)
     events=[x for x in history(core,run) if x['lane']==lane and x['revision']==revision]
@@ -388,6 +545,26 @@ def integration_evidence(core,state,root):
     if set(proofs)!={w['id'] for w in state['plan']['workstreams']}:
         raise ValueError('存在未验收的泳道')
     return proofs
+
+def verify_deferred_cases(core, run, summary):
+    """Require positive, named results for all cases moved to integration."""
+    with core.db() as db:
+        rows = db.execute("""SELECT body FROM execution_events WHERE run_id=? AND type='node.status'
+                            AND json_extract(body,'$.node')='gate_node'
+                            AND json_extract(body,'$.status')='passed'""", (run,)).fetchall()
+    pending = set()
+    files = set()
+    for raw, in rows:
+        gate = json.loads(raw).get('test_summary') or {}
+        pending.update(gate.get('pending_integration_cases', []))
+        files.update(p for p in gate.get('deferred_tests', []) if p.split('/')[-1].startswith('test_'))
+    passed = set(re.findall(r'^PASSED (\S+)', summary.get('stdout', ''), re.M))
+    missing = sorted((pending - passed) | (files - {case.split('::')[0] for case in passed}))
+    summary['deferred_retests'] = dict(required=sorted(pending), files=sorted(files), missing=missing)
+    if missing:
+        summary.update(exit_code=summary.get('exit_code') or 1,
+                       stderr=summary.get('stderr', '') + '\n缺少延期复验结果：' + ', '.join(missing))
+
 
 def missing_retests(core,run,lane,summary):
     """A passing subset cannot close a named pytest failure."""

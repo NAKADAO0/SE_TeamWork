@@ -6,6 +6,8 @@ const escape = (v) =>
     .replaceAll('"', "&quot;");
 const pretty = (v) => escape(JSON.stringify(v, null, 2));
 const names = {
+  arbitration_open: "契约冲突",
+  arbitration_decision: "契约裁决",
   agent: "Agent 决策",
   test_change: "用例变更",
   patch_review: "修复审查",
@@ -143,6 +145,28 @@ export function suggestRecoveryNotes({ lane, task, events = [], execution = {} }
   return out.slice(0, 3);
 }
 
+export function timingHtml(timing) {
+  const stages = Object.entries(timing?.stages || {});
+  if (!stages.length) return "";
+  const names = new Map(Object.entries({
+    contract: "基座与契约", dispatch: "调度", module_sandbox_worker: "泳道执行",
+    context_node: "上下文", generator_node: "代码生成", gate_node: "质量门禁",
+    reflection_node: "失败分析", merge: "合并", regression: "里程碑回归",
+    milestone_repair: "里程碑修复", integration: "集成验收",
+    integration_repair: "集成修复", qa_rework: "验收返工",
+  }));
+  const seconds = (ms) => ms == null ? "—" : (Number(ms) / 1000).toFixed(2) + " 秒";
+  const lanes = Object.entries(timing.lanes || {}).sort(([, a], [, b]) =>
+    ((b.ready_wait_ms || 0) + (b.merge_wait_ms || 0)) -
+    ((a.ready_wait_ms || 0) + (a.merge_wait_ms || 0)));
+  return `<details><summary>编排耗时与等待 · ${lanes.length} 条泳道</summary>
+    <p>按累计等待时间排序。就绪等待从调度器发现可执行任务时开始，等待合并从泳道结束时开始。</p>
+    ${lanes.map(([id, t]) => `<div class="rc-row"><b>${escape(id)}</b><span>就绪等待 ${seconds(t.ready_wait_ms)} · 执行 ${seconds(t.duration_ms)} · 等待合并 ${seconds(t.merge_wait_ms)}</span></div>`).join("")}
+    <p>各阶段按已结束的调用累计。并发和嵌套阶段的时间有重叠。</p>
+    ${stages.map(([key, t]) => `<div class="rc-row"><b>${escape(names.get(key) || key)}</b><span>${escape(t.count)} 次 · 累计 ${seconds(t.total_ms)} · 最长 ${seconds(t.max_ms)}</span></div>`).join("")}
+  </details>`;
+}
+
 export function recoveryPanel({ execution: s, path }, api, refresh) {
   if (!s?.options?.recovery) return;
   const box = document.createElement("dialog");
@@ -179,9 +203,15 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   box.innerHTML = `<header><div><small>SE STUDIO　/　执行记录</small><h2>证据与接管</h2></div><button id="rc-close">关闭</button></header>
   <p>检查点　${escape(s.checkpoint_id)} · ${escape(s.status)}</p>
   ${metricsHtml}
+  ${timingHtml(s.timing)}
+  ${s.model_slots?.count ? `<p>模型并发峰值 ${escape(s.model_slots.peak)} / ${escape(s.model_slots.capacity)} · 累计排队 ${(s.model_slots.wait_ms / 1000).toFixed(2)} 秒</p>` : ""}
+  ${s.draft_stats?.started ? `<p>提前开发 ${escape(s.draft_stats.started)} 项 · 已复用 ${escape(s.draft_stats.reused)} 项 · 已丢弃 ${escape(s.draft_stats.discarded)} 项</p>` : ""}
+  ${s.review_stats ? '<p>代码审查共 ' + s.review_stats.total + ' 片，复用 ' + s.review_stats.hits + ' 片，重新审查 ' + s.review_stats.misses + ' 片。网络重试 ' + (s.execution_limits?.transport_retries || 0) + ' 次。</p>' : ''}
+  <button id="rc-origin">查看文件来源</button><section id="rc-audit"></section>
   ${s.budget_stop ? '<h3>预算暂停</h3><pre>' + pretty(s.budget_stop) + '</pre>' : ''}
   ${(s.regressions || []).map(m => '<p>已通过 ' + escape(m.id) + ' · ' + escape(m.required.length) + ' 项 · ' + escape(m.commit_sha) + '</p>').join('')}
   ${traceHtml}
+  ${supervisionHtml(s.supervision)}
   <h3>泳道与依赖</h3>
   ${(s.plan?.workstreams || [])
     .map((l) => {
@@ -210,6 +240,27 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
   box.onclose = () => box.remove();
   const find = (id) => box.querySelector("#rc-" + id);
   find("close").onclick = () => box.close();
+  find("origin").onclick = async () => {
+    const target = find("audit");
+    target.textContent = "正在核对工作区与写入记录…";
+    try {
+      const report = await api(path + "/file-provenance");
+      if (!report.available) {
+        target.textContent = "本次运行没有文件写入记录，无法追溯来源。";
+        return;
+      }
+      const names = { template:"模板", confirmed_contract:"已确认契约", generator:"代码生成", scaffold:"基座生成", independent_qa:"独立测试",
+        debug_agent:"调试修复", human:"人工编辑", worker:"隔离工作器", baseline:"冻结基线",
+        inherited:"继承", patch:"局部补丁", integration_repair:"集成修复",
+        unattributed:"来源未知", unreadable:"无法读取" };
+      target.innerHTML = "<p>主工作区 " + escape(report.commit?.slice(0, 10) || "尚未提交") +
+        (report.dirty ? " · 有未提交变更" : "") + " · 无法归属 " + report.unknown + " 项</p>" +
+        report.files.map(f => "<details><summary>" + escape(f.path) + " · " +
+          escape(names[f.source] || f.source) + "</summary><pre>" +
+          pretty({ current: f, history: report.writes.filter(w => w.path === f.path) }) +
+          "</pre></details>").join("");
+    } catch (err) { target.textContent = err.message; }
+  };
   async function submit(endpoint, payload) {
     for (const b of box.querySelectorAll("section button")) b.disabled = true;
     try {
@@ -231,6 +282,49 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
       `<h3>接管任务</h3><select aria-label="选择任务" id="rc-task">${tasks.map(({ l, t }, i) => `<option value="${i}">${escape(l.id + " · " + t.title)}</option>`).join("")}</select><div id="rc-slot"></div>`;
     const render = () => {
       const { l, t } = tasks[Number(find("task").value)];
+      const arb = events.filter(e => e.lane === l.id &&
+        ["arbitration_open", "arbitration_decision"].includes(e.kind)).at(-1);
+      if (arb && arb.action !== "recheck") {
+        const evidence = arb.evidence;
+        const slot = find("slot");
+        slot.innerHTML = "<h3>契约冲突</h3><p></p>";
+        slot.querySelector("p").textContent = [
+          l.id, "版本 " + evidence.version, JSON.stringify(evidence.condition),
+          evidence.contract_location + " 要求 " + evidence.contract_expected,
+          evidence.test_location + " 要求 " + evidence.test_expected,
+          "基线 " + arb.acceptance_digest, "源码 " + arb.revision,
+        ].join(" ｜ ");
+        if (arb.action === "request_baseline_revision") {
+          slot.append("已申请修订。请在关联的新运行中修订并确认基线。");
+          const create = document.createElement("button");
+          create.textContent = "创建关联运行";
+          create.onclick = async () => {
+            create.disabled = true;
+            try {
+              const child = await api(path + "/rerun-execution", {});
+              location.assign(location.pathname + "?run=" + encodeURIComponent(child.id));
+            } catch (error) {
+              create.disabled = false;
+              box.querySelector('[role="alert"]').textContent = error.message;
+            }
+          };
+          slot.append(create);
+          return;
+        }
+        const reason = document.createElement("textarea");
+        reason.placeholder = "填写裁决理由";
+        slot.append(reason);
+        for (const [action, label] of [["recheck","误报，重新验证"], ["request_baseline_revision","申请修订基线"]]) {
+          const btn = document.createElement("button");
+          btn.textContent = label;
+          btn.onclick = () => submit("arbitration-decision", {
+            action, reason: reason.value.trim(), task_id: t.id, lane: l.id,
+            acceptance_digest: arb.acceptance_digest, conflict_id: arb.conflict_id, revision: arb.revision,
+          });
+          slot.append(btn);
+        }
+        return;
+      }
       const files = t.files_diff || [];
       const review = events
         .filter((e) => e.lane === l.id && e.kind === "review")
@@ -243,6 +337,10 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
             e.revision === review.revision &&
             e.lane === l.id,
         );
+      const batch = [...new Set(tasks.map(({ l }) => l.id))]
+        .map(lane => events.filter(e => e.lane === lane && e.kind === "review").at(-1))
+        .filter(r => r?.outcome === "approval" && !events.some(e =>
+          e.kind === "decision" && e.lane === r.lane && e.revision === r.revision));
       const suggestions = suggestRecoveryNotes({ lane: l, task: t, events, execution: s });
       const suggestionHtml = suggestions.length
         ? `<div class="rc-suggestions">
@@ -316,6 +414,17 @@ export function recoveryPanel({ execution: s, path }, api, refresh) {
       };
       find("check").onclick = () =>
         submit("orchestration-hitl", { task_id: t.id, recheck: true });
+      if (pending && batch.length > 1) {
+        const btn = document.createElement("button");
+        btn.textContent = "批量审批 " + batch.length + " 个工作包";
+        btn.onclick = () => {
+          if (window.confirm("批准以下版本并复验？\n" + batch.map(r =>
+            r.lane + " " + r.revision.slice(0, 10) + " " + r.risks.join("；")).join("\n")))
+            submit("recovery-decision", { approved: true,
+              items: batch.map(({lane, revision}) => ({lane, revision})) });
+        };
+        find("slot").append(btn);
+      }
       if (pending)
         for (const id of ["yes", "deny"])
           find(id).onclick = () =>
@@ -341,6 +450,7 @@ export async function policyPanel(path, api, refresh) {
   const locked = Boolean(rulesResp.locked || (!flow.legacy && flow.locked));
   const mandatory = new Set(rulesResp.mandatory_ids || []);
   const search = ruleBook.web_search || { enabled: false, mode: "auto", max_keyword: 1, limit: 1 };
+  const records = search.enabled ? (await api(path + "/research").catch(() => ({}))).records || [] : [];
   const doc = ruleBook.structured;
   const filename = doc && doc.schema_version.split("/")[0]
     .replace(/[^a-zA-Z0-9_-]/g, "_").replace(/(?<!project)-rules$/, "-project-rules") + ".structured.json";
@@ -384,10 +494,13 @@ export async function policyPanel(path, api, refresh) {
       ${Object.entries(flow.engineering.coverage).map(([id, cases]) => `<p>${escape(id)} → ${cases.map(escape).join("、")}</p>`).join("")}
       <p>${flow.engineering.blockers.map(escape).join("；")}</p></section>` : ""}
     <p>强制验收 · 禁止空测试与跳过，全部冒烟场景必须通过${ruleBook.standard?.coverage_floor ? "，覆盖率至少 " + Number(ruleBook.standard.coverage_floor) + "%" : ""}。</p>
-    <details><summary>联网搜索 · 仅预留配置，当前关闭</summary>
-      <p>不会调用搜索服务或上传项目资料。检索资料不能改变已冻结的验收标准。</p>
+    <details><summary>联网搜索 · ${search.enabled ? "已开启" : "已关闭"}</summary>
+      <p>仅发送公共主题词，按阶段缓存。未配置全网服务时查询 MDN、npm 和 Stack Overflow。资料不改变验收标准。</p>
+      ${records.map(row => `<p>${escape(row.step)} · ${escape(row.topic)} · ${escape(row.status)}
+        ${row.results.filter(it => it.url.startsWith("https://")).map(it => `<br><a target="_blank" rel="noopener noreferrer" href="${escape(it.url)}">${escape(it.title)}</a>`).join("")}</p>`).join("")}
       <fieldset id="search-config" ${locked ? "disabled" : ""}>
-        <label>预设模式 <select name="mode">
+        <label><input type="checkbox" name="enabled" ${search.enabled ? "checked" : ""}>启用搜索</label>
+        <label>检索模式 <select name="mode">
           <option value="auto" ${search.mode === "auto" ? "selected" : ""}>自动判断</option>
           <option value="force" ${search.mode === "force" ? "selected" : ""}>强制搜索</option>
         </select></label>
@@ -563,6 +676,7 @@ export async function policyPanel(path, api, refresh) {
 
     const syncDraftFromDom = () => {
       const config = box.querySelector("#search-config");
+      search.enabled = config.querySelector('[name="enabled"]').checked;
       search.mode = config.querySelector('[name="mode"]').value;
       for (const key of ["max_keyword", "limit"]) search[key] = Number(config.querySelector('[name="' + key + '"]').value);
       for (const cb of box.querySelectorAll("[data-rule-enabled]")) {
@@ -693,4 +807,17 @@ export async function policyPanel(path, api, refresh) {
   box.onclose = () => box.remove();
   render();
   box.showModal();
+}
+
+export function supervisionHtml(supervision) {
+  if (!supervision?.events?.length) return "";
+  const labels = { proposed: "建议", applied: "已执行", rejected: "已丢弃" };
+  const modes = { shadow: "仅观察", bounded: "受限调度", off: "已关闭" };
+  return `<h3>全局监督 · ${escape(modes[supervision.mode] || "已关闭")}</h3>` +
+    supervision.events.map((e) => {
+      const title = [labels[e.kind], e.reason, e.affected_lanes?.join("、")].filter(Boolean).join(" · ");
+      const owner = e.owner_lane ? "关联泳道 " + e.owner_lane : "";
+      const order = e.dispatch ? "派发顺序 " + e.dispatch.join("、") : "";
+      return `<details><summary>${escape(title)}</summary><p>${escape([owner,order].filter(Boolean).join(" · "))}</p><pre>${pretty(e)}</pre></details>`;
+    }).join("");
 }

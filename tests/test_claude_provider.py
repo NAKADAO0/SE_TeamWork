@@ -18,7 +18,7 @@ def test_claude_routes(monkeypatch):
         assert chat_models._build(chat_models._route("agy"),None).name == "agy"
         assert chat_models._build(chat_models._route("environment"),None).name == "claude"
         client = HttpProvider.from_env()
-        with patch("subprocess.run") as run:
+        with patch("backend.app.planner.providers.supervised") as run:
             run.return_value = CompletedProcess([], 0, json.dumps({"result": "test"}))
             assert client.complete([{"role":"user","content":"request"}]) == "test"
             args = run.call_args.args[0]

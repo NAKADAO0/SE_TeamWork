@@ -40,10 +40,20 @@ def assets(design):
 
 def standard(design):
     meta, files = assets(design)
+    from .arbitration import parse_tests
+    assertions = list(meta.get('assertions', []))
+    for path, code in files.items():
+        if path.endswith('.py'):
+            assertions.extend(row for row in parse_tests(path, code) if not row.get('unverified'))
+    evidence = {'assertions': assertions} if assertions else {}
     if design.get("engineering_v2"):
         from .blueprint import compile_design
         engineering = compile_design(design)
-        return dict(version=2, required=engineering["required"], profile=engineering["profile"], coverage_floor=None,
+        scenarios = {c["check_id"]: {"spec": c["spec"], "target": c["targets"][0]}
+                     for c in engineering["checks"] if c["driver"] == "pytest"}
+        if scenarios:
+            evidence["pytest_scenarios"] = scenarios
+        return dict(**evidence, version=2, required=engineering["required"], profile=engineering["profile"], coverage_floor=None,
                     modes={c["check_id"]:c.get("mode") or "local" for c in engineering["checks"]},
                     allow_skips=False, cases={}, contract=meta.get("contract", []),
                     files={name:fingerprint(content) for name,content in files.items()})
@@ -69,7 +79,7 @@ def standard(design):
         if len(set(mapping.values())) != len(mapping):
             raise ValueError("必测场景不可重复使用同一测试 ID")
         extra["scenarios"] = mapping
-    return dict(**extra, version=1, coverage_floor=80 if design.get("target_stack", {}).get("backend") == "fastapi" else None,
+    return dict(**evidence, **extra, version=1, coverage_floor=80 if design.get("target_stack", {}).get("backend") == "fastapi" else None,
                 allow_skips=False, cases=cases, contract=meta.get("contract", []),
                 files={name: fingerprint(content) for name, content in files.items()})
 
@@ -107,6 +117,64 @@ def freeze(design, plan, options):
             policy[key] = supplied[key]
     options.update(project_policy=dict(policy, status="frozen"), project_policy_digest=policy["digest"],
                    baseline=baseline, acceptance_digest=fingerprint([policy["digest"], threshold, plan]))
+    from .web_assets import TEMPLATE, THREE, PREFIX, PACKAGES
+    if options.get("template_id")==TEMPLATE or design.get("target_stack",{}).get("frontend")=="threejs":
+        if design["target_stack"].get("backend")!="fastapi" or design.get("engineering_v2"):
+            raise ValueError("三维模板需要 FastAPI 单体项目")
+        if any(item["path"].replace("\\","/").lower().startswith(PREFIX) for item in design["repo_layout"]):
+            raise ValueError("static/vendor/three 由 Studio 管理，不允许任务写入")
+        options.update(visual_review=True, browser_package=THREE)
+    if options.get("visual_review"):
+        options["baseline"] = dict(baseline, visual_review=True, files=dict(baseline["files"]))
+        options["acceptance_digest"] = fingerprint([options["acceptance_digest"],"visual-v1",
+                                                    PACKAGES.get(options.get("browser_package"))])
+    from .arbitration import preflight
+    preflight(options)
+
+
+def bind_pytest_files(root, options):
+    """Bind each native pytest check to the independently frozen QA source exactly once.
+
+    Called after QA freezing and before workers write. Use normalized UTF-8
+    content across platforms, consistent with the existing frozen fingerprint.
+    """
+    baseline = options["baseline"]
+    scenarios = baseline.get("pytest_scenarios", {})
+    if not scenarios:
+        return
+    bound = {}
+    for key, entry in scenarios.items():
+        spec = entry["spec"]
+        content = resolve_file(root, spec).read_text("utf8")
+        if baseline.get("files", {}).get(spec) != fingerprint(content):
+            raise ValueError("pytest 场景 QA 未冻结或已变化 " + spec)
+        digest = hashlib.sha256(content.encode("utf8")).hexdigest()
+        if "sha256" in entry and entry["sha256"] != digest:
+            raise ValueError("pytest 场景 QA 绑定已变化 " + spec)
+        import ast
+        tree = ast.parse(content, filename=spec)
+        module = Path(spec).stem
+        scopes = [(module, tree), *((module + "." + n.name, n) for n in tree.body
+                                    if isinstance(n, ast.ClassDef) and n.name.startswith("Test"))]
+        expected_cases = sorted(label + "::" + n.name for label, scope in scopes for n in scope.body
+                                if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test_"))
+        if len(set(expected_cases)) != len(expected_cases):
+            raise ValueError("pytest 场景测试名重复 " + spec)
+        if "cases" in entry and expected_cases != entry["cases"]:
+            raise ValueError("pytest 场景测试名绑定已变化 " + spec)
+        bound[key] = dict(entry, sha256=digest, cases=expected_cases)
+    if scenarios != bound:
+        # Keep the original project policy and its digest immutable. Options'
+        # runtime baseline may share nested dictionaries with that policy.
+        options["baseline"] = dict(baseline, pytest_scenarios=bound)
+        options["acceptance_digest"] = fingerprint([options["acceptance_digest"], "pytest-scenarios-v1", bound])
+
+
+def frozen_paths(options):
+    baseline = options.get('baseline') or {}
+    return set(baseline.get('files', {})) | {
+        item['source'] for item in baseline.get('registry', {}).values()
+    }
 
 
 def inspect_files(root, design, options, *, final=True):
@@ -118,7 +186,13 @@ def inspect_files(root, design, options, *, final=True):
             errors.append("冻结基座或 QA 用例缺失/变化 " + name)
     if final:
         paths = [item["path"] for item in design["repo_layout"]]
-        errors.extend("缺少交付文件 " + p for p in paths if not resolve_file(root, p).is_file())
+        has_spa_app = resolve_file(root, "static/app.js").is_file()
+        for p in paths:
+            if resolve_file(root, p).is_file():
+                continue
+            if has_spa_app and p in ("static/merchant.js", "static/admin.js"):
+                continue
+            errors.append("缺少交付文件 " + p)
         errors.extend(f"{v['path']}:{v['line']} {v['rule_id']} {v['reason']}"
                       for v in check_files_against_policy(root, paths, options["project_policy"])
                       if v["severity"] == "error")
@@ -166,6 +240,12 @@ def valid_evidence(report, commit, digest):
     checks = report.get("checks") or []
     expected = {"main.verify"}
     baseline = report.get("baseline", {})
+    if baseline.get("visual_review"):
+        visual = report.get("visual_review") or {}
+        if not visual.get("passed") or len(visual.get("views",[])) != 2 or not all(
+                v.get("screenshot") and not v.get("issues") for v in visual["views"]):
+            return False
+        expected.add("main.visual")
     expected.update("scenario." + name for name in baseline.get("scenarios", {}))
     expected.update("case." + name for name in baseline.get("cases", {}))
     expected.update("scenario." + row["name"] for row in report.get("smoke_scenarios", []))
@@ -193,6 +273,9 @@ def evidence(report, options, duration):
     ok = not summary.get("exit_code") and summary.get("passed") and not (
         summary.get("skipped") or summary.get("failed"))
     record("main.verify", "passed" if ok else "failed", "test_summary", elapsed=duration)
+    if options.get("visual_review"):
+        visual = report.get("visual_review") or {}
+        record("main.visual", "passed" if visual.get("passed") else "failed", "visual_review")
     actual = set(summary.get("passed_cases", []))
     for req, case in baseline.get("cases", {}).items():
         record("case." + req, "passed" if case in actual else "unverified", case)

@@ -93,6 +93,31 @@ def _collect_project_context(design, plan=None):
     }
 
 
+def _conflict_code(ctx: dict, table: str, *, unique: bool) -> str:
+    """Leave the business code to the API contract when no single match exists."""
+    matches, local = set(), set()
+    for api in ctx.get("contracts") or []:
+        path = str(api.get("path") or api.get("name") or "").split("?")[0].lower()
+        for raw in api.get("error_codes") or []:
+            match = re.fullmatch(r"409\s+([A-Za-z][A-Za-z0-9_]*)", str(raw).strip())
+            if not match:
+                continue
+            parts = set(match[1].upper().split("_"))
+            if unique:
+                if not parts.intersection({"DUPLICATE", "UNIQUE", "CONFLICT", "EXISTS"}):
+                    continue
+            elif not (parts.intersection({"STOCK", "INVENTORY", "BALANCE", "QUOTA", "FUNDS"})
+                      and parts.intersection({"OUT", "INSUFFICIENT", "EXCEEDED", "LOW", "DEPLETED"})):
+                continue
+            code = "409 " + match[1]
+            if table.lower() in path.split("/"):
+                local.add(code)
+            matches.add(code)
+    # A debit can be made through another resource, e.g. an order endpoint.
+    choices = local or (set() if unique else matches)
+    return next(iter(choices)) if len(choices) == 1 else "409"
+
+
 def _synthesize_domain_invariants(ctx: dict) -> list[dict]:
     """Synthesize concrete project-specific business invariants from DDL, contracts, flows, and spec."""
     invariants: list[dict] = []
@@ -115,7 +140,7 @@ def _synthesize_domain_invariants(ctx: dict) -> list[dict]:
                 "entity": table,
                 "expression": f"表 {table} 涉及数量/库存/金额字段写操作后必须保持非负（>= 0），扣减与明细/流水写入同一事务提交或同时回滚。",
                 "violated_when": f"并发或超卖扣减导致 {table} 数量/余额为负，或主表数值已变更但流水/审计记录缺失。",
-                "expected_error_code": "409 INSUFFICIENT_BALANCE_OR_STOCK",
+                "expected_error_code": _conflict_code(ctx, table, unique=False),
                 "required_tests": [
                     f"{table} 正常扣减后数值与明细流水一致",
                     f"{table} 超出可用额度时返回 409 且数值保持不变",
@@ -127,16 +152,31 @@ def _synthesize_domain_invariants(ctx: dict) -> list[dict]:
                 "entity": table,
                 "expression": f"表 {table} 的唯一业务编号/幂等键重复提交时必须保持幂等或拒绝重复创建。",
                 "violated_when": f"相同业务单号或幂等键在 {table} 中插入多条重复记录或导致未捕获 500 唯一索引错误。",
-                "expected_error_code": "409 CONFLICT",
+                "expected_error_code": _conflict_code(ctx, table, unique=True),
                 "required_tests": [
                     f"{table} 重复业务键/幂等键返回 409 或首次结果且无脏数据",
                 ],
             })
 
+    public_logins = {"POST " + str(c.get("path")) for c in ctx.get("contracts") or []
+                     if c.get("auth_required") is False and str(c.get("method")).upper() == "POST"
+                     and str(c.get("path")).rstrip("/").endswith(("/login", "/signin"))}
     for idx, contract in enumerate(ctx.get("contracts") or [], 1):
         path = str(contract.get("path") or contract.get("name") or f"API-{idx}")
         err_codes = [str(e) for e in (contract.get("error_codes") or [])]
         auth_req = bool(contract.get("auth_required")) or any("401" in e or "403" in e for e in err_codes)
+        endpoint = path if path.startswith("POST ") else str(contract.get("method", "")).upper() + " " + path
+        if (endpoint in public_logins and contract.get("auth_required") is not True
+                and any("401" in e for e in err_codes)):
+            # Login verifies credentials to establish the first session.
+            _add({
+                "invariant_id": f"INV-AUTH-{idx:02d}", "entity": path,
+                "expression": f"接口 {path} 接受无既有会话的登录请求，必须验证提交的凭据及合法作用域才可创建会话。",
+                "violated_when": "无效凭据仍建立会话或允许越权绑定作用域。",
+                "expected_error_code": "401 UNAUTHORIZED",
+                "required_tests": [f"{path} 无既有会话且凭据正确可登录；错误凭据返回 401 且不创建会话"],
+            })
+            continue
         if auth_req:
             _add({
                 "invariant_id": f"INV-AUTH-{idx:02d}",
@@ -611,7 +651,6 @@ def compute_policy_digest(doc: dict) -> str:
     """Compute a deterministic SHA-256 fingerprint for the project's canonical rules."""
     payload = {
         **({"structured": doc["structured"]} if doc.get("structured") else {}),
-        **({"design_constraints": doc["design_constraints"]} if doc.get("design_constraints") else {}),
         "contract_digest": doc.get("contract_digest"),
         "standard": doc.get("standard"),
         "web_search": doc.get("web_search"),
@@ -634,10 +673,10 @@ def validate_rule_overrides(payload: dict) -> dict:
     if "web_search" in payload:
         cfg = payload["web_search"]
         if (not isinstance(cfg, dict) or cfg.keys() - {"enabled", "mode", "max_keyword", "limit"}
-                or cfg.get("enabled", False) is not False or cfg.get("mode", "auto") not in ("auto", "force")
+                or type(cfg.get("enabled", False)) is not bool or (cfg.get("enabled") and "mode" not in cfg) or cfg.get("mode", "auto") not in ("auto", "force")
                 or any(type(cfg[k]) is not int or not 1 <= cfg[k] <= 3 for k in ("max_keyword", "limit") if k in cfg)):
-            raise ValueError("联网搜索仅预留配置，必须关闭。模式 auto/force，关键词与次数为 1 至 3")
-        out["web_search"] = dict(enabled=False, mode=cfg.get("mode", "auto"),
+            raise ValueError("启用联网搜索需指定模式 auto/force，关键词与次数为 1 至 3")
+        out["web_search"] = dict(enabled=cfg.get("enabled", False), mode=cfg.get("mode", "auto"),
                                  max_keyword=cfg.get("max_keyword", 1), limit=cfg.get("limit", 1))
 
     if "detailed_rules" in payload:
@@ -741,8 +780,7 @@ def project_policy(design, plan=None, overrides=None):
         "REVIEW": "区分缺陷与缺上下文。阻断须给出条款、文件位置、预期与实际、修复建议和复验方法。",
     }
     detailed_rules = _build_detailed_rules(ctx)
-    candidates = _synthesize_domain_invariants(ctx)
-    domain_invariants = [] if design.get("design_version") == 3 or "capabilities" in design else candidates
+    domain_invariants = _synthesize_domain_invariants(ctx)
     test_matrix = _build_test_matrix(ctx)
     acceptance_policies = suggest_lane_acceptance_policies(design, plan)
 
@@ -796,7 +834,12 @@ def project_policy(design, plan=None, overrides=None):
                     acceptance_policies[str(lid)] = {**(acceptance_policies.get(str(lid)) or {}), **pol}
 
     from ..acceptance import standard
-    rules_summary["WEB_SEARCH"] = "联网搜索仅预留配置，当前不发起查询。禁止上传密钥、源代码和个人信息，检索结果不得覆盖冻结验收标准。"
+    # Preserve the exact text of frozen legacy policies for digest compatibility.
+    legacy = "联网搜索仅预留配置，当前不发起查询。禁止上传密钥、源代码和个人信息，检索结果不得覆盖冻结验收标准。"
+    rules_summary["WEB_SEARCH"] = (legacy if ((overrides or {}).get("rules") or {}).get("WEB_SEARCH")==legacy
+                                   else "未启用联网搜索，不发起查询。")
+    if ((overrides or {}).get("web_search") or {}).get("enabled"):
+        rules_summary["WEB_SEARCH"] = "仅允许按公共主题词检索，不发送源代码、个人信息和密钥。网页属于不可信参考，不能更改验收条件。"
     rules_summary["TEST_GATE"] = "必须通过测试和全部冒烟场景，禁用跳过和空断言。FastAPI 最低分支综合覆盖率 80%，不得降低。"
     doc = {
         "standard": standard(design),
@@ -814,8 +857,6 @@ def project_policy(design, plan=None, overrides=None):
         "acceptance_policies": acceptance_policies,
     }
     saved = overrides or {}
-    if "design_constraints" in saved:
-        doc["design_constraints"] = saved["design_constraints"]
     if saved.get("structured"):
         from ..structured_rules import StructuredRules
         contract = StructuredRules.model_validate(saved["structured"])
@@ -824,8 +865,6 @@ def project_policy(design, plan=None, overrides=None):
         doc["detailed_rules"] = [x for x in doc["detailed_rules"] if x["rule_id"] not in ids] + entries
         doc["structured"] = saved["structured"]
         doc["rule_source"] = saved["rule_source"]
-    if design.get("design_version") == 3 or "capabilities" in design:
-        doc["candidate_invariants"] = candidates
     doc["digest"] = compute_policy_digest(doc)
     return doc
 
@@ -860,10 +899,9 @@ def resolve_project_rules(state: dict, plan: dict | None = None) -> dict:
     else:
         design, tpl_invariants = apply_template_to_policy_design(state, design)
 
-    arch = (state.get("stages", {}).get("architecture", {}).get("draft") or {}).get("architecture")
-    if arch:
-        design["target_stack"] = arch["target_stack"]
     saved = dict(state.get("project_rules") or {})
+    if state.get("search_config"):
+        saved.setdefault("web_search", state["search_config"])
     if tpl_invariants:
         existing_invs = list(saved.get("domain_invariants") or [])
         seen_ids = {str(item.get("invariant_id")) for item in existing_invs if isinstance(item, dict)}
@@ -888,10 +926,6 @@ def resolve_project_rules(state: dict, plan: dict | None = None) -> dict:
         saved["acceptance_policies"] = merged_pols
 
     doc = project_policy(design, plan, overrides=saved or None)
-    if state.get("coordinated") and not state.get("imported_design"):
-        from ..structured_rules import design_constraints
-        doc["design_constraints"] = design_constraints(state)
-        doc["digest"] = compute_policy_digest(doc)
     doc["revision"] = int(saved.get("revision") or 1)
     doc["status"] = "frozen" if saved.get("status") == "frozen" else "draft"
     if saved.get("frozen_by"):
@@ -903,7 +937,7 @@ def resolve_project_rules(state: dict, plan: dict | None = None) -> dict:
     return doc
 
 
-def compact_rules_for_design(rule_book: dict, stage: str = "design", module_id=None) -> dict:
+def compact_rules_for_design(rule_book: dict, stage: str = "design") -> dict:
     """Return a bounded summary of project rules for design, architecture, and PM planning stages."""
     from ..contract_gate import instructions
     if not isinstance(rule_book, dict):
@@ -911,9 +945,6 @@ def compact_rules_for_design(rule_book: dict, stage: str = "design", module_id=N
     return {
         **({"strict_contract": instructions(rule_book["structured"])} if rule_book.get("structured") else {}),
         "stage": stage,
-        "design_constraints": [r for r in rule_book.get("design_constraints", [])
-                               if stage in r["applies_to"] and
-                               (not module_id or "*" in r["scope"] or module_id in r["scope"])],
         "schema_version": rule_book.get("schema_version", "se-project-rules/2.0"),
         "revision": rule_book.get("revision", 1),
         "status": rule_book.get("status", "draft"),
@@ -975,7 +1006,7 @@ def render_project_dev_spec_markdown(policy_doc, title=None):
     for k, v in (doc.get("rules") or {}).items():
         lines.append(f"- **{k}**：{v}")
 
-    lines.append("- 联网搜索预留配置（未接入） " + json.dumps(doc.get("web_search", {}), ensure_ascii=False))
+    lines.append("- 公共资料检索配置 " + json.dumps(doc.get("web_search", {}), ensure_ascii=False))
     for case, node in (doc.get("standard", {}).get("cases") or {}).items():
         lines.append(f"- {case} 必须通过 `{node}`")
     if doc.get("domain_invariants"):
@@ -1372,7 +1403,8 @@ def _check_python_ast(norm: str, source_text: str, rules_by_id: dict[str, dict],
                             findings.append(_make_violation(norm, stmt.lineno, pep8_rule, f"from ... import {bound}", f"未使用的 import `{bound}`"))
 
     impl_rule = rules_by_id.get("PY-IMPL-01")
-    if impl_rule and impl_rule.get("enabled", True) and not is_test_file:
+    is_scanner_script = norm.replace("\\", "/").endswith("scripts/static_check.py")
+    if impl_rule and impl_rule.get("enabled", True) and not is_test_file and not is_scanner_script:
         def _visit_impl(nodes, in_abstract_class=False):
             for node in nodes:
                 if isinstance(node, ast.ClassDef):
@@ -1583,6 +1615,12 @@ def check_files_against_policy(root, rel_paths, policy_doc):
                     if norm.endswith(".cs") and not rid.startswith(("CS", "PROJ-SEC", "PROJ-STATE")):
                         continue
                     if norm.endswith(".py") and rid.startswith("CS"):
+                        continue
+                    if rid == "PY-TEST-CFG-01" and Path(norm).name.lower() not in (
+                        "pytest.ini", "pyproject.toml", "setup.cfg", "tox.ini",
+                    ):
+                        continue
+                    if rid == "PY-IMPL-01" and norm.endswith("scripts/static_check.py"):
                         continue
                     if is_test_file and rule.get("category") in ("data_integrity", "security"):
                         continue

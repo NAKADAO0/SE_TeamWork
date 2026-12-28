@@ -8,9 +8,10 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from urllib.parse import urlsplit
 
+from . import research
 from ..app.planner.providers import (
-    PLAN_OUTPUT_TOKENS, HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, OfflineProvider, ReplayProvider,
-    resolve_opencode_bin, resolve_agy_bin, chat_factory, output_policy,
+    HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, CodexProvider, resolve_codex_bin, OfflineProvider, ReplayProvider,
+    resolve_opencode_bin, resolve_agy_bin, chat_factory,
 )
 from ..app.planner.models import ProviderError
 from ..workflow import transaction
@@ -32,6 +33,8 @@ def _catalog():
 
 def profiles():
     choices = set(_catalog()) - {'environment'}
+    if resolve_codex_bin():
+        choices.add("codex")
     if resolve_claude_bin():
         choices.add("claude")
     if resolve_agy_bin():
@@ -40,10 +43,16 @@ def profiles():
 
 
 def _route(profile, selector=''):
-    if profile == 'environment' or (profile in ('agy', 'claude') and profile not in _catalog()):
+    if profile == 'environment' or (profile in ('agy', 'claude', 'codex') and profile not in _catalog()):
         env_provider = os.getenv('LLM_PROVIDER', '').strip().lower() if profile == 'environment' else profile
         native = env_provider in ('opencode', 'agy')
-        if env_provider in ('claude', 'claude-code'):
+        if env_provider == 'codex':
+            item = dict(executor='native', model=os.getenv('CODEX_MODEL') or '', endpoint='',
+                        binary=os.getenv('CODEX_BIN') or 'codex',
+                        isolated=os.getenv('WF_CHAT_NATIVE_ISOLATED', '1') == '1',
+                        timeout=int(os.getenv('CODEX_TIMEOUT') or 480),
+                        max_tokens=int(os.getenv('PM_MAX_TOKENS') or 8192))
+        elif env_provider in ('claude', 'claude-code'):
             item = dict(executor='native', model=os.getenv('CLAUDE_MODEL') or '', endpoint='',
                         binary=os.getenv('CLAUDE_BIN') or 'claude',
                         isolated=os.getenv('WF_CHAT_NATIVE_ISOLATED', '1') == '1',
@@ -156,10 +165,13 @@ def summary(store, rid):
 def scope(store, rid):
     config = ledger.load(store, rid)
     token = _active.set((store, rid, config) if config else None)
-    factory = chat_factory.set(provider if config else None)
+    enabled = research.settings(store,rid)
+    search_token = research.current.set(enabled)
+    factory = chat_factory.set(provider if config or enabled else None)
     try:
         yield
     finally:
+        research.current.reset(search_token)
         chat_factory.reset(factory)
         _active.reset(token)
 
@@ -188,6 +200,12 @@ def _is_agy_binary(binary: str) -> bool:
 def _build(route, factory):
     if route['executor'] == 'native':
         binary = route.get('binary', '')
+        if os.path.basename(binary).lower() in ('codex', 'codex.exe', 'codex.cmd') or (
+                os.getenv('CODEX_BIN') and binary == os.getenv('CODEX_BIN')):
+            executable = resolve_codex_bin(binary)
+            if not route['isolated'] or not executable:
+                raise Blocked('profile_unavailable')
+            return CodexProvider(route['model'], executable, route['timeout'], os.getenv('CODEX_EFFORT', 'low'))
         if os.path.basename(binary).lower() in ('claude', 'claude.exe', 'claude.cmd') or (
                 os.getenv('CLAUDE_BIN') and binary == os.getenv('CLAUDE_BIN')):
             executable = resolve_claude_bin(binary)
@@ -213,36 +231,26 @@ def _build(route, factory):
 
 
 def provider(node, injected=None, *, selector='', factory=None, repair=False):
+    from .execution_limits import active, Resilient
+    from . import model_slots
+    if isinstance(injected, (Resilient, model_slots.Client)):
+        return injected
+    backend = _provider(node, injected, selector, factory, repair)
+    if research.current.get() and not isinstance(backend, (Metered, OfflineProvider, ReplayProvider, research.Enriched)):
+        backend = research.Enriched(backend, "repair" if repair else node)
+    limits = active.get()
+    if limits:
+        return Resilient(backend, limits, node)
+    return model_slots.Client(backend, node) if model_slots.active.get() else backend
+
+
+def _provider(node, injected, selector, factory, repair):
     context = _active.get()
     if not context:
         return injected or (factory or HttpProvider.from_env)()
     if isinstance(injected, (OfflineProvider, ReplayProvider, Metered)):
         return injected
     return Metered(context, node, selector, injected, factory, repair)
-
-
-def _explicit_limit(route):
-    # Explicit model limits are hard caps. Only the implicit default can grow.
-    if route["profile"] == "environment":
-        explicit = os.getenv("PM_MAX_TOKENS")
-    else:
-        explicit = _catalog().get(route["profile"], {}).get("max_tokens")
-    return bool(explicit)
-
-
-def output_ceiling(route):
-    return route["max_tokens"] if _explicit_limit(route) else 32768
-
-
-def design_output_limit(provider):
-    """Apply the design default only to this request, including its ledger reservation."""
-    if isinstance(provider, Metered):
-        route = _resolve(provider.config, provider.node, provider.selector)
-        if not _explicit_limit(route):
-            provider.request_limit = 16384
-            provider.max_tokens = provider.request_limit
-    elif isinstance(provider, HttpProvider) and not os.getenv("PM_MAX_TOKENS"):
-        provider.max_tokens = min(16384, provider.output_ceiling)
 
 
 class Metered:
@@ -253,37 +261,31 @@ class Metered:
         if self.window:
             injected = self.window.provider
         route = _resolve(self.config, node, selector)
-        if isinstance(injected, (HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider)):
+        if isinstance(injected, (HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, CodexProvider)):
             injected = None
         self.backend = injected or _build(route, factory)
         self.name = getattr(self.backend, 'name', 'live_llm')
         self.model = route['model']
-        self.request_limit = (PLAN_OUTPUT_TOKENS if node == "plan" and not _explicit_limit(route)
-                              else route["max_tokens"])
-        self.max_tokens = self.request_limit
+        self.max_tokens = route['max_tokens']
         self.last_usage = None
         self.repair = repair or node == 'repair'
 
     def complete(self, messages, **kwargs):
+        messages = research.augment(messages, 'repair' if self.repair else self.node)
         route = _resolve(self.config, self.node, self.selector)
         budget = self.config['budget']
         prices = route['prices']
         priced = 'cost' in budget or budget.get('strict_cost')
         if priced and (route['executor'] != 'managed' or not {'input','output','version'} <= prices.keys()):
             raise Blocked('blocked_budget', self.node, 'unbounded_cost')
-        policy = output_policy.get() if isinstance(self.backend, HttpProvider) else None
-        text = json.dumps(policy.prompt(messages) if policy else messages, ensure_ascii=False)
+        text = json.dumps(messages, ensure_ascii=False)
         upper = len(text.encode()) + 16 * len(messages)
-        output = min(self.max_tokens, self.request_limit)
+        output = min(self.max_tokens, route['max_tokens'])
         timeout = route['timeout']
         if isinstance(self.backend, HttpProvider):
-            ceiling = output_ceiling(route)
-            self.backend.output_ceiling = ceiling
-            if policy:
-                output = policy.limit(output, ceiling)
             self.backend.max_tokens = output
             kwargs.setdefault('json_object', True)
-        elif isinstance(self.backend, (OpenCodeProvider, AgyProvider, ClaudeCodeProvider)):
+        elif isinstance(self.backend, (OpenCodeProvider, AgyProvider, ClaudeCodeProvider, CodexProvider)):
             kwargs.pop('json_object', None)
         if self.window:
             self.window.reserve('calls')

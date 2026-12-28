@@ -291,6 +291,15 @@ def test_rerun_execution_clones_clean_version_and_confirms_plan(tmp_path):
             orig = storage.read(store, rid)
             assert orig['plan_ref'] == dict(plan_id='orig-plan', revision=1)
             assert orig['project_rules']['status'] == 'frozen'
+            from backend.studio import recovery
+            recovery.record(engine,rid,'WP1','arbitration_decision','v1',
+                            dict(action='request_baseline_revision',conflict_id='c1',
+                                 acceptance_digest='old',reason='revise status'))
+            revised = client.post(f'/runs/{rid}/rerun-execution', json={}).json()
+            assert revised['baseline_revision']['conflicts'] == ['c1']
+            assert revised['project_rules']['status']=='draft'
+            assert revised['rerun_from']==rid
+            assert storage.read(store,rid)['project_rules']==orig['project_rules']
     finally:
         engine.close()
 
@@ -352,15 +361,15 @@ def test_rewind_to_design_end_and_execution_start(tmp_path):
             c1 = r1.json()
             assert c1['version'] == 1
             assert c1['project_id'] == rid
-            assert c1['stage'] == 'planning'
+            assert c1['stage'] == 'architecture'
             assert c1['status'] == 'ready'
             assert c1['plan_ref'] is None
             assert c1['execution'] is None
             assert c1['rewind_from'] == rid
             assert c1['rewind_target'] == 'design_end'
-            assert c1['stages']['architecture']['confirmed']
+            assert 'architecture' not in c1['stages']
             assert 'requirements' in c1['stages'] and 'product' in c1['stages']
-            assert [a['stage_id'] for a in c1['artifacts']] == ['requirements', 'product', 'architecture']
+            assert [a['stage_id'] for a in c1['artifacts']] == ['requirements', 'product']
             assert c1['detailed_design'] == design
             assert 'project_rules' not in c1
             assert c1['project_template']['status'] == 'draft'

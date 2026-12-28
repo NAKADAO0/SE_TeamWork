@@ -1,8 +1,9 @@
-import { repairPending } from "../shared/review.js";
 import { escapeHtml as h } from "../shared/dom.js";
+import { questionMarkup } from "../studio/content.js";
 import { icon } from "./icons.js";
 import { fileCard } from "./artifacts.js";
-import { phases, phaseOf, stages, stageOf, pendingNotes, approvable } from "./workflow.js";
+import { designStageCard, designConfirmationCard, workspaceEvidence } from "./design.js";
+import { phasesFor, phaseOf, stagesFor, stageOf, pendingNotes, approvable } from "./workflow.js";
 
 const roleIcons = {
   coordinator: "graph",
@@ -40,7 +41,7 @@ const link = (url, label) => `<a class="secondary" href="${h(url)}" download>${i
 export function rewindTargetForPhase(phaseIndex, data) {
   const run = data?.run;
   const execution = data?.execution;
-  if (!run || execution?.status === "running" || run.status === "running") return null;
+  if (!run || run.design_flow === "v3" || execution?.status === "running" || run.status === "running") return null;
   if (
     phaseIndex === 0 &&
     run.detailed_design &&
@@ -53,7 +54,7 @@ export function rewindTargetForPhase(phaseIndex, data) {
     return {
       target: "design_end",
       title: "回退到「需求与设计」结束节点",
-      desc: "保留当前版本的全部历史记录，克隆出新版本回到详细设计完成节点（可直接修改详细设计、调整项目规则与模板，再重新进入任务编排）。",
+      desc: "保留当前版本的全部历史记录，克隆出新版本回到详细设计完成节点（可直接修改详细设计、调整项目规则与模板，再重新进入架构圆桌与编排）。",
       toast: "已回退到需求与设计结束节点",
     };
   }
@@ -69,8 +70,8 @@ export function rewindTargetForPhase(phaseIndex, data) {
 }
 
 export function steps(data) {
-  const n = phaseOf(stageOf(data.run, data.execution));
-  return phases
+  const n = phaseOf(stageOf(data.run, data.execution), data.run);
+  return phasesFor(data.run)
     .map((p, i) => {
       const rw = rewindTargetForPhase(i, data);
       const attrs = rw
@@ -112,7 +113,7 @@ function statement(e, speakers) {
   return agent(
     role,
     (e.role?.name || "架构 Agent") + (prefix ? " · " + prefix : ""),
-    `<p>${h(o.summary)}</p>${topics}${more ? `<details data-key="${h(e.id)}"><summary>查看发言详情</summary>${more}</details>` : ""}`,
+    `<p>${h(o.summary || o.architecture?.summary || o.draft?.summary || "")}</p>${topics}${more ? `<details data-key="${h(e.id)}"><summary>查看发言详情</summary>${more}</details>` : ""}`,
     e.ended_at,
   );
 }
@@ -122,21 +123,7 @@ function history(run, stage, info, active) {
   const speakers = new Map(calls.map((e) => [e.key, e.role?.name]));
   const events = [];
   for (const e of calls) {
-    if (stage === "detailed_design") {
-      const title = { domain: "逻辑数据模型与状态机", interactions: "HTTP API 与核心业务流程",
-        design_repair: "定向返修", data_model: "逻辑数据模型", states: "状态机",
-        contracts: "公共接口契约", flows: "核心业务流程", design_check: "独立一致性评审" }[e.node_id];
-      if (title) {
-        const notes = e.node_id === "design_check" ? [
-          ...(e.output?.blockers || []).map(issue => "阻塞 · " + issue.message),
-          ...(e.output?.warnings || []).map(message => "建议 · " + message),
-        ] : [];
-        const more = notes.length ? `<details data-key="${h(e.id)}"><summary>查看评审记录</summary>${notes.map(t => `<p>${h(t)}</p>`).join("")}</details>` : "";
-        const status = e.output?.summary || (e.output?.split ? "超出输出上限，拆分生成" : "已生成");
-        events.push({ date: e.ended_at, html: agent(e.role?.id, e.role?.name, `<p>${title} · ${h(status)}</p>${more}`) });
-      }
-    }
-    if (!["collaborate", "review", "generate", "architecture_initial"].includes(e.node_id) || !e.output) continue;
+    if (!["collaborate", "review", "generate"].includes(e.node_id) || !e.output) continue;
     if (e.node_id === "generate" && stage !== "input") continue;
     events.push({ date: e.ended_at, html: statement(e, speakers) });
   }
@@ -166,33 +153,31 @@ function history(run, stage, info, active) {
       .join("")
   );
 }
-function issues(info) {
-  const requests = info.coordinator_questions ?? (info.draft?.decision_requests || []).filter(q => info.questions?.includes(q.question));
-  const reviewIssues = info.review?.issues || [];
-  if (!info.coordinator_questions) for (const issue of reviewIssues.filter(i => i.requires_user && i.question)) {
-    if (!requests.some(q => q.question === issue.question)) requests.push(issue);
-  }
+export function scopedQuestions(run, info) {
+  if (run.design_flow !== "v3" || run.status !== "needs_input" || run.stage === "input" || (info.budget && info.budget.used >= info.budget.limit)) return "";
+  const latest = run.stage === "requirements" && (run.artifacts || []).findLast(a => a.stage_id === "requirements" && !a.superseded);
+  const handoff = latest?.requirements_handoff;
+  return questionMarkup(info, handoff?.open_issues?.some(q=>q.owner === "decision") ? handoff : null);
+}
+
+function issues(info, run) {
+  const scoped = scopedQuestions(run, info);
+  if (scoped) return scoped;
+  const requests = [...(info.draft?.decision_requests || [])];
   const list = [
     ...new Set([
       ...(info.questions || []),
       ...(info.review?.issues || [])
-        .filter((i) => i.requires_user)
-        .map((i) => i.question || `请确认应采用什么规则？审查意见：${i.message}`),
+        .filter((i) => i.requires_user || i.severity === "blocking")
+        .map((i) => i.question || i.message),
     ]),
   ];
-  if (!info.coordinator_questions && info.draft?.clarification) requests.push(info.draft.clarification);
+  if (info.draft?.clarification) requests.push(info.draft.clarification);
   const blocks = requests.map(
-    (q, qi) => `<div data-q-card="${qi}"><b>${h(q.question)}</b><p>${h([q.new_conflict, q.recommendation, q.impact].filter(Boolean).join("\n"))}</p>
+    (q, qi) => `<div data-q-card="${qi}"><b>${h(q.question)}</b><p>${h([q.recommendation, q.impact].filter(Boolean).join("\n"))}</p>
       ${(q.options || []).map((o) => `<button type="button" data-q-index="${qi}" data-q-title="${h(q.question)}" data-opt-label="${h(o.label)}" data-answer="${h(q.question + " " + o.label)}" title="${h(o.description)}">${h(o.label)}</button>`).join("")}</div>`,
   );
-  if (!info.coordinator_questions) for (const q of list) if (!requests.some((r) => r.question === q)) blocks.push(`<div>${h(q)}</div>`);
-  if (info.coordinator_questions?.length)
-    blocks.unshift("<b>协调 Agent · 需要你决定</b><p>只需回答你关心的问题，提交后其余由团队决定并说明理由。</p>");
-  if (info.team_decisions?.length)
-    blocks.push(`<details><summary>团队决定与理由</summary>${info.team_decisions.map(d => `<p>${h(d.question)} ${h(d.choice)} · ${h(d.reason)}</p>`).join("")}</details>`);
-  const repairs = reviewIssues.filter(i => !i.requires_user && i.severity === "blocking");
-  if (repairs.length)
-    blocks.push(`<details data-key="repairs" ${blocks.length ? "" : "open"}><summary>团队待修复（${repairs.length} 项，无需回答）</summary>${repairs.map(i => `<p>${h(i.message)}</p>`).join("")}</details>`);
+  for (const q of list) if (!requests.some((r) => r.question === q)) blocks.push(`<div>${h(q)}</div>`);
   const notes = (info.review?.issues || []).filter((i) => i.severity === "warning" && !i.requires_user);
   if (notes.length)
     blocks.push(
@@ -213,6 +198,13 @@ function progress(run) {
     review: "正在独立审查",
     plan: "正在规划任务",
     write_design: "正在撰写详细设计",
+    v3_domain: "正在定义实体、共享类型和状态机",
+    v3_data_model: "正在设计逻辑数据模型",
+    v3_states: "正在定义业务状态机",
+    v3_interactions: "正在设计接口和业务流程",
+    v3_contracts: "正在定义接口契约",
+    v3_flows: "正在梳理业务流程及异常分支",
+    engineering_preview: "正在映射工程组件、文件和验收场景",
     compile: "正在编排工作包",
     validate: "正在校验依赖",
     collaborate: "正在讨论",
@@ -301,27 +293,30 @@ export function thread(data) {
   const parts = [
     own([run.source, ...(run.input_attachments || []).map((a) => "附件 · " + a.name)].join("\n")),
   ];
-  for (const [id, label] of Object.entries(stages)) {
+  for (const [id, label] of Object.entries(stagesFor(run))) {
     const info = run.stages[id] || {},
       active = id === now;
     const items = docs.filter((d) => d.stage === id);
     const record = history(run, id, info, active);
-    if (active || record || items.length) {
+    if (active || record || items.length || (id === "confirmation" && run.design_flow === "v3" && run.design_confirmation)) {
       parts.push(`<div class="divider" id="stage-${id}"><span>${label}</span></div>`, record);
       if (info.draft && id !== "input") {
-        const author = id === "architecture" ? "architect" : id;
+        const author = ["architecture", "detailed_design"].includes(id) ? "architect" : id;
         const checks = info.draft.ui_acceptance || [];
         parts.push(
           agent(
             author,
             roleNames[author] + " Agent",
             `<p>${h(info.draft.summary)}</p>
+          ${run.design_flow === "v3" && info.draft.ai_decisions?.length ? `<details data-key="ai-decisions"><summary>团队已处理的技术决策（${info.draft.ai_decisions.length}）</summary>${info.draft.ai_decisions.map(d=>`<p><b>${h(d.question)}</b><br>${h(d.choice)} · ${h(d.reason)}</p>`).join("")}</details>` : ""}
           ${checks.length ? `<details data-key="checks"><summary>设计 QA · 已采纳的验收标准</summary>${renderDesignQa(checks)}</details>` : ""}`,
           ),
         );
       }
+      if (run.design_flow === "v3" && ["architecture", "detailed_design"].includes(id)) parts.push(designStageCard(run, id));
       if (id === "detailed_design" && run.detailed_design)
         parts.push(agent("architect", "架构 Agent", `<p>${h(run.detailed_design.summary)}</p>${(run.detailed_design.engineering_v2?.components || []).map(c => `<p>${h(c.id)} · ${h(c.root)} · ${h(c.adapter)}</p>`).join("")}`));
+      if (id === "confirmation" && run.design_flow === "v3") parts.push(designConfirmationCard(run));
       if (id === "confirmation" && run.execution)
         parts.push(
           `<p>计划已编排，包含 ${data.plan?.tasks?.length || 0} 项任务。${run.status === "complete" ? "已通过人工确认。" : "请检查依赖关系后确认。"}</p>`,
@@ -346,6 +341,7 @@ export function thread(data) {
       if (id === "execution" && execution) {
         const lanes = Object.values(execution.lanes || {});
         parts.push(`<div class="record">${lanes.map((l) => `<p>${h(l.title || l.id)}　<b>${l.reused ? "复用基线" : h({ merged: "已合并", passed: "已通过", awaiting_approval: "待处理", failed: "失败", running: "执行中" }[l.status] || l.status)}</b></p>`).join("")}${execution.last_error ? `<p class="problem">${h(execution.last_error)}</p>` : ""}</div>`);
+        parts.push(workspaceEvidence(execution));
         if (execution.status === "running") {
           const lastStep = (execution.task_steps || []).at(-1);
           const doneMs = (execution.regressions || []).length;
@@ -456,7 +452,7 @@ export function thread(data) {
       if (info.confirmed)
         parts.push(`<div class="verified">${icon("check")}已确认 ${h(info.confirmation_note)}</div>`);
       if (active && ["needs_input", "needs_resolution", "awaiting_confirmation"].includes(run.status))
-        parts.push(issues(info));
+        parts.push(issues(info, run));
     }
     if (active) break;
   }
@@ -474,23 +470,10 @@ export function thread(data) {
 export function gate(data) {
   const { run, execution, review, release } = data;
   if (!run) return "";
+  const stages = stagesFor(run);
   const { stage, status } = run,
     info = run.stages[stage] || {};
   const row = (text, ...actions) => `<span>${text}</span><div class="actions">${actions.join("")}</div>`;
-  const pending = Object.values(run.output_stops || {});
-  const stop = pending[0] || execution?.budget_stop;
-  if (stop?.reason === "output_truncated" && (pending.length || execution.status === "paused")) {
-    const next = stop.next_limit;
-    const queued = pending.length > 1 ? `还有 ${pending.length - 1} 个节点待确认，全部确认后重试。` : "";
-    return row(
-      `<strong>${h(stop.label)} · 输出截断</strong>　已暂停，当前上限 ${Number(stop.current)} Token。` +
-      (next ? "扩容仅对当前节点生效，可能增加费用。" : "已达扩容上限，可补充精简要求。") +
-      queued + "不操作将保持暂停。",
-      next ? button("expandOutput", `扩容至 ${Number(next)} 并重试`, true) : "",
-      button("retryOutput", "原额度精简重试", !next),
-      button("guideOutput", "人工指导重试"),
-    );
-  }
   if (status === "running") return row(stages[stage] + "进行中", button("pause", icon("pause") + "暂停"));
   if (status === "ready" && ["architecture", "planning"].includes(stage) &&
       run.detailed_design && !run.plan_ref && run.project_rules?.status !== "frozen") {
@@ -505,38 +488,26 @@ export function gate(data) {
   }
   if (status === "ready")
     return row("下一步 · " + stages[stage], button("start", "开始" + stages[stage], true));
-  if (stage === "detailed_design" && run.design_blockers?.length && status === "paused") {
-    const cards = run.design_blockers.filter(b => b.options?.length).map((b, bi) =>
-      `<div data-q-card="${bi}"><b>${h(b.message)}</b>${b.options.map(opt =>
-        `<button type="button" data-q-index="${bi}" data-opt-label="${h(opt)}" data-answer="${h(b.message + "：" + opt)}">${h(opt)}</button>`
-      ).join("")}</div>`
-    ).join("");
-    return cards + row("详细设计受阻。可直接选择方案或发送详设修订意见，或选择需重新确认的上游阶段。",
-      button("reviseArchitecture", "修订总体架构"), button("reviseProduct", "修订产品设计"),
-      button("reviseRequirements", "修订需求"));
+  if (status === "failed" && Date.parse(run.provider_wait?.expires_at) > Date.now()) {
+    const due = new Date(run.provider_wait.retry_at);
+    const label = due.getTime() <= Date.now() ? "正在等待自动重试" : "将在 " + due.toLocaleString() + " 自动重试";
+    return row("等待模型额度恢复，" + h(label),
+      button("pause", "暂停自动重试"), button("resume", "立即重试"));
   }
   if (status === "failed" || status === "paused")
     return row(
-      status === "failed" ? "运行中断，已保留进度" : "已暂停",
+      status === "failed" ? "运行中断，已保留进度" : run.design_flow === "v3" && stage === "detailed_design" && run.design_blockers?.length ? "工程预检未通过，可在下方提交修订意见或重试" : "已暂停",
       button("resume", status === "failed" ? "重试失败节点" : "继续运行", true),
     );
-  if (stage === "architecture" && status === "needs_resolution" && run.project_rules?.rule_source === "auto") {
-    const review = run.stages.architecture.review;
-    const blockers = review?.issues?.filter(i => i.severity === "blocking") || [];
-    if (review?.reported_passed && blockers.length && blockers.every(i =>
-        i.id?.startsWith("AC-") && i.message?.includes("无法定位审计引用"))) {
-      return row("验收引文未定位，可重新核对详细设计中的流程来源",
-        button("reassess", "仅复核规则来源", true) + button("repair", "修订架构"));
-    }
-  }
-  if (repairPending(run))
-    return row("审查未通过，可继续修订或补充意见", button("repair", "让团队修复并重审", true));
   if (status === "needs_input" || status === "needs_resolution")
     return row(
       status === "needs_input" ? "请在下方回答问题" : "请说明如何修订方案",
-      stage === "input" ? button("delegate", "由团队先提方案") : "",
+      stage === "input" ? button("delegate", "由团队先提方案") : status === "needs_input" && run.design_flow === "v3" ? button("reviseQuestions", "说明方案修订", false) : "",
+      run.design_flow === "v3" && stage === "detailed_design" && run.design_preview ? button("inspect", "查看工程缺口") : "",
     );
   if (status === "awaiting_confirmation") {
+    if (run.design_flow === "v3" && stage === "confirmation")
+      return row("等待锁定本次设计与计划版本", button("inspect", "核对计划"), button("confirm", "确认并锁定设计与计划", true));
     if (["product", "requirements"].includes(stage) && pendingNotes(run))
       return row("有新意见待纳入", button("include", "纳入意见并重审", true));
     if (stage === "requirements")
@@ -556,7 +527,7 @@ export function gate(data) {
           : stage === "confirmation"
             ? "确认计划并打开 L1"
             : stage === "architecture"
-              ? (run.coordinated && !run.imported_design ? "确认架构并生成详细设计" : "确认并生成任务计划")
+              ? (run.design_flow === "v3" ? "确认逻辑架构并继续详细设计" : "确认并生成任务计划")
               : "确认并继续",
         true,
       ),

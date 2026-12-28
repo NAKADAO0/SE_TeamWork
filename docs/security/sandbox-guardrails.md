@@ -34,3 +34,62 @@ Worktree 强制移除接口仅供受控恢复/测试使用，删除前验证精�
 
 命令白名单并不能阻止 pytest 加载的生成代码做恶意操作；LLM 也可能生成弱测试，真实执行成功不等于业务绝对正确。
 最终质量仍需人工检查验收条件、测试断言和审查报告。当前实现支持单服务进程，不能跨多个 API worker 同时执行同一项目。
+
+### P2 进程与补丁
+
+Claude、Codex 和 Debug 通过公共监管器启动。WF_CLI_WATCHDOG=0 只保留硬超时。
+POSIX 以进程组清理，Windows 调用 taskkill /T /F。进程观测失败时不依据静默停止。
+Debug 只请求文本补丁，禁用完整权限，空列表禁止导入。宿主校验唯一匹配、
+保护路径、链接、原始内容和 Python 语法。AGY 使用临时目录和 plan 模式，
+Codex 使用 read-only。两者均不获授权在正式目录执行自主编辑。
+这些 CLI 仍属于受信任的宿主软件，工作目录本身不提供操作系统隔离。
+
+### P3 的 WP2 试点
+
+支持 macOS 和已配置下述 WSL2 沙箱的 Windows，限有冻结基线的 FastAPI Python 业务文件。服务器设置
+`WF_SUPER_AGENT_WORKER=1`，保持 `WF_CLI_WATCHDOG=1`，在执行请求中提供
+
+```json
+{"lane_config":{"WP2":{"coding_worker":"cli","max_local_repairs":3,"lane_timeout_s":1200}}}
+```
+
+常规执行 API 开启 recovery 后才会选择 Worker。调度时再次校验字段，不能在泳道配置中传命令、
+扩展可写路径或覆盖基线。默认使用 CLAUDE_BIN 对应的宿主 Claude Code，禁用工具、
+MCP 项目配置和会话保存，按白名单传递认证和代理环境。宿主 CLI 需要受信任。
+本地测试可将 WF_WORKER_CLI 指向绝对路径的 Python 脚本，读取 stdin 请求后
+向 stdout 输出 `{"files":{"app/example.py":"完整源码"}}`。脚本在只读沙箱中执行。
+
+启动探针必须证明沙箱中不能写入文件，也不能读取临时目录外的探针文件。
+候选由宿主写到临时目录，Python 检查进程只读，禁止联网及派生进程。
+在内存编译后执行可用的 Ruff 和已有的相关 pytest，pytest 使用一次性临时数据目录。
+仅通过检查且基座、冻结文件和来源内容未变时，才经 Sandbox.write_files 导入。
+后续仍须通过原有独立门禁、审核与审批。该限制不扩展到既有宿主门禁或构建工具。
+
+首次派发缺少能力时记录 worker.fallback。已登记任务后停用开关、预算耗尽或状态不明均转人工。
+worker_jobs 持久记录每个 run 和泳道的绝对截止时间、调用余量与结果，首次调用加上至多三次修复。
+只对已清理且没有输出的生成挂起允许一次重启，额外消耗一次额度。worker_restarts 防止通过
+恢复流程重复重启。关闭开关只在新任务边界恢复传统生成。
+
+### Windows 上的 WP2 与 P4.5 集成修复
+
+已验证环境为 Windows Python 3.12、WSL2 Ubuntu 24.04 x86_64、发行版自带 Python 3.12 和 libseccomp2。WSL 内需有 uv、可用的 APT 索引及非特权用户命名空间。默认发行版名称为 Ubuntu。主机在仓库根目录执行以下命令，安装脚本只写 WSL 用户目录，不需要管理员权限。
+
+```powershell
+$env:WF_WSL_DISTRO = "Ubuntu"
+wsl.exe -d $env:WF_WSL_DISTRO --exec bash tools/setup-windows-worker.sh
+if ($LASTEXITCODE -ne 0) { throw "WSL worker setup failed" }
+python -c "from backend.studio.coding_worker import isolation_available; assert isolation_available()"
+if ($LASTEXITCODE -ne 0) { throw "Worker isolation unavailable" }
+$env:WF_SUPER_AGENT_WORKER = "1"
+$env:WF_CLI_WATCHDOG = "1"
+$env:WF_SUPERVISOR_MODE = "bounded"
+$env:WF_INTEGRATION_REPAIR = "1"
+python -m backend
+```
+
+从同一 PowerShell 启动后端，新执行请求须包含 recovery=true 与上面的 WP2 泳道配置。首次启用检查 repair.routed、repair.finished、worker.fallback 和 recovery.integration_repair 记录。旧运行不会自动重配。缺少隔离能力时，WP2 派发前记录回退，集成修复转接管，禁止直接在宿主执行受限脚本。
+
+- 受信任的 Windows 主机只把候选副本、参数和本次输入传给 WSL 启动器。拒绝重解析点、硬链接、超过 10000 文件或超过 64 MiB 的候选目录。Windows 业务工作树和数据库不挂入 Bubblewrap。
+- WSL 用户目录 ~/.local/share/se-team-isolation 保存 Bubblewrap 与固定版本的 Python 依赖。每次命令单独创建只读 /work、独立网络与进程空间。测试使用临时 /tmp，容量上限 128 MiB。Python 进程用 seccomp 限制派生进程，保留 FastAPI 线程。Ruff 直接执行沙箱内的受信任二进制。
+- 超时或取消时主机关闭控制管道，WSL 启动器回收沙箱并清理临时副本。Windows Job Object 管理宿主 CLI 进程树。保留上文受信任的 Claude 传输层、独立门禁及交付审批边界。宿主原有测试和最终集成命令仍按原有权限执行。
+- 本地回归使用脚本模拟模型输出，真实运行隔离、Git、pytest、覆盖率与 HTTP 场景。运行 python -m pytest -q tests/test_windows_isolation.py tests/test_cli_runner.py tests/test_candidate_boundary.py tests/test_coding_worker.py tests/test_integration_repair.py 验证。

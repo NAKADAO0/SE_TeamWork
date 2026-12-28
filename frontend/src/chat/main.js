@@ -3,9 +3,7 @@ import { recoveryPanel, policyPanel } from "./recovery.js";
 import { escapeHtml as h, download } from "../shared/dom.js";
 import { icon } from "./icons.js";
 import {
-  answerPayload,
-  phases,
-  stages,
+  phasesFor,
   stageOf,
   liveFlow,
   projectName,
@@ -14,9 +12,10 @@ import {
   intent,
   approvable,
 } from "./workflow.js";
-import { thread, steps, gate, rewindTargetForPhase } from "./timeline.js";
+import { thread, steps, gate, rewindTargetForPhase, scopedQuestions } from "./timeline.js";
 import { library, reportText, renderFile, panelBar, graph } from "./artifacts.js";
-import { routeBar, deltaView, configuration } from "./versions.js";
+import { readDecisionAnswer } from "../studio/content.js";
+import { routeBar, deltaView, configuration, configurationPatch, capabilityMessage } from "./versions.js";
 
 const $ = (id) => document.getElementById(id);
 const app = $("app"),
@@ -60,9 +59,11 @@ let serial = 0,
   timer,
   busy = false,
   signature = "",
-  runningUntil = 0;
+  runningUntil = 0,
+  reviseQuestionStage = null;
 const pathOf = (id) => "/studio/runs/" + encodeURIComponent(id);
 const refOf = (ref) => "/plans/" + encodeURIComponent(ref.plan_id);
+const samePlan = (a,b) => a?.plan_ref?.plan_id === b?.plan_ref?.plan_id && a?.plan_ref?.revision === b?.plan_ref?.revision;
 function showToast(message, tone = "info") {
   const host = $("toast-host");
   if (!host || !message) return;
@@ -174,6 +175,14 @@ function syncStream(run, execution) {
     const d = parse(ev);
     pushLiveEvent(`自动返工 #${d.retry_count || 1}：${d.workstream_id || ""}`);
   });
+  for (const kind of ["codex_worker.started", "codex_worker.imported", "codex_worker.blocked"]) {
+    es.addEventListener(kind, ev => {
+      const d=parse(ev);
+      const label = kind.endsWith("started") ? "候选传输已启动" : kind.endsWith("imported") ? "已导入，等待独立验收" : "工作区阻塞";
+      pushLiveEvent(`${d.lane || ""} · ${label}${d.cli_invoked === true ? " · CLI 已调用" : ""}${d.error_category ? " · " + d.error_category : ""}`);
+      scheduleStreamRefresh(run.id);
+    });
+  }
   for (const kind of ["node.status", "milestone.checked", "hitl.paused", "integration.done"]) {
     es.addEventListener(kind, (ev) => {
       const d = parse(ev);
@@ -213,20 +222,15 @@ async function api(path, body, optional = false, plain = false, method = "POST",
   if (!res.ok) {
     if (optional && res.status === 404) return null;
     const detail = (await res.json().catch(() => ({}))).detail;
-    if (res.status === 409 && detail?.reason === "output_truncated") {
-      const expand = detail.next_limit && window.confirm(
-        `${detail.label}输出已达 ${detail.current} Token。仅本节点扩容至 ${detail.next_limit} 并重试？可能增加费用。`,
-      );
-      if (!expand && !window.confirm(`${detail.label}已暂停。按原额度 ${detail.current} Token 精简重试？取消则保持暂停。`))
-        throw Error("已暂停，重新发起该操作时可继续确认。");
-      return api(path, body, optional, plain, method, {
-        ...extraHeaders, "X-Output-Request": detail.request_id, "X-Output-Action": expand ? "expand" : "retry",
-      });
+    if (detail?.reason_code === "contract_conflict") {
+      throw Error("执行前发现契约冲突，请修订并重新冻结。 " + detail.conflicts.map(
+        c => c.lane + " · " + c.contract_location + " 要求 " + c.contract_expected +
+          "，" + c.test_location + " 要求 " + c.test_expected).join("；"));
     }
     throw Error(
       Array.isArray(detail)
         ? detail.map((i) => i.msg).join(" · ")
-        : detail || "请求失败 (" + res.status + ")",
+        : typeof detail === "object" && detail !== null ? [detail.message, detail.reason_code, detail.reason, Object.entries(detail.unsupported_lanes || {}).map(([id,why])=>id + ": " + why).join("；")].filter(Boolean).join(" · ") || JSON.stringify(detail) : detail || "请求失败 (" + res.status + ")",
     );
   }
   return plain ? res.text() : res.json();
@@ -288,7 +292,7 @@ function renderTemplatePreview() {
 }
 function sync() {
   const { run, execution } = data;
-  const mode = intent(run, execution);
+  const mode = reviseQuestionStage === run?.stage && run?.status === "needs_input" ? "replan" : intent(run, execution);
   const labels = {
     create: "描述你的项目需求，或添加一份需求文档…",
     message: "向圆桌补充信息或提出意见…",
@@ -298,7 +302,7 @@ function sync() {
     hitl: "说明选中任务需要如何修改…",
     revise_design: "如需调整详细设计，请在这里发送修订意见…",
   };
-  $("composer").hidden = !mode;
+  $("composer").hidden = !mode || !!(run && mode === "answer" && scopedQuestions(run,run.stages[run.stage] || {}));
   $("ideas").hidden = !!run;
   $("hint").textContent =
     run && mode
@@ -314,6 +318,8 @@ function sync() {
   input.readOnly = busy;
   $("send").disabled = busy || !input.value.trim();
   $("tools-upload").hidden = !!run;
+  $("design-flow").closest("label").hidden = !!run;
+  $("studio-worker-default").closest("label").hidden = !!run;
   $("start-dir").hidden = !!run;
   $("start-dir").innerHTML =
     icon("folder") + (directory ? h(directory.split(/[\\/]/).pop() || directory) : "工作目录");
@@ -337,6 +343,7 @@ function paint(force = false) {
     btn.id="recovery-button";
     btn.className="results";
     btn.textContent=data.execution.status==="awaiting_approval"?"处理阻断":"证据与接管";
+    if (data.execution.supervision?.events?.length) btn.textContent += " · 监督记录";
     btn.onclick=()=>recoveryPanel(data,api,()=>refresh(data.run.id,true));
     $("steps").after(btn);
   }
@@ -348,7 +355,7 @@ function paint(force = false) {
     run?.id,
     run?.sequence,
     execution?.status,
-    execution?.lanes && Object.values(execution.lanes).map((l) => [l.id, l.status]),
+    execution?.lanes && Object.values(execution.lanes).map((l) => [l.id, l.status, l.worker_result]),
     execution?.report?.commit_sha,
     execution?.qa,
     execution?.lane_failures,
@@ -392,6 +399,7 @@ async function refresh(id, force = false) {
   const stamp = ++serial;
   clearTimeout(timer);
   let poll = false;
+  let pollDelay = 3000;
   try {
     const path = pathOf(id);
     const run = await api(path);
@@ -431,7 +439,7 @@ async function refresh(id, force = false) {
       (data.run?.stage === "confirmation" ||
         stageOf(run, execution) === "execution" ||
         ["l1", "l2", "l3"].includes(new URLSearchParams(location.search).get("view")));
-    data = { run, plan, execution, review, release, gitStatus, path, docs: outputs(run, plan, execution, review) };
+    data = { run, plan, execution, review, release, gitStatus, path, codexCapability: data.run?.id === id && samePlan(data.run, run) ? data.codexCapability : null, docs: outputs(run, plan, execution, review) };
     connection(true);
     paint(force);
     syncStream(run, execution);
@@ -439,8 +447,11 @@ async function refresh(id, force = false) {
       const q = new URLSearchParams(location.search);
       openCanvas(["l2", "l3"].includes(q.get("view")) ? q.get("view") : "l1", q.get("lane"));
     }
+    const waiting = run.status === "failed" && Date.parse(run.provider_wait?.expires_at) > Date.now();
+    if (waiting && Date.parse(run.provider_wait.retry_at) - Date.now() > 30000) pollDelay = 30000;
     poll =
       ["running", "pausing", "confirming"].includes(run.status) ||
+      waiting ||
       execution?.status === "running" ||
       review?.current?.status === "checking" ||
       runningUntil > Date.now();
@@ -450,7 +461,7 @@ async function refresh(id, force = false) {
     error(e);
     poll = true;
   } finally {
-    if (stamp === serial && poll) schedule(id);
+    if (stamp === serial && poll) schedule(id, pollDelay);
   }
 }
 function dismiss() {
@@ -469,6 +480,7 @@ async function navigate(id, push = true) {
   closeStream();
   liveStream = null;
   selectedAnswers.clear();
+  reviseQuestionStage = null;
   runningUntil = 0;
   error(null);
   dismiss();
@@ -489,6 +501,8 @@ async function navigate(id, push = true) {
     app.classList.remove("home");
     await refresh(id, true);
   } else {
+    $("design-flow").value = "v3";
+    $("studio-worker-default").value = "legacy";
     paint(true);
     input.focus();
   }
@@ -549,12 +563,23 @@ function command(action, extra = {}) {
   return api(data.path + "/commands", { action, expected_sequence: data.run.sequence, ...extra });
 }
 async function submit() {
-  const mode = intent(data.run, data.execution);
+  const mode = reviseQuestionStage === data.run?.stage && data.run?.status === "needs_input" ? "replan" : intent(data.run, data.execution);
   const note = input.value.trim();
   if (!note || !mode) return;
   if (mode === "create") {
     const chosenTemplate = $("template-picker")?.value || "";
-    const payload = { source: note, roundtable: true, coordinated: true, attachments, ...runSettings.payload() };
+    const payload = {
+      source: note, roundtable: true, coordinated: true, attachments,
+      turbo: document.getElementById("studio-turbo")?.checked ?? true,
+      ...runSettings.payload(),
+      design_flow: $("design-flow")?.value || "v3",
+      coding_worker_default: $("studio-worker-default")?.value || "legacy",
+    };
+    if (payload.repository && payload.design_flow === "v3") throw Error("导入已有仓库请先选择原设计流程；V3 当前用于新建项目。");
+    if ($("studio-visual")?.checked) payload.visual_review = true;
+    if ($("studio-search")?.checked) {
+      payload.web_search = { enabled: true, mode: "auto", max_keyword: 2, limit: 2 };
+    }
     if (chosenTemplate) payload.template_id = chosenTemplate;
     const r = await api("/studio/runs", payload);
     const path = directory;
@@ -572,9 +597,10 @@ async function submit() {
     if (!task_id) throw Error("请先选择返工任务");
     await api(data.path + "/orchestration-hitl", { task_id, comment: note, action: "request_changes" });
     runningUntil = Date.now() + 15000;
-  } else await command(mode, mode === "answer" ? answerPayload(data.run, note, selectedAnswers) : { note });
-  selectedAnswers.clear();
+  } else await command(mode, { note });
   input.value = "";
+  reviseQuestionStage = null;
+  selectedAnswers.clear();
   sync();
   dismiss();
 }
@@ -643,6 +669,7 @@ async function refreshCanvas() {
                   qa: execution.qa,
                   failures: execution.lane_failures,
                   waiting: execution.waiting,
+                  supervision: execution.supervision,
                 }
               : {},
           },
@@ -739,6 +766,30 @@ window.addEventListener("message", (e) => {
   if (e.data?.kind === "change-view") openCanvas(e.data.view === "packages" ? "l2" : "l1");
   if (e.data?.kind === "dsl-updated") refresh(data.run.id);
 });
+async function checkCodexCapability() {
+  const target = active;
+  const id = data.run?.id;
+  const host = $("codex-capability");
+  if (!host || !id || data.execution) return;
+  host.textContent = "正在检查 CLI 的可用性与工作包范围…";
+  try {
+    const result = await api(pathOf(id)+"/codex-workspace-capability", undefined, true);
+    if (active !== target || data.run?.id !== id) return;
+    data.codexCapability = result || {available:false,reason:"服务端尚未提供能力探针"};
+    host.innerHTML = capabilityMessage(data.codexCapability);
+    // Capability may arrive after the form renders. Keep operator's edits
+    // while disabling unsupported opt-ins; explicit legacy is still selectable.
+    for (const select of content.querySelectorAll('select[name="coding_worker"]')) {
+      const unsupported = data.codexCapability.unsupported_lanes?.[select.dataset.node];
+      const option = select.querySelector('option[value="codex_workspace"]');
+      if (option && unsupported && select.value !== "codex_workspace") option.disabled = true;
+      else if (option) option.disabled = false;
+    }
+  } catch(e) {
+    if (active === target) host.innerHTML = capabilityMessage({available:false,reason:e.message});
+  }
+}
+
 function openConfig(level) {
   app.classList.remove("flow-open");
   panelSerial++;
@@ -752,15 +803,16 @@ function openConfig(level) {
   content.scrollTop = 0;
   $("cfg-form").onsubmit = (e) => {
     e.preventDefault();
-    const nodes = {};
-    for (const f of e.target.querySelectorAll("input[data-node]")) {
-      (nodes[f.dataset.node] ??= {})[f.name] = f.valueAsNumber;
-    }
+    const fields = [...e.target.querySelectorAll("[data-node][name]")];
+    const nodes = configurationPatch(fields);
+    const savedWorkers = fields.filter(f => ["coding_worker", "coding_worker_default"].includes(f.name)).map(f => [f, f.value]);
     transact(async () => {
       await api(data.path + "/orchestration-dsl", { nodes }, false, false, "PUT");
+      for (const [field, value] of savedWorkers) field.dataset.saved = value;
       if ($("config-status")) $("config-status").textContent = "已保存，本版启动时生效。";
     });
   };
+  if (!data.execution && data.plan) checkCodexCapability();
 }
 function projectAction(action) {
   const { run, execution, gitStatus, path } = data,
@@ -986,35 +1038,7 @@ function pickRules() {
   picker.click();
 }
 
-function retryOutput(expand, note = "") {
-  const stop = data.execution?.budget_stop;
-  if (stop?.reason === "output_truncated" && !Object.keys(data.run.output_stops || {}).length) {
-    if (active?.dirty) throw Error("请先保存或放弃 Agent 编排草稿");
-    runningUntil = Date.now() + 15000;
-    return api(data.path + "/orchestration-execute", {
-      submit_review: false, flow_digest: active?.digest,
-      output_decision: { request_id: stop.request_id, expand, note },
-    });
-  }
-  return command(expand ? "expand_output" : "retry_output", { note });
-}
-
-async function reviseUpstream(target_stage) {
-  const note = input.value.trim() || data.run.design_blockers.map(item => item.message).join("；");
-  await command("replan", { target_stage, note });
-  input.value = "";
-  dismiss();
-}
 const commands = {
-  reviseArchitecture: () => reviseUpstream("architecture"),
-  reviseProduct: () => reviseUpstream("product"),
-  reviseRequirements: () => reviseUpstream("requirements"),
-  expandOutput: () => retryOutput(true),
-  retryOutput: () => retryOutput(false),
-  guideOutput: () => {
-    const note = window.prompt("请填写精简建议。确认后将按当前额度重新生成，取消则保持暂停。");
-    if (note?.trim()) return retryOutput(false, note.trim());
-  },
   generateRules: () => saveRules(data.run, data.path, "auto"),
   downloadRules: () => {
     const link = document.createElement("a");
@@ -1044,16 +1068,6 @@ const commands = {
       throw Error("有尚未发送的详细设计意见，请先发送或清空。");
     return command("start");
   },
-  reassess: () => command("reassess"),
-  repair: async () => {
-    if (input.value.trim()) throw Error("有尚未发送的修改意见，请先发送或清空。");
-    const info = data.run.stages[data.run.stage];
-    const defects = info.review.issues.filter(i => i.severity === "blocking").map(i => i.message);
-    const note = ["保持已确认的业务需求和约束，逐项修复以下审查问题并重新审查。仅在确需业务决策时提问。",
-      ...(defects.length ? defects : [info.review.summary])].filter(Boolean).join("\n");
-    await command("replan", { note });
-    dismiss();
-  },
   delegate: () => command("answer", { delegate_input: true }),
   include: () => command("replan", { note: pendingNotes(data.run) }),
   confirm: async () => {
@@ -1066,7 +1080,18 @@ const commands = {
   },
   execute: () => {
     if (active?.dirty) throw Error("请先保存或放弃 Agent 编排草稿");
-    return api(data.path + "/orchestration-execute", { submit_review: false, flow_digest: active?.digest });
+    const stop = data.execution?.budget_stop;
+    const caps = data.execution?.execution_limits?.caps;
+    let execution_limits;
+    if (stop && caps && Object.hasOwn(caps, stop.reason) && stop.limit === caps[stop.reason]) {
+      const labels = { calls:"运行总调用", task_calls:"单任务调用", generations:"每批生成", debug:"调试修复" };
+      const value = prompt((labels[stop.reason] || stop.reason) + "已达上限 " + stop.limit +
+        "。输入新的上限后继续，已用次数会保留。", String(Math.ceil(stop.limit * 1.5)));
+      if (!value || !Number.isInteger(Number(value)) || Number(value) <= stop.limit)
+        throw Error("未提高上限，执行仍暂停");
+      execution_limits = { ...caps, [stop.reason]: Number(value) };
+    }
+    return api(data.path + "/orchestration-execute", { submit_review: false, flow_digest: active?.digest, execution_limits });
   },
   halt: () => api(data.path + "/orchestration-pause", {}),
   review: () => api(data.path + "/execution-review", {}),
@@ -1105,6 +1130,33 @@ app.addEventListener("click", (e) => {
     }
     return;
   }
+  if (action === "checkCodexCapability") return checkCodexCapability();
+  if (action === "reviseQuestions" && !busy) {
+    reviseQuestionStage = data.run.stage;
+    sync();
+    input.focus();
+    return;
+  }
+  if (el.hasAttribute("data-answer-option")) {
+    if (busy) return;
+    const q = el.closest("[data-question]");
+    const selecting = el.getAttribute("aria-pressed") !== "true";
+    for (const b of q.querySelectorAll("[data-answer-option]")) b.setAttribute("aria-pressed",String(selecting && b === el));
+    return;
+  }
+  if (el.hasAttribute("data-submit-answers")) {
+    if (busy || data.run?.status !== "needs_input") return;
+    const root = el.closest(".decision-questions");
+    const answers = [...root.querySelectorAll("[data-question]")].map(readDecisionAnswer)
+      .map(a=>({...a,free_text:a.free_text.trim()})).filter(a=>a.selected || a.free_text);
+    if (!answers.length || answers.length>5) { error("请填写 1–5 个明确问题的回答。"); return; }
+    const note = answers.map(a=>a.question_id+"："+[a.selected,a.free_text].filter(Boolean).join("；")).join("\n");
+    return transact(async () => {
+      await command("answer",{note,answers});
+      reviseQuestionStage=null;
+      input.value="";
+    });
+  }
   if (action === "openPolicy") {
     if (data.path) policyPanel(data.path, api, () => refresh(data.run.id, true)).catch(error);
     return;
@@ -1140,6 +1192,7 @@ app.addEventListener("click", (e) => {
     if (d.step === "execution") return openCanvas("l1");
     const file = {
       architecture: "architecture",
+      detailed_design: data.run.design_preview ? "engineering_preview" : "detailed_design",
       planning: "tasks",
       confirmation: "tasks",
       checkpoint: "tests",
@@ -1172,7 +1225,7 @@ app.addEventListener("click", (e) => {
   if (action === "download" && active && documentText != null) {
     const diff = active.id === "diff" ? "\n\n" + data.execution.report.diff : "";
     return download(
-      data.run.id + "-" + active.id + (["dag", "delta"].includes(active.id) ? ".json" : ".md"),
+      data.run.id + "-" + active.id + (["dag", "delta", "logical_design", "engineering_preview"].includes(active.id) || (active.id === "architecture" && data.run.design_flow === "v3") ? ".json" : ".md"),
       documentText + diff,
       "text/plain",
     );
@@ -1181,6 +1234,7 @@ app.addEventListener("click", (e) => {
     const id = stageOf(data.run, data.execution);
     if (id === "confirmation") return panel("tasks");
     if (id === "architecture") return panel("architecture");
+    if (id === "detailed_design" && data.run.design_preview) return panel("engineering_preview");
     if (id === "checkpoint") return panel("tests");
     return panel(id === "delivery" ? "diff" : data.docs.find((o) => o.stage === id)?.id);
   }
@@ -1200,7 +1254,7 @@ app.addEventListener("click", (e) => {
   }
   if (d.phase !== undefined) {
     const idx = Number(d.phase);
-    const target = Object.keys(phases[idx].stages)
+    const target = Object.keys(phasesFor(data.run)[idx].stages)
       .map((k) => $("stage-" + k))
       .find(Boolean);
     if (mobile()) dismiss();

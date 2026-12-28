@@ -83,6 +83,58 @@ class Governance(unittest.TestCase):
                 chat_guard.enable(self.engine,self.rid)
         self.assertEqual(self.root.git('rev-list','--count','HEAD'), '2')
 
+    def test_fast_forward_preserves_unstaged_repair(self):
+        self.root.commit('initial')
+        lane = self.root.worktree('A')
+        self.root.write_files([dict(path='b.py', content='y=2')], ['b.py'])
+        head = self.root.commit('advance main')
+        lane.write_files([dict(path='a.py', content='x=3')], ['a.py'])
+
+        lane.git('merge', '--ff-only', 'main')
+        lane.git('merge', '--no-edit', 'main')
+
+        self.assertEqual(lane.git('rev-parse', 'HEAD'), head)
+        self.assertEqual((lane.root / 'a.py').read_text(), 'x=3')
+        self.assertEqual(lane.git('status', '--short'), 'M a.py')
+        self.assertEqual(chat_guard.summary(self.engine, self.rid)['pending'], 0)
+
+    def test_reconcile_previously_flagged_fast_forward_after_cleaning(self):
+        self.root.commit('initial')
+        lane = self.root.worktree('A')
+        self.root.write_files([dict(path='b.py', content='y=2')], ['b.py'])
+        head = self.root.commit('advance main')
+        # A legacy journal has no snapshot of edits present during the merge.
+        with patch.object(chat_guard.Guard, '_unstaged_snapshot', return_value=None):
+            lane.write_files([dict(path='a.py', content='x=3')], ['a.py'])
+            with self.assertRaises(ValueError):
+                lane.git('merge', '--ff-only', 'main')
+        with self.assertRaises(ValueError):
+            chat_guard.enable(self.engine, self.rid)
+        lane.write_files([dict(path='a.py', content='x=1')], ['a.py'])
+        chat_guard.enable(self.engine, self.rid)
+        self.assertEqual(lane.git('rev-parse', 'HEAD'), head)
+        self.assertEqual(chat_guard.summary(self.engine, self.rid)['pending'], 0)
+
+    def test_fast_forward_with_changed_unstaged_repair_requires_reconciliation(self):
+        self.root.commit('initial')
+        lane = self.root.worktree('A')
+        self.root.write_files([dict(path='b.py', content='y=2')], ['b.py'])
+        self.root.commit('advance main')
+        lane.write_files([dict(path='a.py', content='x=3')], ['a.py'])
+
+        finish = lane.guard.finish
+
+        def finish_after_edit(box, op):
+            (box.root / 'a.py').write_text('x=4')
+            return finish(box, op)
+
+        with patch.object(lane.guard, 'finish', side_effect=finish_after_edit):
+            with self.assertRaises(ValueError):
+                lane.git('merge', '--ff-only', 'main')
+        with self.assertRaises(ValueError):
+            chat_guard.enable(self.engine, self.rid)
+        self.assertEqual(chat_guard.summary(self.engine, self.rid)['pending'], 1)
+
     def test_process_termination(self):
         import sys
         proc = self.root.spawn([sys.executable, '-c', 'import time;time.sleep(20)'], cwd=self.root.root)

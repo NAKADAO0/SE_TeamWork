@@ -100,3 +100,62 @@ def test_block_no_delivery(core,monkeypatch):
     with pytest.raises(ValueError,match='阻断'):
         ar.run_route(core,s,'l1:plan',None,[])
     assert not Bus(core,s).read()['facts']
+
+
+def test_compat_existing():
+    routes = {
+        'l1:plan': graph('lead', output='scope', fields=['fields'], kind='PROPOSAL'),
+        'l2:A': graph('api', inputs=['scope'], output='api'),
+        'l2:B': graph('web', inputs=['scope']),
+    }
+    deps = {'A': [], 'B': []}
+    result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+    validate(result, deps)
+    # 中文、下划线、版本号点号、省略输出均保持兼容
+    routes['l2:B']['nodes'][0]['contract']['output'] = '交付物_v1.2'
+    result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+    validate(result, deps)
+    routes['l2:B']['nodes'][0]['contract']['output'] = ''
+    result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+    validate(result, deps)
+
+
+def test_new_behavior():
+    deps = {'A': [], 'B': []}
+    # 仅由点号和短横线组成的非空名称必须被拒绝
+    for bad in ('.', '-', '..', '--', '.-', '-.'):
+        routes = {
+            'l1:plan': graph('lead', output='scope', fields=['fields'], kind='PROPOSAL'),
+            'l2:A': graph('api', inputs=['scope'], output=bad),
+            'l2:B': graph('web', inputs=['scope']),
+        }
+        result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+        with pytest.raises(ValueError):
+            validate(result, deps)
+    # inputs 中同样禁止
+    routes = {
+        'l1:plan': graph('lead', output='scope', fields=['fields'], kind='PROPOSAL'),
+        'l2:A': graph('api', inputs=['scope'], output='api'),
+        'l2:B': graph('web', inputs=['scope']),
+    }
+    routes['l2:B']['nodes'][0]['contract']['inputs'] = ['scope', '.']
+    result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+    with pytest.raises(ValueError):
+        validate(result, deps)
+    # fields 中同样禁止
+    routes = {
+        'l1:plan': graph('lead', output='scope', fields=['fields', '-'], kind='PROPOSAL'),
+        'l2:A': graph('api', inputs=['scope'], output='api'),
+        'l2:B': graph('web', inputs=['scope']),
+    }
+    result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+    with pytest.raises(ValueError):
+        validate(result, deps)
+    # 省略输出（空字符串）仍然允许
+    routes = {
+        'l1:plan': graph('lead', output='scope', fields=['fields'], kind='PROPOSAL'),
+        'l2:A': graph('api', inputs=['scope']),
+        'l2:B': graph('web', inputs=['scope']),
+    }
+    result = ar.compile_routes(routes, {x: dict(mode='work') for x in deps})
+    validate(result, deps)

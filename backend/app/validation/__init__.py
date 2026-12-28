@@ -5,9 +5,11 @@ from .validator import (
     validate_execution_plan,
     validate_task_plan,
 )
+from .scenario import validate_scenario_input
 
 __all__ = [
     "validate_design_spec",
+    "validate_scenario_input",
     "validate_task_plan",
     "validate_execution_plan",
 ]

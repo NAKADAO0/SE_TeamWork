@@ -9,6 +9,10 @@
 
 已确认的工程蓝图可通过 `POST /studio/runs/{rid}/orchestration-execute` 启动真实多文件生成、Git Worktree 门禁、自愈、持久化恢复与人工写回。原 `/orchestration-fanout` 为编排预览，真实测试证据以新执行接口为准。依赖安装和启动命令、实现边界与测试方式见 [真实执行引擎说明](docs/architecture/langgraph-execution-engine.md)，第三组对接见 [执行接口契约](docs/contracts/execution-to-ui-api.md)，本地执行限制见 [沙箱护栏](docs/security/sandbox-guardrails.md)。
 
+## V3 设计与 Codex 工作区执行
+
+对话工作台新建项目默认使用 V3 逻辑架构及工程详细设计，代码执行器默认仍为原流程。可独立选择 Codex 隔离工作区，并通过 Turbo 自动推进、修复和宿主复验。现有模型路由、已生成运行与正式放行策略保留兼容。新分支的启动指引、隔离预检方式及已验证/待验证边界见 [Studio V3 与 Codex 工作区集成](docs/architecture/studio-codex-integration.md)。
+
 ## 工作流控制台（新增主入口）
 
 运行 `python -m backend`（Python 3.11+），打开 <http://127.0.0.1:8010/> 进入对话工作台。默认使用正式数据库 .local/plans.sqlite3。经典工作台保留在 <http://127.0.0.1:8010/frontend/studio.html>。本机设置 STUDIO_CHAT_ENABLED=0 可恢复原入口。
@@ -30,6 +34,8 @@
 任务规划支持点击任务查看侧边详情。计划确认支持设置总并发和角色容量，修改后需重新计算批次才能确认。确认后进入编排执行，提供工作包、依赖图、批次图与侧边详情；点击「开始执行」才派发 Agent。验证交付已接入原代码审查与人工审核模块。Agent 开发沿用现有 Lab1 服务（默认 8051）；原页面继续保留。更新后需重启后端以加载新增资源重算命令。
 
 详细接口、数据、运行限制与验证方式见 [工作流控制台说明](docs/studio-workflow.md)。
+
+Turbo 遇到模型额度限制、派生规则冲突或反复修复失败时，参见 [自动恢复与人工接管](docs/architecture/studio-recovery.md)。
 
 ## 原编排工作台运行
 
@@ -168,10 +174,19 @@ python examples/campus-device-reservation/run_live.py --out ..\Lab2\output\DeepS
 
 复原时应复制快照到独立数据库，不要覆盖在用数据库。用 `PLAN_DB` 指向该副本并以空闲端口启动。随后访问 `/frontend/?plan=计划ID&revision=修订号` 重开已确认快照；加 `&stage=flow` 切到执行图谱。
 
-### 在 AGY 与 Claude Code 之间切换
+### 在 Codex CLI、AGY 与 Claude Code 之间切换
 
-仓库根目录的 `.env` 用 `LLM_PROVIDER=claude` 选择本机 Claude Code，用 `LLM_PROVIDER=agy` 选择 Antigravity CLI。修改后重启后端。进程环境变量优先于 `.env`。
+仓库根目录的 `.env` 用 `LLM_PROVIDER=codex` 选择 Codex CLI，用 `LLM_PROVIDER=claude` 选择本机 Claude Code，用 `LLM_PROVIDER=agy` 选择 Antigravity CLI。修改后重启后端。进程环境变量优先于 `.env`。
 
-Chat 的「运行设置 → 按节点选择模型」可为默认路由或单个节点选择 `environment`（沿用仓库配置）、`claude` 或 `agy`。本机 CLI 安装并可发现后才会列出。切换后重新保存已绑定的运行配置，避免沿用旧指纹。
+Chat 的「运行设置 → 按节点选择模型」可为默认路由或单个节点选择 `environment`（沿用仓库配置）、`codex`、`claude` 或 `agy`。本机 CLI 安装并可发现后才会列出。切换后重新保存已绑定的运行配置，避免沿用旧指纹。
+
+Codex CLI 需要先完成本机登录。Windows 下使用 codex.exe，必要时用 CODEX_BIN 指定绝对路径。当前项目的配置如下。
+
+    LLM_PROVIDER=codex
+    CODEX_MODEL=gpt-6-luna
+    CODEX_EFFORT=medium
+    CODEX_TIMEOUT=480
+
+超时单位为秒。普通调用在临时只读目录运行。Codex Debug Agent 提交精确文本补丁，宿主检查可写路径、受保护文件和 Python 语法，再由原流程复检。首次失败即调用，达到修复上限或遇到需要审批的问题时保留阻断。
 
 Claude Code 需要先完成本机登录。可选环境变量包括 `CLAUDE_BIN`、`CLAUDE_MODEL`、`CLAUDE_TIMEOUT`（秒，默认 360）、`CLAUDE_EFFORT`。模型与强度留空时遵循本机 Claude Code 设置，具体模型和服务商由该设置决定。AGY 对应使用 `AGY_BIN`、`AGY_MODEL`、`AGY_TIMEOUT` 和 `AGY_EFFORT`。调用失败时保留错误，不自动切换另一家服务。

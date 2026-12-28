@@ -69,18 +69,29 @@ def apply_edits(root, allowed, edits):
         if modified[name].count(old) != 1:
             raise ValueError(f'替换片段必须唯一匹配：{name} · {old[:80]}')
         modified[name] = modified[name].replace(old, new, 1)
-    root.write_files([dict(path=k, content=v) for k,v in modified.items()], allowed)
+    root.write_files([dict(path=k, content=v) for k,v in modified.items()], allowed, source="patch")
     return list(modified)
 
 
 def propose_patch(provider, root, design, allowed, issue, on_usage):
     files = {}
-    budget = 120000
+    focused = issue.get('focused')
+    budget = 48000 if focused else 120000
     layout = [f['path'] for f in design['repo_layout'] if f['path'] in writable(design)]
+    if focused:
+        layout = [name for name in layout if name in str(issue.get('failure', ''))]
     for name in dict.fromkeys([*allowed, *layout]):
         path = resolve_file(root.root, name)
         if path.is_file() and budget > 0:
-            files[name] = path.read_text(encoding='utf8')[:budget]
+            source = path.read_text(encoding='utf8')
+            start = 0
+            if focused and len(source) > budget:
+                import re
+                match = re.search(re.escape(name) + r":(\d+)", str(issue['failure']))
+                if match:
+                    offset = sum(map(len, source.splitlines(True)[:int(match[1])-1]))
+                    start = max(0, min(offset - budget // 2, len(source) - budget))
+            files[name] = source[start:start+budget]
             budget -= len(files[name])
     result = ask(provider, '你是项目维护 Agent。遵循当前项目技术栈与既有编码风格，Windows 使用 C# 5。仅针对本次变更或真实报错做最小修改，一次修复同源错误。'
                  '只能修改 allowed 中的实现，不得规避检查、改变测试、冒烟标志、入口或削弱断言。'
@@ -91,7 +102,10 @@ def propose_patch(provider, root, design, allowed, issue, on_usage):
 
 
 def patch_sources(provider, root, design, allowed, issue, on_usage):
+    before = {p: resolve_file(root.root, p).read_bytes() for p in allowed if resolve_file(root.root,p).is_file()}
     edits, note = propose_patch(provider, root, design, allowed, issue, on_usage)
+    if before != {p: resolve_file(root.root, p).read_bytes() for p in allowed if resolve_file(root.root,p).is_file()}:
+        raise ValueError('工作区已变化，拒绝写入过期补丁')
     return apply_edits(root, allowed, edits), note
 
 

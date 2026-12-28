@@ -1,4 +1,5 @@
 """Structured project rules are data only. Gate commands are never invoked here."""
+import json
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
@@ -116,58 +117,6 @@ class StructuredRules(Record):
                        enforcement="contract_gate", checker="manual", source="structured")
 
 
-def design_constraints(state):
-    """Project constraints only. Keep the original IDs for traceability."""
-    spec = state.get("spec") or {}
-    arch = (state.get("stages", {}).get("architecture", {}).get("draft") or {}).get("architecture") or {}
-    detail = state.get("detailed_design") or {}
-    rows = []
-    def add(source, ref, text, modules):
-        if text:
-            rows.append(dict(source=source, source_ref=ref, requirement=text,
-                             scope=modules or ["*"], applies_to=[s for s in
-                             ("architecture", "detailed_design", "planning", "development", "testing")
-                             if s != source and not (source == "detailed_design" and s == "architecture")]))
-    for r in spec.get("requirements", []):
-        add("requirements", r["id"], r.get("acceptance"), [m["id"] for m in spec.get("modules", [])
-                                                           if r["id"] in m.get("requirement_ids", [])])
-    for c in spec.get("constraints", []):
-        if c.get("status") == "specified":
-            add("requirements", c["id"], c["detail"], [])
-    for item in spec.get("design_items", []):
-        if item.get("kind") == "rule":
-            add("product", item["id"], item["description"], [m["id"] for m in spec.get("modules", [])
-                if set(m.get("requirement_ids", [])) & set(item.get("requirement_ids", []))])
-    for i, text in enumerate(arch.get("constraints", []), 1):
-        add("architecture", f"ARCH-{i}", text, [])
-    for i, text in enumerate(detail.get("invariants", []), 1):
-        add("detailed_design", f"INV-{i}", text, [])
-    for entity in detail.get("entities", []):
-        for i, text in enumerate(entity.get("constraints", []), 1):
-            add("detailed_design", f"{entity['name']}-{i}", text, [entity["owner"]])
-    return rows
-
-
-def _design_rules(state, streams):
-    rules, scenarios = [], []
-    for i, row in enumerate(design_constraints(state), 1):
-        rid = f"CONSTRAINT-{i}"
-        owner = next((w for w in streams if row["scope"] == [w.title]), None)
-        if not owner:
-            if streams[-1].layer != "L2":
-                streams.append(Stream(id=f"WP{len(streams)+1}", layer="L2", title="集成验收",
-                    depends_on=[w.id for w in streams], owned_files=[], gate_note="验证跨模块约束"))
-            owner = streams[-1]
-        text = row["requirement"]
-        check = Criterion(ac_id=rid+".1", given=row["source_ref"], when="执行对应业务操作",
-                          then=text, state_or_ui_assertion=text, expected_http_status=None, verify_method="behavior")
-        rules.append(Rule(id=rid, title=row["source_ref"], category=row["source"], severity="blocker",
-                          workstream=owner.id, requirement=text, mapped_policy_ids=[row["source_ref"]],
-                          acceptance_criteria=[check]))
-        scenarios.append(Scenario(id=f"SCEN-{i}", name=row["source_ref"], mapped_rules=[rid], key_assertions=text))
-    return rules, scenarios
-
-
 def generate(state):
     design = state["detailed_design"]
     title = design.get("title") or design.get("name") or state["spec"].get("product") or state["id"]
@@ -175,43 +124,56 @@ def generate(state):
     files = {}
     for item in design.get("repo_layout", []):
         files.setdefault(item["owner_module"], []).append(item["path"])
-    if design.get("design_version") == 3:
-        for module in state["spec"]["modules"]:
-            files.setdefault(module["id"], [])
-    elif "capabilities" in design:
-        for module in design["capabilities"]:
-            files.setdefault(module["module_id"], [])
     streams = [Stream(id=f"WP{i}", layer="L1", title=name, depends_on=[], owned_files=paths,
                       gate_note="通过模块测试及关联业务验收")
                for i, (name, paths) in enumerate(files.items(), 1)]
-    if design.get("design_version") == 3 or "capabilities" in design:
-        rules, scenarios = _design_rules(state, streams)
-    else:
-        rules, scenarios = _imported_scenarios(design, title, streams)
-    return StructuredRules(schema_version="se-project-rules/2.0", project_name=title,
-                           executor="SE Studio", source_run_id=state["id"],
-                           stack=Stack(**{k: stack.get(k) or "未指定" for k in Stack.model_fields}),
-                           non_goals=state.get("spec", {}).get("non_goals") or [], seed_data=[],
-                           workstreams=streams, rules=rules, smoke_scenarios=scenarios,
-                           quality_gates=[Gate(level="L1", name="项目测试", command=stack.get("test_command") or "manual_review",
-                                               pass_criteria="测试通过，全部业务场景满足验收条件")])
-
-
-def _imported_scenarios(design, title, streams):
     rules, scenarios = [], []
-    for i, flow in enumerate((design.get("smoke_scenarios") or []) + (design.get("flows") or []) or
-                             [dict(name=title, steps=[design.get("summary") or title])], 1):
+    # A V3 legacy API-only blueprint already maps each concrete HTTP scenario
+    # to the confirmed requirements. Logical flow prose is design evidence,
+    # not an additional browser test. Keep every real step and source contract;
+    # only use this projection when the design explicitly declares no UI.
+    api_only = (state.get("design_flow") == "v3" and design.get("design_version") == 3
+                and stack.get("backend") == "fastapi" and not design.get("engineering_v2")
+                and str(stack.get("frontend") or "").strip().lower() in ("none", "api-only", "无")
+                and not design.get("ui_acceptance") and not any(r.get("role") == "frontend" for r in design.get("repo_layout", []))
+                and not any(item.get("kind") == "page" for item in state.get("spec", {}).get("design_items", [])))
+    flows = (design.get("smoke_scenarios") or []) + (design.get("flows") or [])
+    if api_only:
+        flows = design.get("smoke_scenarios") or []
+        requirements = {r["id"]: r for r in state["spec"]["requirements"]}
+        mapping = design.get("scenario_requirements") or {}
+        if (not flows or set(mapping) != {f["name"] for f in flows}
+                or set().union(*map(set, mapping.values())) != set(requirements)
+                or any(not ids for ids in mapping.values())):
+            raise ValueError("V3 HTTP 场景与全部已确认需求的映射不完整，先修订工程设计")
+    for i, flow in enumerate(flows or [dict(name=title, steps=[design.get("summary") or title])], 1):
         rid = f"FLOW-{i:02}"
         checks = []
         for j, step in enumerate(flow["steps"], 1):
             http = isinstance(step, dict)
             action = f"{step['method']} {step['path']}" if http else step
             status = step["expect_status"] if http else None
-            result = f"HTTP {status}，响应符合 {step.get('assert_json', {})}" if http else f"完成「{action}」"
-            checks.append(Criterion(ac_id=f"{rid}.{j}", given=flow["name"] + f"，已完成前 {j-1} 步",
+            result = f"完成「{action}」"
+            if http:
+                result = f"HTTP {status}"
+                if step.get("assert_json"):
+                    result += f"，响应符合 {step['assert_json']}"
+            given = flow["name"] + f"，已完成前 {j-1} 步"
+            if api_only and http and step.get("json") is not None:
+                given += "，明确请求体：" + json.dumps(step["json"], ensure_ascii=False, sort_keys=True)
+            checks.append(Criterion(ac_id=f"{rid}.{j}", given=given,
                                     when=action, then=result, expected_http_status=status,
                                     state_or_ui_assertion=result, verify_method="live_http_smoke" if http else "manual_or_browser_check"))
         summary = "；".join(f"{a.when} → {a.then}" for a in checks)
+        source_summary = summary
+        if api_only:
+            ids = mapping[flow["name"]]
+            source_summary += "；本场景与其他映射场景共同覆盖的已确认需求：" + "；".join(
+                f"{key} {requirements[key]['goal']}；验收：{requirements[key]['acceptance']}" for key in ids)
+            related = [row for row in design.get("flows", []) if set(row.get("requirement_ids", [])) & set(ids)]
+            if related:
+                source_summary += "；关联逻辑流程（设计审查依据）：" + "；".join(
+                    row["name"] + "：" + " → ".join(row["steps"]) for row in related)
         owner = next((w for w in streams if w.title in flow["name"]), None)
         if not owner:
             if not streams or streams[-1].layer != "L2":
@@ -219,6 +181,12 @@ def _imported_scenarios(design, title, streams):
                                       depends_on=[w.id for w in streams], owned_files=[], gate_note="全部业务场景通过"))
             owner = streams[-1]
         rules.append(Rule(id=rid, title=flow["name"], category="business", severity="blocker",
-                          requirement=summary, workstream=owner.id, mapped_policy_ids=[], acceptance_criteria=checks))
+                          requirement=source_summary, workstream=owner.id, mapped_policy_ids=[], acceptance_criteria=checks))
         scenarios.append(Scenario(id=f"SCEN-{i:02}", name=flow["name"], mapped_rules=[rid], key_assertions=summary))
-    return rules, scenarios
+    return StructuredRules(schema_version="se-project-rules/2.0", project_name=title,
+                           executor="SE Studio", source_run_id=state["id"],
+                           stack=Stack(**{k: stack.get(k) or "未指定" for k in Stack.model_fields}),
+                           non_goals=state.get("spec", {}).get("non_goals") or [], seed_data=[],
+                           workstreams=streams, rules=rules, smoke_scenarios=scenarios,
+                           quality_gates=[Gate(level="L1", name="项目测试", command=stack.get("test_command") or "manual_review",
+                                               pass_criteria="测试通过，全部业务场景满足验收条件")])

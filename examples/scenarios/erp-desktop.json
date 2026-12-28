@@ -1,0 +1,160 @@
+{
+  "schema_version": "1.0",
+  "scenario_id": "SCENARIO-ERP-DESKTOP",
+  "version": 1,
+  "title": "跨境电商 ERP 轻量桌面版",
+  "project_type": "existing_project",
+  "background": {
+    "summary": "为小型跨境电商团队提供本地离线可运行的轻量 ERP 桌面工具，覆盖 SKU、库存、订单扣减、低库存预警和补货审批。数据使用本地 XML 持久化，不依赖云端服务。",
+    "goals": [
+      "在 Windows 桌面端本地管理 SKU 与订单",
+      "下单时自动扣减库存并阻止超卖",
+      "低库存可预警并发起补货审批",
+      "重启后从本地 XML 恢复业务数据"
+    ],
+    "stakeholders": ["运营人员", "仓库管理员", "团队负责人"],
+    "glossary": [
+      {"term": "SKU", "definition": "最小库存管理单元，包含编码、名称、当前库存和安全库存。"},
+      {"term": "超卖", "definition": "订单占用数量超过当前可用库存的情况，必须被阻止。"}
+    ]
+  },
+  "business_logic": "运营人员维护 SKU → 创建订单时校验库存并扣减 → 库存低于安全库存时进入预警状态 → 提交补货申请并由负责人审批 → 审批通过后增加库存；应用关闭并重启后从本地 XML 恢复 SKU、订单和库存状态。",
+  "business_rules": [
+    {
+      "id": "BR-ERP-01",
+      "title": "库存不足时禁止下单",
+      "statement": "创建订单扣减库存前必须校验可用库存；库存不足时返回业务错误，不生成订单也不修改库存。",
+      "acceptance": "当订单数量大于库存时，订单保存失败、库存保持不变、界面显示明确错误。",
+      "priority": "P0",
+      "category": "invariant",
+      "requirement_ids": ["R2"]
+    },
+    {
+      "id": "BR-ERP-02",
+      "title": "低库存预警与补货审批",
+      "statement": "SKU 库存低于安全库存时进入低库存状态；补货申请必须经过审批后才更新库存。",
+      "acceptance": "库存低于阈值后出现预警；未审批的补货申请不改变库存；审批通过后库存增加。",
+      "priority": "P0",
+      "category": "workflow",
+      "requirement_ids": ["R3"]
+    },
+    {
+      "id": "BR-ERP-03",
+      "title": "XML 重启一致性",
+      "statement": "所有业务数据在重启后必须从本地 XML 恢复，订单、库存与审批状态保持一致。",
+      "acceptance": "写入业务数据后重启应用，重新加载的 SKU、订单、库存状态与关闭前一致。",
+      "priority": "P1",
+      "category": "policy",
+      "requirement_ids": ["R4"]
+    }
+  ],
+  "requirements": [
+    {
+      "id": "R1",
+      "title": "SKU 管理",
+      "goal": "运营人员可以新增、编辑和查询 SKU 及当前库存。",
+      "acceptance": "新增 SKU 后可以在列表查询到，重启后仍然存在。",
+      "category": "functional",
+      "priority": "P0",
+      "business_rule_ids": ["BR-ERP-03"]
+    },
+    {
+      "id": "R2",
+      "title": "订单与库存扣减",
+      "goal": "创建订单时按商品数量扣减库存，并阻止超卖。",
+      "acceptance": "库存充足时订单成功且库存减少；库存不足时订单失败且库存不变。",
+      "category": "functional",
+      "priority": "P0",
+      "business_rule_ids": ["BR-ERP-01"]
+    },
+    {
+      "id": "R3",
+      "title": "低库存预警与补货审批",
+      "goal": "系统识别低于安全库存的 SKU，并支持补货申请与审批。",
+      "acceptance": "低库存 SKU 被标记；补货申请审批通过后库存正确增加。",
+      "category": "functional",
+      "priority": "P0",
+      "business_rule_ids": ["BR-ERP-02"]
+    },
+    {
+      "id": "R4",
+      "title": "本地持久化与冒烟入口",
+      "goal": "业务数据使用本地 XML 持久化，并提供 --smoke-test 自动冒烟入口。",
+      "acceptance": "应用支持 --smoke-test 无弹窗运行，退出码为 0 并生成 smoke.ok；重启后业务数据一致。",
+      "category": "functional",
+      "priority": "P1",
+      "business_rule_ids": ["BR-ERP-03"]
+    }
+  ],
+  "constraints": [
+    {"id": "C1", "category": "platform", "detail": "Windows 桌面应用，使用 .NET Framework csc.exe 编译", "status": "specified"},
+    {"id": "C2", "category": "stack", "detail": "C# 5 / WinForms；本地 XML 持久化，不依赖云服务", "status": "specified"},
+    {"id": "C3", "category": "coding_standard", "detail": "必须遵守 C# 5 语法基线，禁止使用 C# 6+ 语法糖", "status": "specified"}
+  ],
+  "target_stack": {
+    "language": "C# 5",
+    "platform": "windows-desktop",
+    "backend": "WinForms / .NET Framework",
+    "frontend": "WinForms",
+    "database": "本地 XML",
+    "deployment": "Windows 桌面 EXE"
+  },
+  "coding_standards": {
+    "language": "C#",
+    "style_guide": "团队 C# 5 / WinForms 规范",
+    "rules": [
+      {
+        "id": "CS-ERP-01",
+        "category": "style",
+        "level": "must",
+        "requirement": "只使用 .NET Framework csc.exe 支持的 C# 5 语法，禁止字符串插值、空条件运算符、nameof、out var 和表达式体方法。",
+        "applies_to": ["src/**/*.cs"],
+        "correct_example": "long data = resp != null ? resp.Data : 0;",
+        "wrong_example": "long data = resp?.Data ?? 0;",
+        "forbidden_patterns": ["\\$\\\"", "\\?\\.", "\\bnameof\\s*\\(", "\\bout\\s+var\\b"]
+      },
+      {
+        "id": "CS-ERP-02",
+        "category": "error_handling",
+        "level": "must",
+        "requirement": "业务错误必须返回明确的错误码/提示，不得静默吞掉异常或伪造成功结果。",
+        "applies_to": ["src/**/*.cs"],
+        "forbidden_patterns": []
+      },
+      {
+        "id": "CS-ERP-03",
+        "category": "testing",
+        "level": "must",
+        "requirement": "--smoke-test 分支必须在 Main 入口优先执行，通过内置断言后再写入 smoke.ok，不能弹出阻塞窗口。",
+        "applies_to": ["src/Program.cs"],
+        "forbidden_patterns": []
+      },
+      {
+        "id": "CS-ERP-04",
+        "category": "structure",
+        "level": "should",
+        "requirement": "按领域服务拆分 SKU、订单、库存与补货逻辑，界面层不直接拼装 XML。",
+        "applies_to": ["src/**/*.cs"],
+        "forbidden_patterns": []
+      }
+    ]
+  },
+  "delivery": {
+    "artifacts": ["可编译 C# 源码", "StudioApp.exe", "冒烟测试报告", "README"],
+    "test_strategy": "csc.exe 编译 + --smoke-test 独立冒烟 + 关键业务规则断言",
+    "quality_gates": ["编译无错误", "smoke-test 退出码为 0", "超卖与补货审批规则用例通过", "重启 XML 数据一致"],
+    "ci_requirements": ["Windows 环境安装 csc.exe", "编译全部 C# 源码", "运行 --smoke-test"],
+    "review_requirements": ["人工确认库存与补货规则", "审查 C# 5 兼容性"]
+  },
+  "assumptions": [
+    {"id": "A1", "statement": "首期不接入云端同步，所有数据保存在本机。", "status": "confirmed"}
+  ],
+  "open_questions": [
+    {"id": "Q1", "question": "是否需要多仓库库存？", "blocking": false}
+  ],
+  "out_of_scope": ["云同步", "多用户并发编辑", "支付与物流对接"],
+  "source_documents": [
+    {"id": "DOC-1", "title": "ERP 业务需求与流程", "kind": "requirements", "location": "examples/erp-desktop-full/docs/requirements-spec.md"},
+    {"id": "DOC-2", "title": "C# 5 编码约束", "kind": "coding_standard", "location": "docs/coding-standards/csharp5.md"}
+  ]
+}

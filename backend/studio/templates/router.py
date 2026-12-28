@@ -54,6 +54,8 @@ def _score_template(tpl: ProjectTemplate, haystack: str) -> RouteCandidate:
             score -= 4.0
             matched.append(f"-{kw}")
 
+    if tpl.id == "threejs-web" and any(k.lower() in haystack for k in sig.strong_keywords) and score > 0:
+        score += 10
     return RouteCandidate(
         template_id=tpl.id,
         name=tpl.name,
