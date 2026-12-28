@@ -9,6 +9,10 @@
 
 已确认的工程蓝图可通过 `POST /studio/runs/{rid}/orchestration-execute` 启动真实多文件生成、Git Worktree 门禁、自愈、持久化恢复与人工写回。原 `/orchestration-fanout` 为编排预览，真实测试证据以新执行接口为准。依赖安装和启动命令、实现边界与测试方式见 [真实执行引擎说明](docs/architecture/langgraph-execution-engine.md)，第三组对接见 [执行接口契约](docs/contracts/execution-to-ui-api.md)，本地执行限制见 [沙箱护栏](docs/security/sandbox-guardrails.md)。
 
+## V3 设计与 Codex 工作区执行
+
+对话工作台新建项目默认使用 V3 逻辑架构及工程详细设计，代码执行器默认仍为原流程。可独立选择 Codex 隔离工作区，并通过 Turbo 自动推进、修复和宿主复验。现有模型路由、已生成运行与正式放行策略保留兼容。新分支的启动指引、隔离预检方式及已验证/待验证边界见 [Studio V3 与 Codex 工作区集成](docs/architecture/studio-codex-integration.md)。
+
 ## 工作流控制台（新增主入口）
 
 运行 `python -m backend`（Python 3.11+），打开 <http://127.0.0.1:8010/> 进入对话工作台。默认使用正式数据库 .local/plans.sqlite3。经典工作台保留在 <http://127.0.0.1:8010/frontend/studio.html>。本机设置 STUDIO_CHAT_ENABLED=0 可恢复原入口。
