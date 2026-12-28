@@ -65,6 +65,10 @@ def validate(lane, config):
         k in config for k in ("coding_worker", "max_local_repairs", "lane_timeout_s")
     ):
         selected = config.get("coding_worker")
+        if selected == "legacy":
+            if any(k in config for k in ("max_local_repairs", "lane_timeout_s")):
+                raise ValueError("legacy 不接受 CLI 专属预算")
+            return config
         if selected != "codex_workspace" and (lane != "WP2" or selected != "cli"):
             raise ValueError("CLI 仅支持 WP2")
         if selected == "codex_workspace" and not lane:

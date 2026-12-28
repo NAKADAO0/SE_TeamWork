@@ -504,6 +504,7 @@ class WorkerState(TypedDict, total=False):
     error: str
     gate_base: str
     worker_result: dict | None
+    worker_retry_token: str | None
     model_usage: dict | None
 
 
@@ -898,8 +899,9 @@ class ExecutionCore:
                 opts['supervisor_mode'] = supervisor.configured()
                 integration_repair.configure(opts)
                 from . import codex_worker
-                codex_worker.freeze_options(opts)
                 gates.freeze(design, plan, opts)
+                codex_worker.resolve_lanes(design, plan, opts)
+                codex_worker.freeze_options(opts)
                 if opts.get('milestones'):
                     opts['stage_input'] = opts['milestones']
                     opts['milestones'] = long_runs.compile_stages(design, plan,
@@ -1037,7 +1039,7 @@ class ExecutionCore:
         graph.add_node('integration_repair', self._tracked('integration_repair', lambda s: integration_repair.execute(self,s,'integration_repair')))
         graph.add_node('qa_rework', self._tracked('qa_rework', self._qa_rework))
         graph.add_node('regression',self._tracked('regression',self._regression))
-        graph.add_node('milestone_repair',self._tracked('milestone_repair',lambda s:long_runs.repair(self,s)))
+        graph.add_node('milestone_repair',self._tracked('milestone_repair',self._milestone_repair))
         graph.add_conditional_edges('milestone_repair', lambda s:'dispatch' if s['status']=='running' else 'human')
         graph.add_conditional_edges('regression',lambda s: 'dispatch' if s['status']=='running' else
                                     'milestone_repair' if long_runs.needs_patch(s) else 'human')
@@ -1204,6 +1206,7 @@ class ExecutionCore:
             assets = web_assets.pins(root.root)
             options["baseline"]["files"].update(assets)
             options["acceptance_digest"] = gates.fingerprint([options["acceptance_digest"],assets])
+        gates.bind_pytest_files(root.root, options)
         dev_spec_doc = options['project_policy']
         (root.root / '.git' / 'project-dev-spec.md').write_text(
             render_project_dev_spec_markdown(dev_spec_doc),
@@ -1616,8 +1619,9 @@ class ExecutionCore:
     def _generate(self,s):
         lane=s['lane']
         sandbox=self.workspace(s['run_id']).worktree(lane['id'])
+        from . import codex_worker
         if (s['options'].get('recovery') and not s['options'].get('baseline', {}).get('files')
-                and s['options'].get('coding_worker') != 'codex_workspace'
+                and codex_worker.selected(s) != 'codex_workspace'
                 and s.get('test_summary',{}).get('category')=='test'):
             try:
                 return recovery.qa_retry(self,s,sandbox)
@@ -1625,9 +1629,9 @@ class ExecutionCore:
                 return dict(error='测试变更需要接管：'+str(exc),prompt_preview=[],model_usage=None)
         notes=run_route(self,s,'l3:'+lane['id'],sandbox,s['constraints'],lane['allowed_files'])
         constraints=[*s['constraints'],*notes]
-        from . import coding_worker, codex_worker
+        from . import coding_worker
         request = dict(s, constraints=constraints)
-        if s['options'].get('coding_worker') == codex_worker.BACKEND:
+        if codex_worker.selected(s) == codex_worker.BACKEND:
             result = codex_worker.generate(self, request, sandbox)
         else:
             result = coding_worker.generate(self, request, sandbox)
@@ -1916,7 +1920,7 @@ class ExecutionCore:
         callback = lambda kind, data: self.emit(rid, kind, dict(data, workstream_id=lane['id']))
         revision=None
         guarded=s['options'].get('recovery')
-        from . import arbitration
+        from . import arbitration, codex_worker
         conflict = arbitration.check_lane(self,s,sandbox) if guarded else None
         if conflict:
             s = dict(s,error='契约冲突，等待人工裁决')
@@ -1927,7 +1931,7 @@ class ExecutionCore:
                 s = dict(s, error='；'.join(errors))
         last = (s.get("constraints") or [{}])[-1]
         if (not after_debug and not s.get("error") and last.get("verifier_repair")
-                and s['options'].get('coding_worker') != 'codex_workspace'
+                and codex_worker.selected(s) != 'codex_workspace'
                 and last["file_path"] in lane["allowed_files"] and s["options"].get("turbo")):
             from . import debug_agent
             sources = {p.relative_to(sandbox.root).as_posix(): p.read_text(encoding="utf8")
@@ -2249,7 +2253,7 @@ class ExecutionCore:
             else:
                 category,owner=recovery.classify(result.get('stderr','')+' '+result.get('stdout',''))
             worker_failure = (s.get('worker_result') or {}).get('error_category')
-            if s['options'].get('coding_worker') == 'codex_workspace' and worker_failure in ('quota', 'billing'):
+            if codex_worker.selected(s) == 'codex_workspace' and worker_failure in ('quota', 'billing'):
                 # Redacted worker evidence intentionally contains no provider logs
                 # or reset dates. Keep the category but do not invent a quota retry.
                 category, owner = worker_failure, ('等待模型额度恢复' if worker_failure == 'quota' else '配置')
@@ -2682,7 +2686,8 @@ class ExecutionCore:
         doc = (s['options'].get('project_policy') or {}).get('structured')
         if doc:
             from . import contract_gate as cg
-            acceptance = list(acceptance) + cg.final_review(doc, root.root, report, self.provider)
+            review_opts = {'strict_semantics': True} if s['options'].get('design_flow') == 'v3' else {}
+            acceptance = list(acceptance) + cg.final_review(doc, root.root, report, self.provider, **review_opts)
             report['acceptance'] = acceptance
             passed = report['passed'] = passed and all(row['passed'] for row in acceptance)
         report['checks'] = gates.evidence(report, s['options'], time.monotonic() - started)
@@ -2736,19 +2741,44 @@ class ExecutionCore:
                         or any(q.get('key') and q['status']!='verified' for q in s.get('qa',[]))):
                     return 'human'
             return END
+        from . import codex_worker
+        has_codex = codex_worker.any_selected(s['options'])
         if long_runs.needs_patch(s):
+            if has_codex:
+                self.emit(s['run_id'], 'integration_repair.blocked', dict(reason='codex_milestone_repair_unavailable'))
+                return 'human'
             return 'milestone_repair'
         if integration_repair.enabled(s):
+            if has_codex:
+                try:
+                    return integration_repair.plan(s)['route']
+                except integration_repair.Blocked as exc:
+                    self.emit(s['run_id'], 'integration_repair.blocked', dict(reason=str(exc)))
+                    return 'human'
             return integration_repair.route(s)
+        if has_codex:
+            self.emit(s['run_id'], 'integration_repair.blocked', dict(reason='codex_requires_integration_repair'))
+            return 'human'
         if (s.get('report') and s['design']['target_stack'].get('backend') in ('windows-desktop','fastapi')
                 and (s['options'].get('recovery') or qa_checks.rounds(s.get('qa',[])) < min(s['options'].get('qa_budget',0),3))
                 and any(q['status']=='open' for q in s.get('qa',[]))):
             return 'qa_rework'
         return 'human'
 
+    def _milestone_repair(self, s):
+        from . import codex_worker
+        if codex_worker.any_selected(s['options']):
+            self.emit(s['run_id'], 'integration_repair.blocked', dict(reason='codex_milestone_repair_unavailable'))
+            return dict(status='awaiting_approval')
+        return long_runs.repair(self,s)
+
     def _qa_rework(self, s):
         if integration_repair.enabled(s):
             return integration_repair.execute(self,s,'qa_rework')
+        from . import codex_worker
+        if codex_worker.any_selected(s['options']):
+            self.emit(s['run_id'], 'integration_repair.blocked', dict(reason='codex_requires_integration_repair'))
+            return dict(status='awaiting_approval')
         rid, report = s['run_id'], s['report']
         root = self.workspace(rid)
         qa = copy.deepcopy(s.get('qa', []))
@@ -2903,8 +2933,27 @@ class ExecutionCore:
                 constraint["verifier_repair"] = True
             # Keep the parent interrupt checkpoint intact; update only this worker.
             # The merge node incorporates persisted human constraints after resume.
-            self.worker.update_state(cfg, dict(options=state['options'], constraints=comments, feedback=reflect(worker.get('test_summary', {}), comments, project_policy=state['options'].get('project_policy')), retry_count=0,
-                                               error='', status='awaiting_approval'), as_node='generator_node' if edited_code is not None or recheck or actor == 'superagent' else 'reflection_node')
+            from . import codex_worker
+            retry_token = None
+            if recheck and edited_code is None and codex_worker.selected(state, lane['id']) == codex_worker.BACKEND and (
+                    (worker.get('worker_result') or {}).get('status') == 'blocked'):
+                # No retry when an in-flight process outcome is unknown; an
+                # explicit recheck may consume one known terminal token only.
+                if not checkpoint:
+                    raise ValueError('Codex 重试需要当前检查点')
+                retry_token = codex_worker.authorize_retry(self, dict(worker, options=state['options']),
+                                                          self.workspace(rid).worktree(lane['id']))
+            update = dict(options=state['options'], constraints=comments,
+                          feedback=reflect(worker.get('test_summary', {}), comments, project_policy=state['options'].get('project_policy')),
+                          retry_count=0, error='', status='awaiting_approval')
+            if retry_token:
+                # Recheck only the unchanged frozen scope; the operator's note
+                # is audit evidence, not a new authority/contract.
+                update.update(worker_retry_token=retry_token, worker_result=None,
+                              constraints=worker.get('constraints', []), feedback=worker.get('feedback', {}))
+            self.worker.update_state(cfg, update,
+                                     as_node='context_node' if retry_token else
+                                     'generator_node' if edited_code is not None or recheck or actor == 'superagent' else 'reflection_node')
             with self.db() as db:
                 row = db.execute('SELECT lane_id FROM execution_hitl_pending WHERE run_id=?', (rid,)).fetchone()
                 ids = _pending_lanes(row[0]) if row else []

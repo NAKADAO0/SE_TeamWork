@@ -85,6 +85,10 @@ def plan(state):
         sum(p in t.get("target_files",[]) for t in tasks)!=1 for p in paths):
         raise Blocked("ambiguous_owner")
     owner_lanes={w["id"] for w in streams if expected.intersection(w["task_ids"])}
+    from . import codex_worker
+    codex_owners = {lane for lane in owner_lanes if codex_worker.selected(state, lane) == codex_worker.BACKEND}
+    if codex_owners and codex_owners != owner_lanes:
+        raise Blocked("mixed_executor")
     affected=iterations.affected_tasks(state["plan"],state["design"],paths)
     lanes=sorted(w["id"] for w in streams if affected.intersection(w["task_ids"]))
     interfaces=sorted({ref for t in tasks if t["id"] in expected for ref in t.get("contract_refs",[]) or []})
@@ -100,7 +104,8 @@ def plan(state):
     roots=sorted({recovery.digest([opts["acceptance_digest"],q["key"],interfaces,q.get("error_type") or q.get("category","code")]) for q in issues})
     return dict(parent_sha=report["commit_sha"],acceptance_digest=opts["acceptance_digest"],
                 issue_ids=sorted(q["id"] for q in issues),owners=owners,affected_lanes=lanes,
-                allowed_files=sorted(paths),interfaces=interfaces,roots=roots,route=route)
+                allowed_files=sorted(paths),interfaces=interfaces,roots=roots,route=route,
+                **({"executor": codex_worker.BACKEND} if codex_owners else {}))
 
 
 def route(state):
@@ -271,7 +276,9 @@ def _check(state,job,box,invoke,before):
 
 def _guard(core,state,job,root,deadline):
     opts=state["options"]
-    if os.getenv("WF_INTEGRATION_REPAIR")!="1" or os.getenv("WF_SUPER_AGENT_WORKER")!="1" or os.getenv("WF_CLI_WATCHDOG","1")!="1" or supervisor.mode(opts)!="bounded":
+    from . import codex_worker
+    worker_flag = "WF_CODEX_WORKSPACE" if job.get("executor") == codex_worker.BACKEND else "WF_SUPER_AGENT_WORKER"
+    if os.getenv("WF_INTEGRATION_REPAIR")!="1" or os.getenv(worker_flag)!="1" or os.getenv("WF_CLI_WATCHDOG","1")!="1" or supervisor.mode(opts)!="bounded":
         raise Blocked("disabled")
     if time.time()>=deadline:
         raise Blocked("timeout")
@@ -295,7 +302,8 @@ def _candidate(core,state,job,root,work,box,deadline):
     def cancelled():
         with core.db() as db:
             row=db.execute("SELECT requested FROM execution_pause WHERE run_id=?",(rid,)).fetchone()
-        return bool(row and row[0]) or os.getenv("WF_INTEGRATION_REPAIR")!="1"
+        return (bool(row and row[0]) or os.getenv("WF_INTEGRATION_REPAIR")!="1"
+                or (job.get("executor") == "codex_workspace" and os.getenv("WF_CODEX_WORKSPACE")!="1"))
     def invoke(args,stdin=b"",test=False):
         left=deadline-time.time()
         if left<=0 or cancelled():
@@ -325,7 +333,18 @@ def _candidate(core,state,job,root,work,box,deadline):
             root.guard.check_path(root.root,name,allowed)
     issues=_issues(state)
     sources={name:original[name].decode("utf8") for name in allowed}
-    if job["route"]=="integration_repair":
+    from . import codex_worker
+    if job.get("executor") == codex_worker.BACKEND:
+        prior = _check(state, job, box, invoke, True)
+        try:
+            changed = codex_worker.integration_candidate(core, state, job, work, deadline, cancelled)
+        except codex_worker.Blocked as exc:
+            raise Blocked(str(exc)) from exc
+        edits = [dict(path=name,before=sources[name],after=value) for name,value in changed.items()]
+        promote(box,sources,{**sources,**changed},allowed,acceptance.frozen_paths(opts),
+                lambda:{p:resolve_file(box.root,p).read_bytes().decode("utf8") for p in allowed},
+                source=codex_worker.BACKEND)
+    elif job["route"]=="integration_repair":
         prior=_check(state,job,box,invoke,True)
         script=os.getenv("WF_WORKER_CLI")
         if script and not Path(script).is_absolute():
@@ -407,7 +426,7 @@ def execute(core,state,route_name):
                     raise Blocked("commit_mismatch")
                 for name, before in prev.items():
                     provenance.record(root, name, before, provenance.sha(resolve_file(root.root, name)),
-                                      "integration_repair", ",".join(job["owners"]))
+                                      job.get("executor", "integration_repair"), ",".join(job["owners"]))
             finally:
                 root.git("worktree","remove","--force",str(path),check=False)
         transition(core,rid,job,"committed",commit)

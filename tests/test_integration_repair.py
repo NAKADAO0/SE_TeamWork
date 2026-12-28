@@ -269,3 +269,37 @@ def test_single_module_qa_rework_runs_isolated(engine,tmp_path,monkeypatch):
     s.update(engine._integrate(s))
     assert s['report']['passed'],s['report']['test_summary']
     assert s['qa'][0]['verified_at']==s['main_commit']!=before
+
+
+def test_codex_owner_ticket_and_mixed_block(engine,tmp_path,monkeypatch):
+    _,s,_=synthetic(engine,tmp_path,monkeypatch)
+    s["options"]["lane_config"] = {"orders":{"coding_worker":"codex_workspace"},
+                                    "payments":{"coding_worker":"codex_workspace"}}
+    assert repair.plan(s)["executor"] == "codex_workspace"
+    s["options"]["lane_config"]["payments"]["coding_worker"] = "legacy"
+    with pytest.raises(repair.Blocked, match="mixed_executor"):
+        repair.plan(s)
+    assert engine._after_integration(s) == "human"
+
+
+def test_codex_integration_candidate_stays_unverified(engine,tmp_path,monkeypatch):
+    from backend.studio import codex_worker as worker
+    box,s,_=synthetic(engine,tmp_path,monkeypatch)
+    monkeypatch.setenv("WF_CODEX_WORKSPACE","1")
+    s["options"]["lane_config"]={"orders":{"coding_worker":"codex_workspace"},
+                                 "payments":{"coding_worker":"codex_workspace"}}
+    worker.freeze_options(s["options"])
+    ticket,deadline=repair.reserve(engine,s,repair.plan(s))
+    calls=[]
+    def transport(root, req, timeout, cancel):
+        calls.append(req)
+        assert not (root/"tests/test_flow.py").exists()
+        assert not (root/".git").exists()
+        assert req["lane_id"]=="integration" and sorted(req["allowed"]) == ["app/orders.py", "app/payments.py"]
+        (root/"app/payments.py").write_text(SKY["payments"].replace("+1",""))
+        return dict(reason="exit",exit_code=0)
+    monkeypatch.setattr(worker,"run_workspace",transport)
+    changed=worker.integration_candidate(engine,s,ticket,box,deadline,lambda:False)
+    assert changed == {"app/payments.py":SKY["payments"].replace("+1","")}
+    assert box.root.joinpath("app/payments.py").read_text()==SKY["payments"]
+    assert len(calls)==1

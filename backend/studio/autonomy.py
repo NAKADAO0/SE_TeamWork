@@ -601,7 +601,14 @@ def repair(engine,state,lanes,failure=""):
     blocked = [k for k,l in lanes.items() if l.get("status")=="awaiting_approval"]
     if not blocked and not failure:
         return {}
+    from . import codex_worker
     for k in blocked:
+        # Selected Codex transport/boundary failure is not a code rejection.
+        # Its durable worker outcome owns the explicit retry/stop decision.
+        # Let genuine independently tested imported code use normal diagnosis.
+        if (codex_worker.selected(state, k) == codex_worker.BACKEND
+                and (lanes[k].get("worker_result") or {}).get("status") == "blocked"):
+            return {}
         latest = next((e for e in reversed(history) if e["lane"]==k and e["kind"]=="review"),{})
         if arbitration.pending(history,k) or latest.get("static_risks"):
             return {}

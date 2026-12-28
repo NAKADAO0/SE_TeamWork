@@ -8,6 +8,7 @@ from backend.chat_mode import chat_enabled
 from pathlib import Path
 import threading
 from contextlib import closing
+from typing import Literal
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException, Request, Query
 from fastapi.responses import StreamingResponse
@@ -69,6 +70,8 @@ def _merge_execution_lanes(dsl, lanes):
         lane['execution_status'] = executed.get('status')
         if executed.get('sandbox'):
             lane['sandbox'] = executed['sandbox']
+        if executed.get('worker_result'):
+            lane['worker_result'] = executed['worker_result']
         task_map = {task.get('id'): task for task in (lane.get('tasks') or [])}
         for item in executed.get('tasks') or []:
             target = task_map.get(item.get('id'))
@@ -148,6 +151,7 @@ class ExecuteBody(BaseModel):
     repair_parallelism: int = Field(default=2, ge=1, le=4)
     execution_limits: ExecutionLimits | None = None
     lane_config: dict[str, dict] = Field(default_factory=dict)
+    coding_worker_default: Literal["legacy", "codex_workspace"] | None = None
 
     @field_validator("lane_config")
     @classmethod
@@ -189,6 +193,7 @@ class LaneSettings(BaseModel):
 class DispatchSettings(BaseModel):
     parallelism: int = Field(default=4, ge=1, le=4)
     qa_budget: int = Field(default=3, ge=0, le=3)
+    coding_worker_default: Literal["legacy", "codex_workspace"] | None = None
 
 
 def sandbox_options(state, plan, options):
@@ -196,7 +201,12 @@ def sandbox_options(state, plan, options):
     if 'token_budget' not in config.get('BP-PARSE', {}) and options.get('token_budget') == 4000:
         options['token_budget'] = 16000
     fanout = config.get('BP-FANOUT', {})
-    options.update(DispatchSettings.model_validate(fanout).model_dump())
+    dispatch = DispatchSettings.model_validate(fanout).model_dump()
+    default = options.get('coding_worker_default') or dispatch.pop('coding_worker_default')
+    dispatch.pop('coding_worker_default', None)
+    options.update(dispatch)
+    if default:
+        options['coding_worker_default'] = default
     for key in ("model_parallelism", "repair_parallelism", "early_development"):
         if key in fanout and key not in options:
             options[key] = getattr(ExecuteBody.model_validate({key: fanout[key]}), key)
@@ -286,7 +296,10 @@ def execution_router(store):
         if isinstance(cfg, dict) and cfg.get('policies') and not chat_enabled():
             raise HTTPException(422, '分级策略需启用对话工作台')
         try:
-            return compile_flow(android_build_plan(design, plan), design, opts, cfg)
+            from . import codex_worker
+            effective_plan = android_build_plan(design, plan)
+            codex_worker.resolve_lanes(design, effective_plan, opts)
+            return compile_flow(effective_plan, design, opts, cfg)
         except (KeyError, TypeError, ValueError) as exc:
             raise HTTPException(422, '编排定义无效：'+str(exc)) from exc
 
@@ -326,6 +339,20 @@ def execution_router(store):
         )
         return updated_state, new_doc
 
+    @router.get('/codex-workspace-capability')
+    def codex_workspace_capability(rid: str, request: Request):
+        from .iteration_api import require_local
+        from . import codex_worker
+        require_local(request)
+        state = storage.read(store, rid)
+        plan = _load_plan_bundle(state, store)['plan']
+        info = codex_worker.capability_probe()
+        if plan:
+            inventory = codex_worker.lane_inventory(_design_with_owned_files(state), plan,
+                                                    sandbox_options(state, plan, {}))
+            info.update(inventory)
+        return info
+
     @router.get('/workflow')
     def flow(rid: str):
         engine = core(rid)
@@ -343,7 +370,9 @@ def execution_router(store):
                 frozen = compile_canvas(state,plan,opts,state.get('flow_config',{}))
             except HTTPException as exc:
                 ref = state.get('plan_ref') or {}
-                if exc.status_code != 422 or not ref.get('plan_id') or ref.get('revision') is None:
+                if (state.get('design_flow') == 'v3' or opts.get('coding_worker_default') == 'codex_workspace'
+                        or any(c.get('coding_worker') == 'codex_workspace' for c in opts.get('lane_config', {}).values())
+                        or exc.status_code != 422 or not ref.get('plan_id') or ref.get('revision') is None):
                     raise
                 from . import preflight_repair
                 with _init_lock:
@@ -361,7 +390,9 @@ def execution_router(store):
                         frozen = compile_canvas(state, plan, sandbox_options(state, plan, {}), state.get('flow_config', {}))
                         return dict(**frozen, locked=False, sequence=state['sequence'])
                     except HTTPException as inner_exc:
-                        if inner_exc.status_code != 422:
+                        if (inner_exc.status_code != 422 or state.get('design_flow') == 'v3'
+                                or (state.get('orchestration_config') or {}).get('BP-FANOUT', {}).get('coding_worker_default') == 'codex_workspace'
+                                or any((c or {}).get('coding_worker') == 'codex_workspace' for c in (state.get('orchestration_config') or {}).values())):
                             raise
                         cur_ref = state.get('plan_ref') or {}
                         if not cur_ref.get('plan_id') or cur_ref.get('revision') is None:
@@ -429,18 +460,60 @@ def execution_router(store):
         with closing(store.connect()) as conn:
             if not confirmed_snapshot(conn, ref['plan_id'], ref['revision']):
                 raise HTTPException(409, '执行前请先人工确认有效计划')
-        from . import preflight_repair
+        from . import preflight_repair, codex_worker
+        from .execution_core import android_build_plan
         repairs = []
         plan_repaired = False
         design = _design_with_owned_files(state)
-        repaired_plan, repairs = _diagnose(store, rid,
-            design,
-            plan,
-            validator=engine.validate,
-            provider=engine.provider,
-            on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
-            on_usage=lambda usage: engine.emit(rid, 'model.usage', dict(node='plan_repair_agent', usage=usage)),
-        )
+        bound_v3 = state.get('design_flow') == 'v3'
+        if bound_v3:
+            from . import v3_flow
+            try:
+                if not v3_flow.verify_prepared(state, design, plan) or android_build_plan(design, plan) != plan:
+                    raise ValueError("正式执行计划与已确认的 V3 设计不一致")
+            except ValueError as exc:
+                raise HTTPException(409, str(exc)) from exc
+        # Explicit work-package backend selection must be resolved and probed
+        # before any automatic plan repair, template freeze or model call.
+        saved_opts = (engine.read(rid) or {}).get('options')
+        try:
+            if saved_opts is not None:
+                for lane, cfg in body.lane_config.items():
+                    if 'coding_worker' in cfg and cfg['coding_worker'] != saved_opts.get('lane_config', {}).get(lane, {}).get('coding_worker'):
+                        raise HTTPException(409, '执行器选择已冻结，请新建版本')
+                if body.coding_worker_default is not None and body.coding_worker_default != (saved_opts.get('coding_worker_default') or 'legacy'):
+                    raise HTTPException(409, '执行器选择已冻结，请新建版本')
+                selected_opts = saved_opts
+            else:
+                selected_opts = body.model_dump(exclude_unset=True)
+                if chat_enabled():
+                    sandbox_options(state, plan, selected_opts)
+                codex_worker.resolve_lanes(design, android_build_plan(design, plan), selected_opts)
+            selected_cli = any(c.get('coding_worker') == codex_worker.BACKEND for c in selected_opts.get('lane_config', {}).values())
+            if selected_cli:
+                if not chat_enabled():
+                    raise HTTPException(422, 'Codex 工作区执行器只通过正式 Studio 验收流程运行')
+                # A completed frozen execution is replayable even if its
+                # original CLI is currently unavailable; no new process runs.
+                if (engine.read(rid) or {}).get('status') != 'complete':
+                    status = codex_worker.capability_probe()
+                    if not status['available']:
+                        raise HTTPException(409, dict(reason_code='codex_workspace_unavailable', reason=status['reason']))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        if bound_v3 or selected_cli:
+            # V3 and explicit workspace execution are tied to the confirmed file
+            # owners and plan digest. Repairing it silently changes authority.
+            repaired_plan = plan
+        else:
+            repaired_plan, repairs = _diagnose(store, rid,
+                design,
+                plan,
+                validator=engine.validate,
+                provider=engine.provider,
+                on_event=lambda ev: engine.emit(rid, 'plan.repair', ev),
+                on_usage=lambda usage: engine.emit(rid, 'model.usage', dict(node='plan_repair_agent', usage=usage)),
+            )
         remaining_blockers = preflight_repair.find_preflight_blockers(design, repaired_plan, validator=engine.validate)
         if remaining_blockers:
             detail_msg = '；'.join(f"[{b['rule_id']}] {b['message']}" for b in remaining_blockers)
@@ -466,7 +539,7 @@ def execution_router(store):
         tpl_defaults = template_execution_defaults(state)
         fanout = (state.get('orchestration_config') or {}).get('BP-FANOUT', {})
         context_cfg = (state.get('orchestration_config') or {}).get('BP-PARSE', {})
-        options = {k:v for k,v in {**tpl_defaults, **context_cfg, **fanout}.items() if k in ('max_retries','timeout','token_budget','coverage_threshold','verify_command','scope_paths','parallelism','qa_budget','model_parallelism','repair_parallelism','early_development')}
+        options = {k:v for k,v in {**tpl_defaults, **context_cfg, **fanout}.items() if k in ('max_retries','timeout','token_budget','coverage_threshold','verify_command','scope_paths','parallelism','qa_budget','model_parallelism','repair_parallelism','early_development','coding_worker_default')}
         options.update(body.model_dump(exclude_unset=True))
         try:
             from .codegen.policy import resolve_project_rules
@@ -488,11 +561,15 @@ def execution_router(store):
             options['project_policy'] = resolved_rules
             options['project_policy_digest'] = resolved_rules['digest']
             from .acceptance import freeze
+            if bound_v3 and not design.get("engineering_v2") and design.get("v3_coverage_floor") is not None:
+                options["coverage_threshold"] = max(options.get("coverage_threshold") or 0, design["v3_coverage_floor"])
             if state.get("visual_review") and design.get("target_stack",{}).get("backend") == "fastapi":
                 options["visual_review"] = True
             freeze(design, plan, options)
             if plan_repaired:
                 options['plan_repaired'] = True
+            if bound_v3:
+                options['design_flow'] = 'v3'
             if tpl_binding.get('template_id') and tpl_binding.get('status') != 'frozen':
                 def _freeze_tpl(s):
                     cur = dict(s.get('project_template') or {})
@@ -505,6 +582,11 @@ def execution_router(store):
                 options['recovery'] = True
                 options['turbo'] = bool(state.get('turbo'))
                 options['auto_supervise'] = bool(state.get('auto_supervise') and options['turbo'])
+                # Freeze the selections determined before any repair or mutation.
+                if selected_cli or saved_opts is not None:
+                    options['lane_config'] = selected_opts.get('lane_config', {})
+                    options['coding_worker_default'] = selected_opts.get('coding_worker_default')
+                codex_worker.resolve_lanes(design, android_build_plan(design, plan), options)
                 options['flow'] = compile_canvas(state,plan,options,state.get('flow_config',{}))
                 if not plan_repaired and body.flow_digest and body.flow_digest != options['flow']['digest']:
                     raise HTTPException(409,'画布已更新，请刷新后按最新定义启动')

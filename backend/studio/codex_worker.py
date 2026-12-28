@@ -10,6 +10,7 @@ import os
 import stat
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,77 @@ MAX_FILES = 80
 
 class Blocked(ValueError):
     """Stable public error code; never include subprocess stdout or credentials."""
+
+
+def lane_inventory(design, plan, options):
+    """Static capability of confirmed work packages; never starts a CLI."""
+    roles = {item["path"]: item["role"] for item in design["repo_layout"]}
+    by_id = {t["id"]: t for t in plan["tasks"]}
+    eligible, unsupported, host = [], {}, []
+    for lane in plan["workstreams"]:
+        lane_id = lane["id"]
+        tasks = [by_id[t] for t in lane["task_ids"]]
+        targets = {p for t in tasks for p in t.get("target_files", [])}
+        if options.get("iteration"):
+            targets &= set(options["iteration"]["delta"]["files"])
+        implementation = {p for p in targets if roles.get(p) not in ("test", "contract", "scaffold")}
+        if not implementation:
+            host.append(lane_id)
+            continue
+        tests = {p for t in tasks for p in t.get("test_files", [])}
+        try:
+            _scope(dict(design=design, options=options, constraints=[],
+                        lane=dict(tasks=tasks, id=lane_id, allowed_files=sorted(targets | tests),
+                                  gate_tests=sorted(tests))))
+        except (Blocked, ValueError) as exc:
+            unsupported[lane_id] = str(exc) if isinstance(exc, Blocked) else "invalid_scope"
+        else:
+            eligible.append(lane_id)
+    return dict(eligible_lanes=eligible, unsupported_lanes=unsupported, host_lanes=host)
+
+
+def resolve_lanes(design, plan, options):
+    """Freeze explicit/default executor choices onto the actual plan lanes.
+
+    Unsupported implementation lanes must get a conscious legacy choice or
+    a revised plan; a global Codex choice cannot silently downgrade them.
+    Host-only lanes keep their independent verifier/scaffold paths.
+    """
+    default = options.get("coding_worker_default") or "legacy"
+    if default not in ("legacy", BACKEND):
+        raise ValueError("invalid coding_worker_default")
+    configs = options.setdefault("lane_config", {})
+    if default == "legacy" and not any(c.get("coding_worker") == BACKEND for c in configs.values()):
+        return options
+    inventory = lane_inventory(design, plan, options)
+    expected = set(inventory["eligible_lanes"]) | set(inventory["unsupported_lanes"]) | set(inventory["host_lanes"])
+    unknown = {key for key, cfg in configs.items() if cfg.get("coding_worker") == BACKEND and key not in expected}
+    if unknown:
+        raise ValueError("未知 Codex 工作包：" + ",".join(sorted(unknown)))
+    for key in expected:
+        config = configs.get(key, {})
+        selected = config.get("coding_worker")
+        if selected is None and default == BACKEND and key not in inventory["host_lanes"]:
+            selected = BACKEND
+        if selected != BACKEND:
+            continue
+        if key not in inventory["eligible_lanes"]:
+            reason = inventory["unsupported_lanes"].get(key, "host_only")
+            raise ValueError(f"{key} 不能使用 Codex 工作区：{reason}；请修订工作包或明确选择 legacy")
+        configs[key] = dict(config, coding_worker=BACKEND)
+    options["coding_worker_default"] = default
+    return options
+
+
+def selected(state, lane_id=None):
+    """Read the frozen map, even after Supervisor restores worker options."""
+    opts = state["options"]
+    lane_id = lane_id or (state.get("lane") or {}).get("id")
+    return opts.get("lane_config", {}).get(lane_id, {}).get("coding_worker", opts.get("coding_worker"))
+
+
+def any_selected(options):
+    return any(c.get("coding_worker") == BACKEND for c in options.get("lane_config", {}).values())
 
 
 def freeze_options(options):
@@ -108,6 +180,26 @@ def isolation_available():
         return False
 
 
+def capability_probe():
+    """Local-only executable, native isolation and login status probe."""
+    if os.getenv("WF_CODEX_WORKSPACE") != "1":
+        return dict(available=False, reason="disabled")
+    binary = resolve_codex_bin()
+    if not binary:
+        return dict(available=False, reason="cli_unavailable")
+    if not isolation_available():
+        return dict(available=False, reason="isolation_unavailable")
+    try:
+        with tempfile.TemporaryDirectory(prefix="studio-codex-auth-") as temp:
+            response = run_cli([binary, "login", "status"], Path(temp),
+                               {"env": _env(), "timeout": 20})
+        if response["reason"] != "exit" or response["exit_code"] != 0:
+            return dict(available=False, reason="auth_unavailable")
+    except (OSError, ValueError, KeyError):
+        return dict(available=False, reason="auth_unavailable")
+    return dict(available=True, reason="ready")
+
+
 def run_workspace(root, request, timeout, cancel):
     binary = resolve_codex_bin()
     if not binary:
@@ -149,6 +241,27 @@ def run_workspace(root, request, timeout, cancel):
                                             "timeout": max(0.001, deadline-time.monotonic())}, cancel=cancel)
     response["cli_invoked"] = True
     return response
+
+
+def _quota_wait(stdout, stderr, deadline):
+    """Persist parsed reset times only, never provider response text."""
+    now = datetime.now().astimezone().isoformat()
+    for line in (stderr + "\n" + stdout).splitlines():
+        try:
+            raw = json.loads(line)
+        except ValueError:
+            candidates = [line]
+        else:
+            if not isinstance(raw, dict):
+                continue
+            error = raw.get("error")
+            candidates = [raw.get("message"), error.get("message") if isinstance(error, dict) else error]
+        for message in candidates:
+            if isinstance(message, str) and (window := recovery.quota_window("Codex CLI " + message, now)):
+                retry, expires = window
+                return dict(retry_at=retry.isoformat(), expires_at=expires.isoformat(),
+                            within_lane_budget=retry.timestamp() < deadline)
+    return None
 
 
 def _usage(stdout):
@@ -194,6 +307,8 @@ def _scope(s):
     # target (e.g. SQL, JSON, binary or unsupported build configuration).
     # Tests, contracts and scaffolds belong to the host, not this worker.
     implementation = {p for p in targets if roles.get(p) not in ("test", "contract", "scaffold")}
+    if opts.get("iteration"):
+        implementation &= set(opts["iteration"]["delta"]["files"])
     last = (s.get("constraints") or [{}])[-1]
     if isinstance(last, dict) and last.get("verifier_repair"):
         requested = set(last.get("repair_paths") or [last.get("file_path")])
@@ -214,6 +329,13 @@ def _scope(s):
     # rather than depending on the CLI to respect a read-only instruction.
     readable = {p for p in writable(s["design"]) if not _private(p) and p not in tests}
     readable -= protected
+    # Explicit public scaffolding (module init, dependency manifests, ordinary
+    # read-only declarations) helps the child inspect imports without exposing
+    # frozen hidden tests or copying the entire repository.
+    readable |= {p for p, role in roles.items() if role == "scaffold" and not _private(p)
+                 and p not in tests and (Path(p).suffix.lower() in
+                    (".py", ".js", ".mjs", ".ts", ".json", ".toml", ".txt", ".md", ".xml")
+                    or Path(p).name in ("Dockerfile", "Makefile"))}
     readable |= allowed
     folded = [canonical(n) for n in readable | protected]
     if len(folded) != len(set(folded)):
@@ -323,12 +445,15 @@ def _promote_atomic(box, original, updated, allowed, protected, snapshot):
 
 
 def generate(core, s, box):
-    if s["options"].get("coding_worker") != BACKEND:
+    if selected(s) != BACKEND:
         return None
-    rid, opts, lane = s["run_id"], s["options"], s["lane"]
+    rid, lane = s["run_id"], s["lane"]
+    opts = {**s["options"], **s["options"].get("lane_config", {}).get(lane["id"], {})}
+    s = dict(s, options=opts)
     lane_id = lane["id"]
     info = dict(status="blocked", requested_backend=BACKEND, actual_backend=BACKEND,
-                cli_invoked=False, transport_started=False, changed_paths=[], checks=[])
+                cli_invoked=False, transport_started=False, process_reaped=False,
+                no_import=True, changed_paths=[], checks=[])
     result = dict(worker_result=info, error="", prompt_preview=[], model_usage=None)
     key = None
     claimed = False
@@ -344,12 +469,22 @@ def generate(core, s, box):
         allowed, protected, readable = _scope(s)
         original = _read(box, readable)
         parent = box.git("rev-parse", "HEAD")
-        key = recovery.digest([BACKEND, rid, lane_id, parent, opts["acceptance_digest"],
-                               s["retry_count"], s.get("constraints"), lane["tasks"],
-                               sorted(allowed), s.get("feedback"), settings])
-        info.update(candidate_id=key, base_commit=parent, acceptance_digest=opts["acceptance_digest"])
+        retry_token = s.get("worker_retry_token")
+        if (s.get("worker_result") or {}).get("status") == "imported":
+            retry_token = None
+        key_parts = [BACKEND, rid, lane_id, parent, opts["acceptance_digest"],
+                     s["retry_count"], s.get("constraints"), lane["tasks"],
+                     sorted(allowed), s.get("feedback"), settings]
+        # Old keys have no retry token. Preserve their replay identity exactly.
+        if retry_token:
+            key_parts.append(retry_token)
+        key = recovery.digest(key_parts)
+        evidence = dict(base_commit=parent, acceptance_digest=opts["acceptance_digest"],
+                        source_digest=fingerprint(original), scope_digest=fingerprint(sorted(allowed)))
+        info.update(candidate_id=key, **evidence)
         cached = repair_router.claim(core, rid, lane_id, key, opts.get("lane_timeout_s", 1200),
-                                     opts.get("max_local_repairs", 3) + 1)
+                                     opts.get("max_local_repairs", 3) + 1,
+                                     retry_token=retry_token, evidence=evidence)
         if cached:
             if not cached.get("error") and cached["worker_result"].get("content_digest") != fingerprint(original):
                 raise Blocked("stale_replay")
@@ -378,45 +513,79 @@ def generate(core, s, box):
                        readonly=sorted(set(original)-allowed), contract=lane["tasks"],
                        constraints=s.get("constraints", []), public_contracts=public,
                        failure=str(s.get("feedback") or "")[-2500:], settings=settings)
-        with tempfile.TemporaryDirectory(prefix="studio-codex-worker-") as temp:
-            root = Path(temp).resolve()
-            for name, value in original.items():
-                path = resolve_file(root, name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(value.encode("utf8"))
-            if cancel():
-                raise Blocked("cancelled")
-            remaining = deadline-time.time()
-            with model_slots.slot(settings.get("model") or BACKEND, "worker", cancel,
-                                  time.monotonic()+remaining):
-                if limits := execution_limits.active.get():
-                    limits.call()
-                if window := long_runs.active.get():
-                    window.reserve("calls")
-                info["transport_started"] = True
-                core.emit(rid, "codex_worker.started", dict(lane=lane_id, actual_backend=BACKEND,
-                          requested_backend=BACKEND, transport_started=True, cli_invoked=False,
-                          attempt_id=key, base_commit=parent, allowed=sorted(allowed)))
-                response = run_workspace(root, request, max(0.001, deadline-time.time()), cancel)
-                info["cli_invoked"] = bool(response.get("cli_invoked", True))
-            info["checks"].append(dict(kind="cli", reason=response.get("reason"),
-                exit_code=response.get("exit_code"), duration_ms=response.get("duration_ms")))
-            usage = _usage(response.get("stdout") or "")
-            result["model_usage"] = usage
-            core.emit(rid, "model.usage", dict(lane=lane_id, node="codex_workspace", usage=usage))
-            if response.get("reason") != "exit" or response.get("exit_code") != 0:
-                category = recovery.classify((response.get("stderr") or "") + (response.get("stdout") or ""))[0]
-                if category in ("quota", "billing"):
-                    raise Blocked(category)
-                raise Blocked(response.get("reason") if response.get("reason") in
-                              ("cancelled", "hung", "timeout") else "cli_failed")
-            updated = _candidate(root, original, allowed)
-            if (cancel() or box.git("rev-parse", "HEAD") != parent
-                    or _read(box, readable) != original or inspect_files(box.root, s["design"], opts, final=False)):
-                raise Blocked("cancelled_or_stale")
-            changes = _promote_atomic(box, original, updated, allowed, protected,
-                                      lambda: _read(box, readable))
-            info.update(status="imported", changed_paths=changes, content_digest=fingerprint(_read(box, readable)))
+        for transport_attempt in range(2):
+            with tempfile.TemporaryDirectory(prefix="studio-codex-worker-") as temp:
+                root = Path(temp).resolve()
+                for name, value in original.items():
+                    path = resolve_file(root, name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_bytes(value.encode("utf8"))
+                if cancel():
+                    raise Blocked("cancelled")
+                remaining = deadline-time.time()
+                with model_slots.slot(settings.get("model") or BACKEND, "worker", cancel,
+                                      time.monotonic()+remaining):
+                    if limits := execution_limits.active.get():
+                        limits.call()
+                    if window := long_runs.active.get():
+                        window.reserve("calls")
+                    info["transport_started"] = True
+                    request["transport_attempt"] = transport_attempt + 1
+                    core.emit(rid, "codex_worker.started", dict(lane=lane_id, actual_backend=BACKEND,
+                              requested_backend=BACKEND, transport_started=True, cli_invoked=False,
+                              attempt_id=key, transport_attempt=transport_attempt + 1,
+                              base_commit=parent, allowed=sorted(allowed)))
+                    response = run_workspace(root, request, max(0.001, deadline-time.time()), cancel)
+                    info["cli_invoked"] |= bool(response.get("cli_invoked", True))
+                    info["process_reaped"] = (response.get("reason") in ("exit", "hung", "timeout", "cancelled")
+                                              and type(response.get("exit_code")) is int)
+                info["checks"].append(dict(kind="cli", reason=response.get("reason"),
+                    exit_code=response.get("exit_code"), duration_ms=response.get("duration_ms")))
+                usage = _usage(response.get("stdout") or "")
+                result["model_usage"] = usage
+                core.emit(rid, "model.usage", dict(lane=lane_id, node="codex_workspace", usage=usage))
+                if response.get("reason") != "exit" or response.get("exit_code") != 0:
+                    category = recovery.classify((response.get("stderr") or "") + (response.get("stdout") or ""))[0]
+                    if category == "quota":
+                        wait = _quota_wait(response.get("stdout") or "", response.get("stderr") or "", deadline)
+                        if wait:
+                            info["quota_wait"] = wait
+                        raise Blocked("quota")
+                    if category == "billing":
+                        raise Blocked("billing")
+                    # An actual reaped process with a classified transport failure
+                    # can restart once from the same pristine trusted snapshot.
+                    # Keep the same logical claim/deadline and consume a new round.
+                    if (transport_attempt == 0 and info["process_reaped"]
+                            and (category == "transient" or response.get("reason") == "hung")
+                            and response.get("reason") not in ("timeout", "cancelled")
+                            and not cancel() and box.git("rev-parse", "HEAD") == parent
+                            and _read(box, readable) == original
+                            and not inspect_files(box.root, s["design"], opts, final=False)):
+                        try:
+                            repair_router.restart(core, key)
+                            deadline = repair_router.reserve(core, key)
+                        except ValueError:
+                            pass
+                        else:
+                            core.emit(rid, "codex_worker.transport_retry", dict(lane=lane_id,
+                                      attempt_id=key, reason="hung" if response.get("reason") == "hung" else "transient"))
+                            continue
+                    raise Blocked(response.get("reason") if response.get("reason") in
+                                  ("cancelled", "hung", "timeout", "unresolved")
+                                  else category if category == "transient" else "cli_failed")
+                updated = _candidate(root, original, allowed)
+                if (cancel() or box.git("rev-parse", "HEAD") != parent
+                        or _read(box, readable) != original or inspect_files(box.root, s["design"], opts, final=False)):
+                    raise Blocked("cancelled_or_stale")
+                # Once the host import starts, a crash/error cannot be interpreted
+                # as "definitely no import"; leave it conservatively non-retryable.
+                info["no_import"] = False
+                changes = _promote_atomic(box, original, updated, allowed, protected,
+                                          lambda: _read(box, readable))
+                info.update(status="imported", changed_paths=changes, content_digest=fingerprint(_read(box, readable)),
+                            recovery_action="independent_gate")
+                break
     except long_runs.Exhausted:
         if claimed:
             repair_router.finish(core, key, dict(result, error="Codex workspace blocked: budget"))
@@ -426,10 +595,150 @@ def generate(core, s, box):
             "BoundaryError": "candidate_boundary", "SyntaxError": "candidate_syntax",
             "OSError": "io_error", "ValueError": "policy"
         }.get(type(exc).__name__, "worker_error")
-        info.update(status="blocked", error_category=category)
+        info.update(status="blocked", error_category=category, recovery_action="new_revision")
+        if claimed and info["no_import"] and (not info["cli_invoked"] or info["process_reaped"]):
+            end, rounds = repair_router.remaining(core, key)
+            info.update(lane_deadline=end, remaining_rounds=rounds)
+            if end > time.time() and rounds > 0:
+                if category == "quota" and info.get("quota_wait", {}).get("within_lane_budget"):
+                    info["recovery_action"] = "wait_quota"
+                elif category in ("auth_unavailable", "isolation_unavailable", "cli_unavailable",
+                                  "transient", "hung", "timeout", "billing", "cancelled"):
+                    info["recovery_action"] = "retry_same_version"
+        if result["worker_result"].get("error_category") == "quota" and not info.get("quota_wait"):
+            info["recovery_action"] = "new_revision"
         result["error"] = "Codex workspace blocked: " + category
     if claimed:
         repair_router.finish(core, key, result)
     core.emit(rid, "codex_worker.blocked" if result["error"] else "codex_worker.imported",
               dict(lane=lane_id, **info))
     return result
+
+
+def integration_candidate(core, state, job, work, deadline, cancelled):
+    """One isolated CLI candidate for a P4.5 ticket.
+
+    P4.5 owns exclusive claim, exact failure reproduction, independent test
+    tree, review, promotion and retest. Never copy its full test tree into this
+    child workspace, even when multiple work packages must cooperate.
+    """
+    opts, rid = state["options"], state["run_id"]
+    settings = opts.get("codex_workspace_settings") or {}
+    if not settings.get("enabled") or os.getenv("WF_CODEX_WORKSPACE") != "1":
+        raise Blocked("disabled")
+    tasks = [t for t in state["plan"]["tasks"] if t["id"] in job["owners"]]
+    allowed = set(job["allowed_files"])
+    tests = {p for t in state["plan"]["tasks"] for p in t.get("test_files", [])}
+    scope = dict(design=state["design"], options=opts,
+                 lane=dict(tasks=tasks, allowed_files=sorted(allowed), gate_tests=sorted(tests)),
+                 constraints=[dict(verifier_repair=True, repair_paths=sorted(allowed))])
+    permitted, protected, readable = _scope(scope)
+    if permitted != allowed:
+        raise Blocked("repair_scope")
+    original = _read(work, readable)
+    if not allowed <= original.keys():
+        raise Blocked("missing_files")
+    parent = work.git("rev-parse", "HEAD")
+    if parent != job["parent_sha"] or inspect_files(work.root, state["design"], opts, final=False):
+        raise Blocked("stale")
+    from .codegen.policy import compact_policy_for_prompt
+    public = dict(api_contracts=state["design"].get("api_contracts", []),
+                  target_stack=state["design"].get("target_stack", {}),
+                  project_policy=compact_policy_for_prompt(opts["project_policy"], sorted(allowed)))
+    if len(json.dumps(public, ensure_ascii=False).encode("utf8")) > 120000:
+        raise Blocked("contract_context_budget")
+    issues = [q for q in state.get("qa", []) if q.get("id") in job["issue_ids"]]
+    request = dict(run_id=rid, lane_id="integration", attempt_id=job["repair_id"],
+                   base_commit=parent, acceptance_digest=job["acceptance_digest"],
+                   allowed=sorted(allowed), readonly=sorted(set(original)-allowed), contract=tasks,
+                   public_contracts=public, constraints=scope["constraints"],
+                   failure=[dict(case=q.get("key"), evidence=str(q.get("evidence") or "")[-1200:]) for q in issues],
+                   settings=settings)
+    with tempfile.TemporaryDirectory(prefix="studio-codex-integration-") as temp:
+        root = Path(temp).resolve()
+        for name, value in original.items():
+            path = resolve_file(root, name)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(value.encode("utf8"))
+        if cancelled() or time.time() >= deadline:
+            raise Blocked("cancelled")
+        with model_slots.slot(settings.get("model") or BACKEND, "worker", cancelled,
+                              time.monotonic()+deadline-time.time()):
+            if limits := execution_limits.active.get():
+                limits.call()
+            if window := long_runs.active.get():
+                window.reserve("calls")
+            core.emit(rid, "codex_worker.started", dict(lane="integration", requested_backend=BACKEND,
+                      actual_backend=BACKEND, attempt_id=job["repair_id"], transport_started=True,
+                      cli_invoked=False, base_commit=parent, allowed=sorted(allowed)))
+            response = run_workspace(root, request, max(0.001, deadline-time.time()), cancelled)
+        usage = _usage(response.get("stdout") or "")
+        core.emit(rid, "model.usage", dict(lane="integration", node=BACKEND, usage=usage))
+        if response.get("reason") != "exit" or response.get("exit_code") != 0:
+            category = recovery.classify((response.get("stderr") or "") + (response.get("stdout") or ""))[0]
+            raise Blocked(category if category in ("quota", "billing") else "integration_cli_failed")
+        updated = _candidate(root, original, allowed)
+        if cancelled() or time.time() >= deadline or work.git("rev-parse", "HEAD") != parent or _read(work, readable) != original:
+            raise Blocked("cancelled_or_stale")
+        changed = {name: value for name, value in updated.items() if original.get(name) != value}
+        if not changed or not changed.keys() <= allowed:
+            raise Blocked("integration_scope")
+        # Validate full text candidate without writing any file. P4.5 imports
+        # and independently verifies its own private test tree.
+        preview = SimpleNamespace(root=work.root, write_files=lambda *_a, **_k: None)
+        promote(preview, original, updated, allowed, protected, lambda: _read(work, readable), source=BACKEND)
+        core.emit(rid, "codex_worker.candidate", dict(lane="integration", requested_backend=BACKEND,
+                  actual_backend=BACKEND, attempt_id=job["repair_id"], cli_invoked=bool(response.get("cli_invoked", True)),
+                  changed_paths=sorted(changed), status="candidate_unverified"))
+        return changed
+
+
+def authorize_retry(core, state, box):
+    """Called under the engine run lock, before dispatching a new attempt."""
+    info = state.get("worker_result") or {}
+    if selected(state) != BACKEND or not info.get("candidate_id"):
+        raise ValueError("没有可恢复的 Codex 工作包")
+    allowed, _, readable = _scope(state)
+    opts = state["options"]
+    evidence = dict(source_digest=fingerprint(_read(box, readable)), scope_digest=fingerprint(sorted(allowed)),
+                    base_commit=box.git("rev-parse", "HEAD"), acceptance_digest=opts["acceptance_digest"])
+    if inspect_files(box.root, state["design"], opts, final=False):
+        raise ValueError("冻结验收已变化")
+    return repair_router.authorize_codex_retry(core, state["run_id"], state["lane"]["id"],
+                                               info["candidate_id"], evidence)
+
+
+def supervise_quota(store, core, rid, state):
+    """Use only a recorded reset time and still-valid bounded attempt."""
+    if state.get("status") != "awaiting_approval" or not state.get("options", {}).get("auto_supervise"):
+        return False
+    now = datetime.now().astimezone()
+    for lane_id, lane in state.get("lanes", {}).items():
+        if lane.get("status") != "awaiting_approval" or selected(state, lane_id) != BACKEND:
+            continue
+        info = lane.get("worker_result") or {}
+        wait = info.get("quota_wait") or {}
+        if info.get("recovery_action") != "wait_quota" or time.time() >= info.get("lane_deadline", 0):
+            continue
+        if any(e.get("kind") == "codex_quota_deferred" and e.get("revision") == info.get("candidate_id")
+               for e in state.get("recovery_log", [])):
+            continue
+        try:
+            if not datetime.fromisoformat(wait["retry_at"]) <= now < datetime.fromisoformat(wait["expires_at"]):
+                continue
+        except (KeyError, TypeError, ValueError):
+            continue
+        proposal = next((t for t in lane.get("tasks", []) if t.get("primitive") == "generator"), None)
+        if not proposal:
+            continue
+        try:
+            core.hitl(rid, proposal["id"], recheck=True, checkpoint=state["checkpoint_id"],
+                      comment="Codex 已到记录的额度恢复时间，按原冻结工作包重试", actor="superagent")
+        except ValueError:
+            recovery.record(core, rid, lane_id, "codex_quota_deferred", info["candidate_id"], dict(reason="retry_binding_or_budget"))
+            continue
+        from .execution_api import ExecuteBody
+        store.supervised_launch(rid, ExecuteBody(submit_review=False,
+                                execution_limits=state["execution_limits"]["caps"]))
+        return True
+    return False
