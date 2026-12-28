@@ -185,6 +185,9 @@ def fake_process(monkeypatch, mode):
     monkeypatch.setenv("WF_CODEX_WORKSPACE", "1")
     monkeypatch.setenv("CODEX_BIN", sys.executable)
     monkeypatch.setattr(codex_worker, "isolation_available", lambda: True)
+    # This suite deliberately replaces the preflight probe; separate API tests
+    # exercise genuine capability-unavailable early rejection.
+    monkeypatch.setattr(codex_worker, "capability_probe", lambda: dict(available=True, reason="fixture"))
     monkeypatch.setattr(codex_worker, "run_workspace", execute)
     return calls
 
