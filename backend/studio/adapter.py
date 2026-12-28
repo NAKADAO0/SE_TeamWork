@@ -10,6 +10,8 @@ from .codegen.policy import compact_rules_for_design, resolve_project_rules
 
 def architecture_handoff(state):
     stage = state.get("stages", {}).get("architecture", {})
+    if state.get("design_flow")=="v3" and stage.get("confirmed") and stage.get("draft",{}).get("architecture"):
+        return {"architecture_decisions":stage["draft"]["architecture"],"logical_design":state.get("logical_design")}
     if not stage.get("confirmed") or not stage.get("architecture_topics"):
         return {}
     draft = stage["draft"]
@@ -53,6 +55,9 @@ def pm_handoff(state):
             **architecture_handoff(state),
         }
     if not state.get("roundtable"):
+        if state.get("design_flow")=="v3":
+            return dict(run_id=state["id"],project_input=state["source"],proposals=[], detailed_design=state["detailed_design"],
+                project_rules=compact_rules_for_design(resolve_project_rules(state),"planning"), **architecture_handoff(state))
         return None
     brief = state.get("input_brief") or {}
     packet = {"run_id": state["id"], "project_input": state["source"],

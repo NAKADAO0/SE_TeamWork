@@ -35,6 +35,8 @@ class InputAttachment(BaseModel):
 
 
 class NewRun(BaseModel):
+    design_flow: Literal["legacy","v3"] = "legacy"
+    coding_worker_default: Literal["legacy","codex_workspace"] | None = None
     visual_review: bool = False
     web_search: dict[str, Any] | None = None
     chat_governance: dict | None = None
@@ -268,6 +270,8 @@ def studio_router(store, workflow, delivery):
 
     @router.post("/runs", status_code=201)
     def create(body: NewRun, background: BackgroundTasks, request: Request):
+        if body.design_flow=="v3" and body.repository is not None:
+            raise HTTPException(422,"已有仓库使用原流程，V3 新设计路径不自动迁移历史基线")
         config = None
         cfg = None
         if body.web_search is not None:
@@ -334,7 +338,10 @@ def studio_router(store, workflow, delivery):
             )
         bind = chat_delivery.attach(store, {}, body.repository, prepare=True) if body.repository else None
         state = db.create(store, body.source, body.input_mode, spec, roundtable=body.roundtable, coordinated=start_meeting,
-                          input_attachments=attachments, project_template=project_template)
+                          input_attachments=attachments, project_template=project_template, design_flow=body.design_flow)
+        if body.coding_worker_default is not None:
+            state=db.change(store,state["id"],"executor.default",{"coding_worker_default":body.coding_worker_default},
+                lambda s:s.setdefault("orchestration_config",{}).setdefault("BP-FANOUT",{}).update(coding_worker_default=body.coding_worker_default))
         if body.visual_review:
             state = db.change(store, state["id"], "visual.enabled", mutate=lambda s:s.update(visual_review=True))
         if cfg:
@@ -756,14 +763,18 @@ def studio_router(store, workflow, delivery):
         status = state["status"]
         stage = state["stage"]
         launch = False
+        from . import v3_flow
+        v3=v3_flow.is_enabled(state)
+        if v3 and state.get("design_confirmation") and action in ("answer","replan","revise_design","extend_clarification"):
+            raise HTTPException(409,"V3 版本已确认；请新建修订运行，保留冻结的原版本证据")
         rules = state.get("project_rules") or {}
-        if (action in ("start", "step") and status == "ready" and stage in ("architecture", "planning")
+        if (not v3 and action in ("start", "step") and status == "ready" and stage in ("architecture", "planning")
                 and state.get("detailed_design") and not state.get("plan_ref") and (chat_enabled() or state.get("coordinated"))
                 and rules.get("status") != "frozen" and not rules.get("structured")):
             raise HTTPException(409, "请先人工上传或自动生成项目规则")
         if action in ("start", "resume", "step", "answer", "replan", "revise_design", "extend_clarification") and not live_llm_env_ready() and not (chat_enabled() and chat_models.ready(chat_models.ledger.load(store, rid) or {})):
             raise HTTPException(503, "请先配置 PM_BASE_URL、PM_API_KEY、PM_MODEL，再启动真实 Agent")
-        if action == "confirm" and rules.get("structured") and stage in ("architecture", "confirmation"):
+        if action == "confirm" and rules.get("structured") and stage in ("architecture", "confirmation") and not (v3 and stage=="architecture"):
             phase = "architecture" if stage == "architecture" else "planning"
             value = state["stages"].get(stage, {}).get("draft") if phase == "architecture" else _plan_for_rules(state)
             if not value or not cg.valid(state.get("contract_reviews", {}).get(phase), rules["structured"], phase, value):
@@ -782,6 +793,12 @@ def studio_router(store, workflow, delivery):
         if action == "confirm" and status == "awaiting_confirmation" and stage == "confirmation":
             if state.get("execution", {}).get("compiled") is False:
                 raise HTTPException(409, "资源编排受阻，请调整资源后重新计算")
+            binding=None
+            if v3:
+                try:
+                    binding=v3_flow.confirmation(state,_plan_for_rules(state))
+                except (ValueError,TypeError,KeyError) as exc:
+                    raise HTTPException(409,str(exc)) from exc
             db.change(store, rid, "command.confirm", {"note": body.note},
                       lambda s: s.update(status="confirming"), body.expected_sequence)
             try:
@@ -789,7 +806,11 @@ def studio_router(store, workflow, delivery):
             except Exception:
                 db.change(store, rid, "confirmation.failed", mutate=lambda s: s.update(status="awaiting_confirmation"))
                 raise
-            return db.change(store, rid, "plan.confirmed", mutate=lambda s: s.update(status="complete"))
+            def finish(s):
+                s.update(status="complete")
+                if binding is not None:
+                    s["design_confirmation"]=binding
+            return db.change(store, rid, "plan.confirmed", mutate=finish)
         def mutate(s):
             nonlocal launch
             if action == "pause":
@@ -840,7 +861,13 @@ def studio_router(store, workflow, delivery):
                     s.update(stage=STAGES[index+1] if index < 2 else "planning", status="ready")
                     baseline = current.get("blueprint_spec_digest")
                     changed_architecture = stage == "architecture" and baseline and baseline != content_digest(s["spec"])
-                    if s.get("coordinated") and (stage == "product" or changed_architecture):
+                    if v3 and stage in ("product","architecture"):
+                        if stage=="product":
+                            v3_flow.invalidate(s)
+                        s.update(stage="architecture" if stage=="product" else "detailed_design",
+                                 status="running" if s.get("coordinated") else "ready")
+                        launch=bool(s.get("coordinated"))
+                    elif s.get("coordinated") and (stage == "product" or changed_architecture):
                         s.pop("detailed_design", None)
                         s.update(stage="detailed_design", status="running")
                         launch = True
@@ -852,6 +879,19 @@ def studio_router(store, workflow, delivery):
                 else:
                     raise HTTPException(409, "此阶段不能确认")
             elif action == "revise_design":
+                if v3:
+                    if (stage not in ("detailed_design","planning","confirmation") or status in ("running","pausing","confirming","complete")
+                            or not s["stages"].get("architecture",{}).get("confirmed") or not body.note.strip()):
+                        raise HTTPException(409,"仅可在已确认总体架构的未交付阶段修订 V3 详细设计；先暂停并填写原因")
+                    epoch=s.get("planning_epoch",1)+1
+                    s["answers"].append(dict(stage_id="detailed_design",text=body.note.strip(),action=action,epoch=epoch,timestamp=db.now()))
+                    v3_flow.invalidate(s)
+                    s.pop("execution",None);s.pop("validation",None);s.pop("planning_last_feedback",None)
+                    s.get("contract_reviews",{}).pop("planning",None)
+                    s.update(stage="detailed_design",status="running",planning_epoch=epoch,plan_ref=None,
+                             step_remaining=None,pause_requested=False,error=None)
+                    launch=True
+                    return
                 if (stage != "architecture" or status != "ready" or not s.get("coordinated")
                         or not s.get("detailed_design") or s.get("imported_design") or s.get("plan_ref")
                         or not s["stages"].get("product", {}).get("confirmed")):
@@ -868,6 +908,8 @@ def studio_router(store, workflow, delivery):
             elif action == "reassess":
                 reassess_stage(s)
             elif action == "accept_risk":
+                if v3 and stage=="architecture":
+                    raise HTTPException(409,"V3 总体架构必须通过独立审查，先修订具体阻断项")
                 if status != "needs_input" or stage not in STAGES:
                     raise HTTPException(409, "当前没有可接受风险的方案")
                 current = s["stages"][stage]
@@ -918,14 +960,21 @@ def studio_router(store, workflow, delivery):
                 if any(answer.get("question_id") not in by_id for answer in body.answers):
                     raise HTTPException(422, "回答引用了当前阶段不存在的问题，请刷新后重试")
                 question_context = [by_id[answer["question_id"]] for answer in body.answers]
+                if v3 and action=="answer" and not body.answers and len(requests)>1:
+                    raise HTTPException(422,"存在多个独立问题，请明确选择回答的问题，不能默认全部解决")
                 if action == "answer" and not body.answers and len(requests) == 1:
                     question_context = requests
                 s["answers"].append(dict(stage_id=target, text=body.note, choices=body.answers, questions=question_context, action=action, timestamp=db.now()))
                 if action=="answer":
                     chosen={answer["question_id"] for answer in body.answers}
+                    answers_by_id={a["question_id"]:a for a in body.answers}
+                    if v3 and (len(answers_by_id)!=len(body.answers) or any(not (a.get("selected","").strip() or a.get("free_text","").strip()) for a in body.answers)):
+                        raise HTTPException(422,"请逐项提供明确回答，不能空选或重复提交")
                     for request in requests:
                         if not chosen or request["id"] in chosen:
-                            s.setdefault("decision_ledger",[]).append(dict(stage_id=target,key=topic_key(request),question=request["question"],status="answered",answer=body.note))
+                            explicit=answers_by_id.get(request["id"],{})
+                            answer_value="；".join(v for v in (explicit.get("selected"),explicit.get("free_text")) if v) if v3 and explicit else body.note
+                            s.setdefault("decision_ledger",[]).append(dict(stage_id=target,key=topic_key(request),question=request["question"],status="answered",answer=answer_value))
                 if body.spec is not None:
                     s["spec"] = body.spec
                 else:
@@ -945,6 +994,8 @@ def studio_router(store, workflow, delivery):
                 for name in affected:
                     old = s["stages"].get(name, {})
                     s["stages"][name] = dict(epoch=old.get("epoch", 1)+1, confirmed=False)
+                    if v3 and name==target=="architecture" and old.get("draft",{}).get("architecture"):
+                        s["stages"][name]["previous_architecture"]=old["draft"]["architecture"]
                     if name == target == "architecture" and s.get("detailed_design"):
                         # Repeated edits before confirmation still refer to the original blueprint.
                         baseline = old.get("blueprint_spec_digest")
@@ -968,7 +1019,12 @@ def studio_router(store, workflow, delivery):
                                 target_stage=target, stage_id=target, source_node="confirm" if status in ("needs_input", "needs_resolution", "awaiting_confirmation") else next((item["node_id"] for item in reversed(s["executions"]) if item["stage_id"]==stage and item["node_id"]!="artifact"), None), target_node="generate" if s["stages"][target].get("seed_discussion") else "collaborate", trigger=action, epoch=s["stages"][target]["epoch"], resolved=False, timestamp=db.now(), reason=body.note, affected_stages=affected+["planning", "confirmation"])
                 s["feedback"].append(feedback)
                 s.update(stage=target, status="running", error=None, pause_requested=False, plan_ref=None, step_remaining=None)
-                if target in ("requirements", "product"):
+                if v3:
+                    v3_flow.invalidate(s)
+                    s.pop("planning_last_feedback",None)
+                    s.get("contract_reviews",{}).pop("architecture",None)
+                    s.get("contract_reviews",{}).pop("planning",None)
+                elif target in ("requirements", "product"):
                     s.pop("detailed_design", None)
                 s.pop("execution", None)
                 s.pop("validation", None)

@@ -435,6 +435,18 @@ def turbo_next(state):
             or state.get("step_remaining") is not None):
         return None
     rules = (state.get("project_rules") or {}).get("structured")
+    if state.get("design_flow")=="v3":
+        if stage=="planning" and state.get("design_prepared") and state.get("status")=="ready":
+            return "start_planning"
+        if stage=="architecture" and state["stages"].get("product",{}).get("confirmed"):
+            current=state["stages"].get(stage,{})
+            if state.get("status")=="ready":
+                return "start_architecture"
+            if (state.get("status")=="awaiting_confirmation" and current.get("review",{}).get("passed")
+                    and not any(current.get(k) for k in ("hard_conflicts","provisional","unresolved_requests","questions"))
+                    and current.get("draft",{}).get("architecture")):
+                return "advance_detailed_design"
+            return None
     if (stage == "architecture" and rules and state.get("detailed_design") and not state.get("plan_ref")
             and not state.get("imported_design") and state["stages"].get("product", {}).get("confirmed")):
         if state["status"] == "ready":
@@ -492,6 +504,11 @@ def workflow_action(state, *, now=None):
         if ("返回格式无效" in error or "任务规则校验未通过" in error or
                 recovery.classify(error)[0] == "transient"):
             return "resume"
+    if (state.get("design_flow")=="v3" and stage=="architecture"
+            and status in ("needs_input","needs_resolution")):
+        # V3 logical review/delegation is separate from legacy heuristics which
+        # assume an executable detailed design already exists.
+        return None
     if (stage == "architecture" and status in ("needs_input", "needs_resolution")
             and available("reconcile_contract") and contract_updates(state)):
         return "reconcile_contract"
@@ -513,7 +530,8 @@ def workflow_action(state, *, now=None):
     if (not state.get("validation") or state["validation"].get("errors")
             or not state.get("execution", {}).get("execution_plan_id")
             or state["execution"].get("compiled") is False
-            or not (state.get("project_rules") or {}).get("structured")
+            or (not (state.get("project_rules") or {}).get("structured") and not
+                (state.get("design_flow")=="v3" and state.get("design_plan")))
             or not state["stages"].get("architecture", {}).get("confirmed")):
         return None
     if status == "awaiting_confirmation" and available("confirm"):
@@ -549,12 +567,18 @@ def supervise_run(store, rid, stop):
             if current:
                 if current.get("status") == "complete":
                     return
-                if not supervise_budget(store, rid) and not supervise_rejections(store, rid):
+                from . import codex_worker
+                if (not supervise_budget(store, rid) and not codex_worker.supervise_quota(store, core, rid, current)
+                        and not supervise_rejections(store, rid)):
                     from . import autonomy
                     autonomy.recover(store, core, current)
                 continue
         note = "已校验的流程自动推进"
         if not action and state.get("auto_supervise"):
+            if state.get("design_flow")=="v3" and state.get("stage") in ("requirements","product","architecture"):
+                current=state.get("stages",{}).get(state["stage"],{})
+                if current.get("questions") or current.get("draft",{}).get("decision_requests") or any(i.get("requires_user") for i in current.get("review",{}).get("issues",[])):
+                    continue  # public critical cards cannot be answered on the user's behalf
             from .autonomy import planning_response
             response = planning_response(store,state)
             if response:

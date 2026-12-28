@@ -174,7 +174,9 @@ def revise_execution_contract(previous, patch):
 def call_model(kind, context, role=None):
     # Provider and credentials are the same as the existing PM; no secrets enter traces.
     selector = (role["id"] if role and kind != "input_brief" else kind).upper().replace("-", "_")
-    node = kind if kind in ("review", "detailed_design", "input_brief") else "discussion." + kind
+    from . import v3_flow
+    v3_kind = kind in v3_flow.SCHEMAS
+    node = ("discussion.synthesis" if kind.startswith("v3_architecture") else "detailed_design") if v3_kind else (kind if kind in ("review", "detailed_design", "input_brief") else "discussion." + kind)
     provider = chat_models.provider(node, selector=selector.lower(), factory=HttpProvider.from_env)
     if not isinstance(provider, chat_models.Metered):
         provider.model = os.environ.get("STUDIO_MODEL_" + selector, "").strip() or provider.model
@@ -193,7 +195,11 @@ def call_model(kind, context, role=None):
             "material_id 必须照抄对应材料 id。不要使用范围。每段选择最多 6 条最关键证据。"
             "单段预处理只需总结本段核心契约、约束、测试和未决问题，clarification 为 null。")
     else:
-        conversation = messages(kind, context, role)
+        conversation = v3_flow.messages(kind, context, role) if v3_kind else messages(kind, context, role)
+    if kind=="review" and context.get("draft",{}).get("design_version")==3:
+        conversation[0]["content"] += ("\n【V3 独立审查】按确认需求检查总体架构、逻辑设计及实际工程方案（若已有）：实体归属、状态转换、权限、"
+             "接口成功/失败语义、所有需求的明确验收、跨模块依赖与运行器能力。禁止用拒绝断言替代成功场景；禁止声称已实测。"
+             "完整设计存在使业务无法闭环的缺口必须标为 blocking，而非普通技术建议。")
     if kind == "detailed_design" and chat_enabled():
         conversation[0]["content"] += (
             "如为 Windows 单 EXE，明确声明实际 database，test_command 为 studio-windows verify。"
@@ -233,12 +239,16 @@ def call_model(kind, context, role=None):
                 raw = provider.complete(conversation)
         except ProviderError as exc:
             message = str(exc)
+            if v3_kind:
+                from .output_limits import is_truncated
+                if is_truncated(exc):
+                    raise  # operation-local typed split; never spend extra tokens on same group
             if kind == "detailed_design" or context.get("stage") == "architecture" or kind.startswith("architecture"):
                 from . import diagnostics
                 advice = diagnostics.diagnose(kind, message, provider)
                 conversation.append(dict(role="user", content="Debug Agent 建议 " + advice))
             # 输出被长度上限截断时，原样重试必然再次截断：提高上限并明确要求压缩后重试一次。
-            if "截断" in message and attempt < max_attempts - 1:
+            if not v3_kind and "截断" in message and attempt < max_attempts - 1:
                 provider.max_tokens = min(max(provider.max_tokens, 4096) * 2, 32768)
                 conversation += [
                     {"role": "user", "content": "上次输出因长度上限被截断。请把内容压缩到约 6000 字以内，确保返回完整、合法的 JSON。"}
@@ -249,7 +259,7 @@ def call_model(kind, context, role=None):
                 continue
             raise
         try:
-            schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
+            schema = v3_flow.SCHEMAS[kind] if v3_kind else (Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind])
             if scoped_revision:
                 value = revise_execution_contract(previous, json.loads(extract_json(raw)))
             else:
@@ -400,6 +410,9 @@ def model_turn(store, rid, kind, context, role=None, snapshot=None):
             value["vote_results"] = context["vote_results"]
         if context.get("roundtable"):
             value["roundtable_message_ids"] = message_ids(context["roundtable_messages"], context["stage"])
+        if context.get("design_flow")=="v3" and context.get("stage") in ("requirements","product"):
+            from .coordination import merge_questions
+            value=merge_questions(value, state or db.read(store,rid),stage=context["stage"])
     return value
 
 
@@ -667,6 +680,12 @@ def stage_work(store, rid):
     elif stage == "architecture" and state.get("detailed_design"):
         context["detailed_design"] = state["detailed_design"]
     context["project_rules"] = compact_rules_for_design(resolve_project_rules(state), stage)
+    from . import v3_flow
+    if stage == "architecture" and v3_flow.is_enabled(state):
+        import sys
+        return v3_flow.architecture_work(store, rid, sys.modules[__name__], state, context, prefix)
+    if stage in ("requirements", "product") and v3_flow.is_enabled(state):
+        context["design_flow"] = "v3"
     seed = [] if context.get("roundtable") else (stage_state.get("seed_discussion") or [])
     batches = None
     topics = []
@@ -959,6 +978,10 @@ def _artifact(store, rid, draft, round_no):
 
 def detailed_design_work(store, rid):
     state = checkpoint(store, rid)
+    from . import v3_flow
+    if v3_flow.is_enabled(state):
+        import sys
+        return v3_flow.design_work(store, rid, sys.modules[__name__], state)
     epoch = state.get("planning_epoch", 1)
     from .templates import template_prompt_context
     tpl_directives = template_prompt_context(state, "detailed_design")
@@ -1200,6 +1223,12 @@ def audit_plan(store, rid, state, doc, plan):
 
 def planning_work(store, rid, adapter):
     state = checkpoint(store, rid)
+    from . import v3_flow
+    v3 = v3_flow.is_enabled(state)
+    if v3:
+        import sys
+        v3_flow.before_planning(store,rid,sys.modules[__name__],state)
+        state = checkpoint(store,rid)
     prefix = f"planning:{state.get('planning_epoch', 1)}"
     spec_ref = operation(store, rid, prefix+":spec", "spec_adapter", lambda: adapter.create_spec(state["spec"]))
     doc = (state.get("project_rules") or {}).get("structured")
@@ -1273,6 +1302,17 @@ def planning_work(store, rid, adapter):
                 lambda s: s.update(planning_epoch=next_epoch, planning_last_feedback=feedback_payload),
             )
             raise ValueError("任务规则校验未通过："+"；".join(errors))
+    binding = None
+    if v3:
+        current = checkpoint(store,rid)
+        plan = store.read(ref["plan_id"],ref["revision"])["plan"]
+        try:
+            binding = v3_flow.prepare_plan(store,current,ref,plan)
+        except ValueError as exc:
+            feedback = {"last_ref":ref,"previous_plan":plan,"mandatory_corrections":[str(exc)]}
+            db.change(store,rid,"planning.epoch_advanced",{"errors":[str(exc)]},
+                lambda s:s.update(planning_epoch=s.get("planning_epoch",1)+1,planning_last_feedback=feedback))
+            raise ValueError("任务规则校验未通过："+str(exc)) from exc
     db.change(store, rid, "plan.created", {"plan_ref": ref}, lambda s: s.update(plan_ref=ref, stage="confirmation"))
     validation = operation(store, rid, prefix+":validate", "validate", lambda: adapter.validate(ref))
     if validation.get("errors"):
@@ -1294,6 +1334,8 @@ def planning_work(store, rid, adapter):
 
     def _save_plan_confirmation(s):
         s.update(status="awaiting_confirmation", execution=execution, validation=validation)
+        if binding:
+            s["design_plan"]=binding
         if rules_doc is not None and (s.get("project_rules") or {}).get("status") != "frozen":
             s["project_rules"] = rules_doc
 
@@ -1360,7 +1402,7 @@ def work(store, rid, adapter):
 
 def _turbo_advance(s):
     stage = s["stage"]
-    if stage == "architecture" and s["status"] == "ready":
+    if stage in ("architecture", "planning") and s["status"] == "ready":
         s.update(status="running", error=None)
         return
     current = s["stages"][stage]
@@ -1379,9 +1421,15 @@ def _turbo_advance(s):
             s.setdefault("review_history", []).append(dict(stage=stage, action="confirmed",
                 actor="superagent", note=note, version=artifact["version"], timestamp=db.now()))
         s["spec"] = current["draft"]["spec"]
-        s["stage"] = {"requirements": "product", "product": "detailed_design", "architecture": "planning"}[stage]
-        if stage == "product":
-            s.pop("detailed_design", None)
+        if s.get("design_flow")=="v3":
+            s["stage"]={"requirements":"product","product":"architecture","architecture":"detailed_design"}[stage]
+            if stage=="product":
+                from .v3_flow import invalidate
+                invalidate(s)
+        else:
+            s["stage"] = {"requirements": "product", "product": "detailed_design", "architecture": "planning"}[stage]
+            if stage == "product":
+                s.pop("detailed_design", None)
     s.update(status="running", error=None)
 
 def turbo_rules(state, book):

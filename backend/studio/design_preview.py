@@ -117,7 +117,7 @@ def _refs(value):
             yield from _refs(item)
 
 
-def preview(state, body: PreviewBody):
+def preview(state, body: PreviewBody, *, legacy=False):
     """Report structural and runner blockers separately, using the run's own spec."""
     doc = body.logical
     specification = state.get("spec") or {}
@@ -247,7 +247,8 @@ def preview(state, body: PreviewBody):
     compiled = None
     runner_blockers = []
     if body.engineering is None:
-        issue("engineering_missing", "engineering", "尚缺可执行组件与验收场景；不猜测文件名或运行命令")
+        if not legacy:
+            issue("engineering_missing", "engineering", "尚缺可执行组件与验收场景；不猜测文件名或运行命令")
     else:
         eng = body.engineering
         component_ids = {c.id for c in eng.components}
