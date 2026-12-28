@@ -156,6 +156,7 @@ def compile_engineering(raw, tasks=None, profile="local", layout=None):
     if actions.intersection(checks):
         raise ValueError("检查 ID 与组件动作冲突")
     scenario_ids = set(index(spec.scenarios))
+    pytest_specs = set()
     for check in checks.values():
         if check.id in scenario_ids and not check.targets:
             raise ValueError("场景缺少目标组件 " + check.id)
@@ -176,6 +177,15 @@ def compile_engineering(raw, tasks=None, profile="local", layout=None):
         if check.contracts and check.driver not in ("http","external"):
             raise ValueError("接口契约验证须使用 HTTP 或外部驱动")
         resolve_file(Path.cwd(), check.spec)
+        if check.driver == "pytest":
+            if (len(check.targets) != 1 or components[check.targets[0]].adapter != "python.pytest"
+                    or owner(check.spec, components) != check.targets[0]):
+                raise ValueError("pytest 场景须绑定测试文件所属的一个 Python 组件 " + check.id)
+            if not check.spec.endswith(".py") or check.mode not in (None, "local"):
+                raise ValueError("pytest 场景须使用本地 Python 测试文件 " + check.id)
+            if check.spec.casefold() in pytest_specs:
+                raise ValueError("独立 pytest 场景不可重复使用同一测试文件 " + check.spec)
+            pytest_specs.add(check.spec.casefold())
     coverage = {}
     mandatory = {key + ".build" for key in components}
     for req in spec.requirements:

@@ -1,6 +1,7 @@
 """Registered component actions for the merged revision. No blueprint shell strings."""
 
 import importlib.util
+from hashlib import sha256
 import json
 import os
 import re
@@ -72,8 +73,10 @@ def preflight(plan, layout):
         elif adapter == "python.pytest":
             if c["health_path"]:
                 need(prefix + "main.py")
-            if not all(importlib.util.find_spec(m) for m in ("pytest", "uvicorn")):
-                errors.append("缺少 pytest 或 uvicorn")
+                if not importlib.util.find_spec("uvicorn"):
+                    errors.append("缺少 uvicorn")
+            if not importlib.util.find_spec("pytest"):
+                errors.append("缺少 pytest")
         elif adapter == "jvm.maven":
             need(prefix + "pom.xml")
             tool = executable("mvn", "STUDIO_MAVEN")
@@ -119,7 +122,7 @@ def preflight(plan, layout):
         need(check["spec"], "test")
         from .journeys import adapter
 
-        builtin = check["driver"] in ("http", "browser", "journey") or (
+        builtin = check["driver"] in ("http", "browser", "journey", "pytest") or (
             check["driver"] == "external" and check.get("mode") == "mock"
         )
         if (not builtin and not adapter(check)) or not check["targets"]:
@@ -129,7 +132,7 @@ def preflight(plan, layout):
         ):
             errors.append("缺少浏览器或 playwright")
         for target in check["targets"]:
-            if not components[target]["health_path"]:
+            if check["driver"] != "pytest" and not components[target]["health_path"]:
                 errors.append("缺少服务健康路径 " + target)
     return errors
 
@@ -241,6 +244,38 @@ def verify_binding(report, commit, digest):
             for row in checks
         )
     )
+
+
+def pytest_scenario(check, pinned, cwd, lease, env, expected):
+    """Run exactly one independently frozen QA file against the merged component.
+
+    The module loader starts outside project control; do not consume project
+    addopts, conftest plugins, or unrelated collected tests for this check.
+    Project code is importable, and subprocess-based CLI tests start at cwd.
+    """
+    from .acceptance import fingerprint
+
+    content = pinned.read_bytes()
+    if not expected or fingerprint(pinned.read_text("utf8")) != expected:
+        raise ValueError("pytest 场景缺少冻结指纹或测试输入已变化 " + check["spec"])
+    # Explicit trusted configuration instead of auto-discovering a project's
+    # pytest.ini or a parent/user's plugins; use a fresh path for every case.
+    work = lease.path / ("pytest-scenario-" + os.urandom(8).hex())
+    work.mkdir()
+    config, report = work / "pytest.ini", work / "result.xml"
+    config.write_text("[pytest]\n", encoding="utf8")
+    entry = ("import sys, pytest; sys.path.insert(0, sys.argv.pop(1)); "
+             "raise SystemExit(pytest.main(sys.argv[1:]))")
+    argv = [sys.executable, "-I", "-c", entry, str(cwd), "-q", "-c", str(config),
+            "--noconftest", "-p", "no:cacheprovider", "--import-mode=importlib",
+            "--basetemp", str(work / "tmp"), "--junitxml", str(report), str(pinned)]
+    started = time.time_ns()
+    lease.run(argv, cwd, dict(env, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1"))
+    if pinned.read_bytes() != content:
+        raise ValueError("pytest 验证期间冻结文件已变化 " + check["spec"])
+    counts = checked_tests(read_junit([report], work, started))
+    return dict(counts, spec=check["spec"], qa_sha256=sha256(content).hexdigest(),
+                frozen_fingerprint=expected)
 
 
 def scenario(check, source, urls, lease, registry=None, resources=None):
@@ -362,9 +397,16 @@ def execute(root, design, plan, options, parent, cancelled=lambda: False, notify
             from .long_runs import ordered
             for check in ordered(plan["checks"],options.get("milestones")):
                 if "spec" in check:
-                    perform(
-                        check["check_id"], lambda: scenario(check, qa, urls, lease, registry, resources)
-                    )
+                    if check["driver"] == "pytest":
+                        c = components[check["targets"][0]]
+                        cwd = source if c["root"] == "." else resolve_file(source, c["root"])
+                        # Only declared and component-authorized resources are exposed.
+                        env = {env_key(k): resources[k] for k in check["resources"] if k in c["requires"]}
+                        perform(check["check_id"], lambda: pytest_scenario(
+                            check, resolve_file(qa, check["spec"]), cwd, lease, env,
+                            options["baseline"].get("files", {}).get(check["spec"])))
+                    else:
+                        perform(check["check_id"], lambda: scenario(check, qa, urls, lease, registry, resources))
             registry.assert_frozen()
             lease.check(time.monotonic() + 1)
         if root.git("rev-parse", "HEAD") != commit or root.git("status", "--porcelain"):
