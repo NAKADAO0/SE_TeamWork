@@ -185,6 +185,13 @@ def call_model(kind, context, role=None):
     numbered = kind == "input_brief" and any(
         doc["id"].startswith("attachment:") and doc["id"].count(":") == 2
         for doc in context.get("materials", []))
+    if context.get("operator_adjudication") and kind == "review":
+        # Put the primary evidence first. The baseline has already been
+        # assembled verbatim, and is compared again by baseline_issues.
+        review_input = dict(proposals=context["proposals"], draft=context["draft"])
+        review_input.update({k:v for k,v in context.items() if k not in
+                             ("proposals","draft","answers","baseline","convergence")})
+        context = review_input
     if numbered:
         from .spec_sections import numbered_materials, resolve_reference
         conversation = messages(kind, dict(context, materials=numbered_materials(context["materials"])), role)
@@ -194,6 +201,9 @@ def call_model(kind, context, role=None):
             "单段预处理只需总结本段核心契约、约束、测试和未决问题，clarification 为 null。")
     else:
         conversation = messages(kind, context, role)
+    if kind == "detailed_design" and context.get("revision_note"):
+        conversation[0]["content"] += ("按当前 design_spec、人工修订和上传的 strict_contract 完整重建设计。"
+            "所有流程、文件、数据库、接口、异常、冒烟、界面必须一致；不得复用已废止口径。")
     if kind == "detailed_design" and chat_enabled():
         conversation[0]["content"] += (
             "如为 Windows 单 EXE，明确声明实际 database，test_command 为 studio-windows verify。"
@@ -219,6 +229,12 @@ def call_model(kind, context, role=None):
             "\n本轮必须在 replies 中明确评议至少一个同伴方案。即使完全同意，也要给出理由。"
             "每条回复的 proposal_id 只能完整照抄以下 ID，不能使用议题号或角色名："
             + json.dumps(targets, ensure_ascii=False))
+    pinned = kind == "synthesis" and context.get("stage") == "architecture" and context.get("pinned_spec")
+    if pinned:
+        conversation[0]["content"] += (
+            "本轮为已确认完整规格的人工修订。spec 由系统逐字装配，输出中省略 spec。"
+            "独立给出完整 decisions、summary、分歧与验收依据。如需改动已确认字段，"
+            "在 decision_requests 提交具体修订请求，不得默默重写基线。")
     if kind == "synthesis":
         proposal_ids = [item["id"] for item in context["proposals"]]
         conversation[0]["content"] += ("\n主持决策 decisions 必须对以下实际提案每条恰好写一次，"
@@ -250,7 +266,13 @@ def call_model(kind, context, role=None):
             raise
         try:
             schema = Agenda if kind == "agenda" else InputBrief if kind == "input_brief" else OUTPUTS[kind]
-            if scoped_revision:
+            if pinned:
+                assembled = json.loads(extract_json(raw))
+                if not isinstance(assembled, dict):
+                    raise ValueError("架构整合必须返回对象")
+                assembled["spec"] = copy.deepcopy(context["baseline"])
+                value = schema.model_validate(assembled).model_dump(by_alias=True)
+            elif scoped_revision:
                 value = revise_execution_contract(previous, json.loads(extract_json(raw)))
             else:
                 value = schema.model_validate_json(extract_json(raw)).model_dump(by_alias=True)
@@ -344,6 +366,8 @@ def save_artifact(store, rid, synthesis, round_no):
                                       fromfile=f"v{version-1}", tofile=f"v{version}", lineterm=""))
         s["artifacts"].append(dict(id="ART-"+uuid4().hex[:10], stage_id=s["stage"], version=version, round=round_no,
                                    spec=synthesis["spec"], summary=synthesis["summary"],
+                                   **({"supplemental_checks":synthesis["supplemental_checks"]} if synthesis.get("supplemental_checks") else {}),
+                                   **({"verification_plan":synthesis["verification_plan"]} if synthesis.get("verification_plan") else {}),
                                    requirement_keywords=synthesis.get("requirement_keywords", []),
                                    product_keywords=synthesis.get("product_keywords", []),
                                    ui_acceptance=synthesis.get("ui_acceptance", []),
@@ -671,7 +695,7 @@ def stage_work(store, rid):
     batches = None
     topics = []
     targeted = bool(stage == "architecture" and seed and stage_state.get("repair_review"))
-    if targeted:
+    if targeted and not stage_state.get("pinned_spec"):
         context["review_feedback"] = stage_state["repair_review"]
         context["repair_scope"] = ("沿用已完成的圆桌结论，按最新用户决定修订。保留基线设计数字、交互及异常分支，"
                                    "逐条解决阻断项，不得擅自精简已确认的页面规格。")
@@ -713,6 +737,13 @@ def stage_work(store, rid):
     discussion = copy.deepcopy(seed)
     seeded = bool(discussion)
     context["human_draft"] = stage_state.get("human_draft")
+    if stage == "architecture" and stage_state.get("pinned_spec"):
+        context["revision_note"] = state["design_revision"]["reason"]
+        context["pinned_spec"] = True
+        context.pop("human_draft", None)  # identical to the baseline
+        context["answers"] = state["answers"][-1:]
+        if stage_state.get("operator_resolution"):
+            context["operator_adjudication"] = True
     draft = None
     for revision in range(3):
         if revision:
@@ -730,6 +761,14 @@ def stage_work(store, rid):
             draft = operation(store, rid, f"{prefix}:v{revision}:repair", "generate", repair)
         if seeded and revision == 0:
             def integrate_feedback():
+                resolution = stage_state.get("operator_resolution")
+                if resolution and stage_state.get("pinned_spec") and stage == "architecture":
+                    validate_decisions(resolution, discussion)
+                    from .design_refresh import verification_plan
+                    result = OUTPUTS["synthesis"].model_validate(
+                        dict(resolution, spec=state["spec"])).model_dump(by_alias=True)
+                    result["verification_plan"] = verification_plan(state["project_rules"]["structured"])
+                    return result
                 if targeted and state.get("turbo") and stage_state.get("repair_draft"):
                     try:
                         return patch_architecture(stage_state["repair_draft"], stage_state["repair_review"],
@@ -776,9 +815,18 @@ def stage_work(store, rid):
                 break
         # Artifact creation is idempotent across pause/resume.
         artifact_key = f"{prefix}:v{revision}:artifact"
+        if stage_state.get("verification_request") and stage_state["draft"].get("supplemental_checks"):
+            draft = copy.deepcopy(draft)
+            draft["supplemental_checks"] = stage_state["draft"]["supplemental_checks"]
+            artifact_key += ":supplement"
         operation(store, rid, artifact_key, "artifact", lambda: _artifact(store, rid, draft, revision+1))
-        review = operation(store, rid, f"{prefix}:v{revision}:review", "review",
-                           lambda: model_turn(store, rid, "review", dict(context, draft=draft, proposals=discussion)))
+        if stage == "architecture" and stage_state.get("verification_request"):
+            from .design_refresh import verify_findings
+            review = operation(store, rid, f"{prefix}:v{revision}:independent_review", "review",
+                               lambda: verify_findings(state, draft))
+        else:
+            review = operation(store, rid, f"{prefix}:v{revision}:review", "review",
+                               lambda: model_turn(store, rid, "review", dict(context, draft=draft, proposals=discussion)))
         review = copy.deepcopy(review)
         review["issues"].extend(baseline_issues(state, draft["spec"]))
         if stage == "architecture":
@@ -795,7 +843,7 @@ def stage_work(store, rid):
         user_issues = [issue for issue in review["issues"] if issue["requires_user"]]
         autonomous = stage_budget["used"] >= stage_budget["limit"] or repeated
         records = []
-        if (autonomous or ordinary) and (all_requests or draft["disagreements"] or user_issues):
+        if not context.get("pinned_spec") and (autonomous or ordinary) and (all_requests or draft["disagreements"] or user_issues):
             autonomous_context = dict(context, convergence=dict(context["convergence"],autonomous=autonomous,resolve_ordinary_only=bool(ordinary) and not autonomous),
                                       proposals=discussion, previous_draft=draft, review_feedback=review)
             records = auto_records(draft, all_requests if autonomous else ordinary, stage, "provisional" if autonomous else "automatic")
@@ -814,7 +862,11 @@ def stage_work(store, rid):
         matrix = None
         if doc:
             key = f"{prefix}:v{revision}:contract:{cg.fingerprint([doc, draft])}"
-            matrix = operation(store, rid, key, "review", lambda: cg.audit(doc, stage, draft, **audit_options(state)))
+            def audit_draft():
+                if stage_state.get("prior_matrix") and draft.get("supplemental_checks"):
+                    return cg.audit_supplement(doc, draft, stage_state["prior_matrix"])
+                return cg.audit(doc, stage, draft, **audit_options(state))
+            matrix = operation(store, rid, key, "review", audit_draft)
             review["issues"].extend(dict(id="AC-"+row["ac_id"], severity="blocking", requires_user=False,
                                          message=row["ac_id"]+" "+row["evidence"])
                                     for row in matrix["rows"] if not row["passed"])
@@ -860,6 +912,13 @@ def stage_work(store, rid):
         db.change(store,rid,"review.completed",{"passed":passed,"round":revision+1,"provisional":final_provisional},reviewed)
         if passed or final_provisional:
             db.change(store,rid,"interaction.requested",{"reason":"AI 已形成暂定方案，请核对影响并最终确认" if final_provisional else "审查通过，等待人工确认"},lambda s:s.update(status="awaiting_confirmation"))
+            return
+        if stage == "architecture" and not passed and context.get("pinned_spec"):
+            # The operator's spec cannot be rewritten by a patch. Return the
+            # actual blockers instead of regenerating the same artifact.
+            db.change(store, rid, "interaction.requested",
+                      {"reason": "人工基线待修订，保留独立审查结果"},
+                      lambda s: s.update(status="needs_resolution"))
             return
         if stage == "architecture" and not passed:
             context["debug_feedback"] = _debug_stage(store, rid, stage, gaps_ac or review["issues"])
@@ -975,7 +1034,14 @@ def detailed_design_work(store, rid):
         context["template_directives"] = tpl_directives
     revision = next((a for a in reversed(state["answers"]) if a.get("action") == "revise_design"
                      and a.get("epoch") == epoch), None)
-    if revision:
+    refresh = state.get("design_revision", {}).get("epoch") == epoch
+    if refresh:
+        context["revision_note"] = state["design_revision"]["reason"]
+        # The old matrix is derived from the superseded smoke scenarios.
+        # Retain it in history and derive a new matrix from the new design.
+        context["project_rules"].pop("test_matrix", None)
+        (context["approved_proposals"] or {}).get("project_rules", {}).pop("test_matrix", None)
+    elif revision:
         context.update(revision_note=revision["text"], previous_design=next(
             (e["output"] for e in reversed(state["executions"])
              if e["node_id"] == "write_design" and e["status"] == "succeeded"), None))
@@ -989,7 +1055,18 @@ def detailed_design_work(store, rid):
             doc["ui_acceptance"] = checks
         return doc
     document = operation(store, rid, f"detailed_design:{epoch}", "write_design", write_design, member("architect"))
+    if refresh:
+        from .design_refresh import executable_design
+        document = executable_design(document)
     latest_state = {**checkpoint(store, rid), "detailed_design": document}
+    if refresh:
+        book = dict(latest_state["project_rules"])
+        book.pop("test_matrix", None)
+        book["revision"] = book.get("revision", 1)+1
+        book["change_log"] = [*book.get("change_log", []), dict(revision=book["revision"],
+            actor="system", reason="按新详细设计重新派生冒烟测试矩阵，保留上传规则", time=db.now())]
+        latest_state["project_rules"] = book
+
     rules_doc = (
         None
         if (latest_state.get("project_rules") or {}).get("status") == "frozen"

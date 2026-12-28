@@ -8,3 +8,4 @@
 *.yaml text eol=lf
 *.pdf binary
 tools/setup-windows-worker.sh text eol=lf
+sky_handoff/*.json -text

@@ -281,6 +281,11 @@ class Metered:
         text = json.dumps(messages, ensure_ascii=False)
         upper = len(text.encode()) + 16 * len(messages)
         output = min(self.max_tokens, route['max_tokens'])
+        # Codex exec does not receive the HTTP max_tokens setting. Reserve a
+        # separate conservative allowance before invoking this unbounded CLI.
+        # Actual metering, overrun holds and aggregate admission remain intact.
+        if isinstance(self.backend, CodexProvider):
+            output = max(output, int(os.getenv('STUDIO_CODEX_OUTPUT_RESERVE', '32768')))
         timeout = route['timeout']
         if isinstance(self.backend, HttpProvider):
             self.backend.max_tokens = output

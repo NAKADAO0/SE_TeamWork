@@ -23,3 +23,4 @@ logs/
 tmp/
 .DS_Store
 Thumbs.db
+/sky_handoff/checkpoint.json

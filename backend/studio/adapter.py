@@ -10,13 +10,15 @@ from .codegen.policy import compact_rules_for_design, resolve_project_rules
 
 def architecture_handoff(state):
     stage = state.get("stages", {}).get("architecture", {})
-    if not stage.get("confirmed") or not stage.get("architecture_topics"):
+    if not stage.get("confirmed") or not (stage.get("architecture_topics") or stage.get("operator_resolution")):
         return {}
     draft = stage["draft"]
     posts = {item["id"]: item for item in stage.get("discussion", [])}
     return {"architecture_decisions": {
         "confirmed_at": stage.get("confirmed_at"),
-        "topics": stage["architecture_topics"],
+        "topics": stage.get("architecture_topics", []),
+        **({"supplemental_checks":draft["supplemental_checks"]} if draft.get("supplemental_checks") else {}),
+        **({"verification_plan":draft["verification_plan"]} if draft.get("verification_plan") else {}),
         "decisions": [
             dict(decision, topic_id=posts.get(decision["proposal_id"], {}).get("role", {}).get("topic_id"))
             for decision in draft.get("decisions", [])
@@ -72,6 +74,18 @@ def pm_handoff(state):
                                     "confirmation_note": info.get("confirmation_note", ""),
                                     "confirmed_at": info.get("confirmed_at"),
                                     "discussion": [{"id": d["id"], "role": d["role"]["name"], "summary": d["summary"]} for d in info.get("discussion", [])]})
+    revision = state.get("design_revision")
+    if revision:
+        # Keep the historical proposals in storage. Do not feed obsolete
+        # acceptance text back into the design or planning model.
+        packet["ui_acceptance"] = revision["ui_acceptance"]
+        packet["current_spec"] = state["spec"]
+        packet["revision_note"] = revision["reason"]
+        for proposal in packet["proposals"]:
+            proposal["spec"] = state["spec"]
+            for key in ("summary","assumptions","discussion","decisions","vote_results"):
+                proposal.pop(key, None)
+            proposal["source"] = "reconciled_spec"
     if state.get("detailed_design"):
         packet["detailed_design"] = state["detailed_design"]
     if state.get("spec") or state.get("detailed_design") or state.get("project_rules"):

@@ -1,4 +1,7 @@
 # SE_TeamWork
+
+[苍穹外卖 Studio 运行恢复与接手说明](sky_handoff/README.md)
+
 软件工程与项目实践_TeamWork
 
 ## 项目规则、独立验收和 OMS 复跑

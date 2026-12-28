@@ -99,6 +99,12 @@ def messages(kind, context, role=None):
         instruction += "\n区分讨论分歧与后续事项：已采用默认方案的取舍记入 ai_decisions；尚未完成的技术验证记入 assumptions 或风险说明，不得仅因待验证反复要求人工答疑。真正阻止本阶段推进且必须由人选择的范围、验收、约束冲突，必须同时列入 decision_requests，提供建议、选项与影响。"
     if context.get("detailed_design"):
         instruction += "结合 detailed_design 的模块、数据、接口和验证设计形成系统架构；与已确认需求冲突时显式记录分歧。"
+    if kind == "review" and context.get("operator_adjudication"):
+        instruction += ("本轮人工逐条裁决见 draft.decisions，原始提案完整列表在顶层 proposals，"
+                        "以 proposal_id 对齐各自 id，提案中引用的旧版需求、冲突和历史意见不得视作当前基线。"
+                        "逐项测试操作、观测手段及断言见 draft.verification_plan，和 I16 一起核对，不可据此判定实际执行通过。"
+                        "draft.spec 是当前确认的完整规格，核对最新 detailed_design 和上传条款是否一致。"
+                        "逐项指出真实残留缺口。任何冲突须引用当前字段和对应条款的具体原文。")
     if kind == "review":
         instruction += "\n逐项核对 draft.disagreements，不把列表非空本身作为不通过依据。已有具体方案的普通取舍、边界文案和后续技术验证可作为 warning，说明采用口径或后续责任，不声称已经验证。真实范围、验收或明确约束冲突必须列出具体 issues；确需人裁决时 requires_user=true。仅有 warning 且本阶段产物完整时 passed=true；passed=false 必须有具体阻断问题，不能仅因仍有建议而不通过。"
     if context.get("requirements_handoff"):

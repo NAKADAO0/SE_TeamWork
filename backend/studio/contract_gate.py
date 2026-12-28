@@ -45,7 +45,14 @@ def instructions(doc):
 
 def artifact(stage, value):
     if stage == "architecture":
-        return {k: value.get(k) for k in ("spec", "summary", "decisions")}
+        data = {k: value.get(k) for k in ("spec", "summary", "decisions")}
+        if value.get("supplemental_checks"):
+            data["supplemental_checks"] = value["supplemental_checks"]
+        if value.get("verification_plan"):
+            # Bind the plan, but never treat expected results copied from
+            # acceptance criteria as artifact citations.
+            data["verification_plan_digest"] = fingerprint(value["verification_plan"])
+        return data
     if stage == "planning":
         return {k: value.get(k) for k in ("tasks", "workstreams")}
     return value
@@ -54,14 +61,18 @@ def artifact(stage, value):
 def valid(matrix, doc, stage, value):
     if not doc:
         return True
+    return matches(matrix, doc, stage, value) and all(
+        row.get("passed") is True and row.get("evidence") for row in matrix["rows"])
+
+
+def matches(matrix, doc, stage, value):
     rows = (matrix or {}).get("rows", [])
     return (bool(rows) and matrix.get("version") == VERSION
             and matrix.get("contract") == fingerprint(doc)
             and matrix.get("stage") == stage
             and matrix.get("artifact") == fingerprint(artifact(stage, value))
             and [(x["rule_id"], x["ac_id"]) for x in rows] ==
-                [(r["id"], a["ac_id"]) for r, a in criteria(doc)]
-            and all(x.get("passed") is True and x.get("evidence") for x in rows))
+                [(r["id"], a["ac_id"]) for r, a in criteria(doc)])
 
 
 def failures(matrix):
@@ -153,6 +164,21 @@ def _located(sources, note):
         or any(re.sub(r"\s+", " ", note) in re.sub(r"\s+", " ", src) for src in sources))
 
 
+def _evidence_index(data):
+    """Stable, verbatim excerpts from the artifact, never from the criteria."""
+    evidence = {}
+    for group in ('design_items', 'constraints', 'requirements', 'modules'):
+        for item in (data.get('spec') or {}).get(group, []):
+            if not isinstance(item, dict):
+                continue
+            for field in ('description','detail','acceptance','responsibility'):
+                for part in re.split(r'(?<=[。；])|\n', item.get(field) or ''):
+                    part = part.strip()
+                    if 6 <= len(part) <= 500:
+                        evidence[f'@{len(evidence)+1}'] = part
+    return evidence
+
+
 def _review_rows(stage, data, pairs, reviewer):
     from .runtime import extract_json
     system = (
@@ -170,6 +196,12 @@ def _review_rows(stage, data, pairs, reviewer):
     payload = dict(stage=stage, checks=[
         dict(rule=r["id"], requirement=r["requirement"], workstream=r["workstream"],
              criterion=a, test=test_name(a["ac_id"])) for r, a in pairs], target=data)
+    evidence = _evidence_index(data) if stage == 'architecture' else {}
+    if evidence:
+        payload['verbatim_excerpts'] = evidence
+        system += ("架构证据优先直接选 verbatim_excerpts 中能证明对应验收的一个编号如 @13，"
+                   "系统会回填原文。编号只是引用方式，仍须独立核对完整条件，不足时必须判失败。"
+                   "没有合适编号时引用连续原文，严禁改写、换同义词或修改标点。")
     messages = [dict(role="system", content=system),
                 dict(role="user", content=json.dumps(payload, ensure_ascii=False, separators=(",", ":")))]
     ids = {a["ac_id"] for _, a in pairs}
@@ -195,7 +227,12 @@ def _review_rows(stage, data, pairs, reviewer):
                 if isinstance(key, str) and key in ids and type(ok) is bool and isinstance(note, str) and note.strip():
                     if key in batch:
                         raise ValueError("duplicate ac_id")
-                    batch[key] = (ok, note.strip())
+                    ref = note.strip()
+                    if ok and evidence and ref.startswith('@'):
+                        if ref not in evidence:
+                            raise ValueError('unknown evidence reference')
+                        ref = evidence[ref]
+                    batch[key] = (ok, ref)
                 else:
                     raise ValueError("invalid verdict")
             verdicts.update(batch)
@@ -431,3 +468,22 @@ def verified(doc, report):
             and matrix.get("commit") == report.get("commit_sha")
             and [(x["rule_id"], x["ac_id"]) for x in rows] == expected
             and all(row.get("passed") is True and row.get("evidence") for row in rows))
+
+
+def audit_supplement(doc, draft, previous, provider=None):
+    """Only additive per-criterion evidence may reuse unchanged, bound rows."""
+    base = dict(draft)
+    supplement = base.pop('supplemental_checks')
+    if not matches(previous, doc, 'architecture', base):
+        raise ValueError('原稿或规则已改变，不能复用既有审查')
+    missing = {row['ac_id'] for row in previous['rows']
+               if row.get('passed') is not True or not row.get('evidence')}
+    if not missing or set(supplement) != missing:
+        raise ValueError('补充范围必须与未通过的条件完全一致')
+    pairs = [(r,a) for r,a in criteria(doc) if a['ac_id'] in missing]
+    result = audit(doc,'architecture',draft,provider=provider,subset=pairs)
+    replacements = {r['ac_id']:r for r in result['rows']}
+    result['rows'] = [replacements.get(r['ac_id'],r) for r in previous['rows']]
+    result['previous_artifact'] = previous['artifact']
+    result['rechecked'] = sorted(missing)
+    return result

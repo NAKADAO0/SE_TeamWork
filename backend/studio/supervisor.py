@@ -501,6 +501,9 @@ def workflow_action(state, *, now=None):
     if stage == "architecture" and status in ("needs_input", "needs_resolution") and available("replan"):
         if login_clarification(state):
             return "replan"
+    if (stage == "architecture" and status == "needs_resolution"
+            and state["stages"][stage].get("pinned_spec")):
+        return None
     if stage == "architecture" and status == "needs_resolution" and available("replan"):
         cur = state["stages"][stage]
         hard = cur.get("hard_conflicts", [])

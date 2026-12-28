@@ -95,7 +95,10 @@ def record_review(state, stage, action, note):
             stage=stage, action=action, note=note, version=artifact["version"], timestamp=db.now()))
 
 class Command(BaseModel):
-    action: Literal["start", "resume", "step", "pause", "confirm", "answer", "replan", "revise_design", "accept_risk", "extend_clarification", "reassess", "compile"]
+    supplemental_checks: dict[str, str] = Field(default_factory=dict)
+    dispositions: list[dict[str, str]] = Field(default_factory=list)
+    ui_revisions: dict[int, str] = Field(default_factory=dict)
+    action: Literal["start", "resume", "step", "pause", "confirm", "answer", "replan", "revise_design", "accept_risk", "extend_clarification", "reassess", "compile", "refresh_design", "adjudicate", "verify_findings"]
     expected_sequence: int = Field(ge=1)
     note: str = Field(default="", max_length=12000)
     target_stage: Literal["requirements", "product", "architecture"] | None = None
@@ -740,7 +743,7 @@ def studio_router(store, workflow, delivery):
                 and state.get("detailed_design") and not state.get("plan_ref") and (chat_enabled() or state.get("coordinated"))
                 and rules.get("status") != "frozen" and not rules.get("structured")):
             raise HTTPException(409, "请先人工上传或自动生成项目规则")
-        if action in ("start", "resume", "step", "answer", "replan", "revise_design", "extend_clarification") and not live_llm_env_ready() and not (chat_enabled() and chat_models.ready(chat_models.ledger.load(store, rid) or {})):
+        if action in ("start", "resume", "step", "answer", "replan", "revise_design", "refresh_design", "adjudicate", "verify_findings", "extend_clarification") and not live_llm_env_ready() and not (chat_enabled() and chat_models.ready(chat_models.ledger.load(store, rid) or {})):
             raise HTTPException(503, "请先配置 PM_BASE_URL、PM_API_KEY、PM_MODEL，再启动真实 Agent")
         if action == "confirm" and rules.get("structured") and stage in ("architecture", "confirmation"):
             phase = "architecture" if stage == "architecture" else "planning"
@@ -830,6 +833,18 @@ def studio_router(store, workflow, delivery):
                     s.update(status="complete")
                 else:
                     raise HTTPException(409, "此阶段不能确认")
+            elif action == "verify_findings":
+                from .design_refresh import request_verification
+                request_verification(s, body.note, body.supplemental_checks)
+                launch = True
+            elif action == "adjudicate":
+                from .design_refresh import adjudicate
+                adjudicate(s, body)
+                launch = True
+            elif action == "refresh_design":
+                from .design_refresh import refresh
+                refresh(s, body)
+                launch = True
             elif action == "revise_design":
                 if (stage != "architecture" or status != "ready" or not s.get("coordinated")
                         or not s.get("detailed_design") or s.get("imported_design") or s.get("plan_ref")
@@ -956,6 +971,8 @@ def studio_router(store, workflow, delivery):
         result = db.change(store, rid, "workflow.feedback" if action in ("replan", "answer") else "command."+action,
                            {"action": action, "note": body.note, "target_stage": body.target_stage}, mutate, body.expected_sequence)
         if launch:
+            if action == "adjudicate" and result.get("auto_supervise") and hasattr(store, "register_supervision"):
+                store.register_supervision(rid)
             background.add_task(work, store, rid, adapter)
         return result
 

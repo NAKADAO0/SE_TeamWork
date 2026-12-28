@@ -779,6 +779,9 @@ def planning_response(store, state):
     if stage not in ("requirements","product","architecture") or status not in ("needs_input","needs_resolution"):
         return
     current = state.get("stages",{}).get(stage,{})
+    if stage == "architecture" and current.get("pinned_spec"):
+        # Human adjudication must not fall back to the older product spec.
+        return
     questions = dict(questions=current.get("questions"),
                      requests=(current.get("draft") or {}).get("decision_requests"), issues=(current.get("review") or {}).get("issues"),
                      unresolved=current.get("unresolved_requests"), conflicts=current.get("hard_conflicts"))
