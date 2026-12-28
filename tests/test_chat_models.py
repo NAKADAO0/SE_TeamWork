@@ -51,7 +51,24 @@ class ChatModels(unittest.TestCase):
                 provider = models.provider("detailed_design", Fake())
                 models.design_output_limit(provider)
                 assert provider.max_tokens == expected
-                assert models.provider("planning", Fake()).max_tokens == (explicit or 8192)
+                assert models.provider("review", Fake()).max_tokens == (explicit or 8192)
+                plan = models.provider("plan")
+                with patch.object(HttpProvider, "complete", return_value="ok"):
+                    for _ in range(2):
+                        plan.complete([])
+                        assert plan.backend.max_tokens == expected
+
+    def test_unmetered_plan_default_and_explicit_limit(self):
+        from types import SimpleNamespace
+        from backend.app.planner.smart_rules import plan_with_provider
+        result = SimpleNamespace(status="ok", plan={}, warnings=[], trace=SimpleNamespace())
+        for limit, expected in (("", 16384), ("4096", 4096), ("24576", 24576)):
+            with patch.dict(os.environ, PM_MAX_TOKENS=limit, PM_BASE_URL="https://example.invalid",
+                            PM_API_KEY="test", PM_MODEL="test", LLM_PROVIDER="http"), patch(
+                            "backend.app.planner.service.generate", return_value=result) as generate:
+                plan_with_provider({}, {}, {}, mode="live_llm")
+                assert generate.call_args.args[3].max_tokens == expected
+                assert HttpProvider.from_env().max_tokens == (int(limit) if limit else 8192)
 
     def test_concurrent_reservations_survive_restart(self):
         models.configure(self.store,'r',dict(budget=dict(output_tokens=512)))

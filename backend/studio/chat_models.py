@@ -9,7 +9,7 @@ from contextvars import ContextVar
 from urllib.parse import urlsplit
 
 from ..app.planner.providers import (
-    HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, OfflineProvider, ReplayProvider,
+    PLAN_OUTPUT_TOKENS, HttpProvider, OpenCodeProvider, AgyProvider, ClaudeCodeProvider, resolve_claude_bin, OfflineProvider, ReplayProvider,
     resolve_opencode_bin, resolve_agy_bin, chat_factory, output_policy,
 )
 from ..app.planner.models import ProviderError
@@ -239,8 +239,8 @@ def design_output_limit(provider):
     if isinstance(provider, Metered):
         route = _resolve(provider.config, provider.node, provider.selector)
         if not _explicit_limit(route):
-            provider.design_limit = 16384
-            provider.max_tokens = provider.design_limit
+            provider.request_limit = 16384
+            provider.max_tokens = provider.request_limit
     elif isinstance(provider, HttpProvider) and not os.getenv("PM_MAX_TOKENS"):
         provider.max_tokens = min(16384, provider.output_ceiling)
 
@@ -258,7 +258,9 @@ class Metered:
         self.backend = injected or _build(route, factory)
         self.name = getattr(self.backend, 'name', 'live_llm')
         self.model = route['model']
-        self.max_tokens = route['max_tokens']
+        self.request_limit = (PLAN_OUTPUT_TOKENS if node == "plan" and not _explicit_limit(route)
+                              else route["max_tokens"])
+        self.max_tokens = self.request_limit
         self.last_usage = None
         self.repair = repair or node == 'repair'
 
@@ -272,7 +274,7 @@ class Metered:
         policy = output_policy.get() if isinstance(self.backend, HttpProvider) else None
         text = json.dumps(policy.prompt(messages) if policy else messages, ensure_ascii=False)
         upper = len(text.encode()) + 16 * len(messages)
-        output = min(self.max_tokens, getattr(self, 'design_limit', route['max_tokens']))
+        output = min(self.max_tokens, self.request_limit)
         timeout = route['timeout']
         if isinstance(self.backend, HttpProvider):
             ceiling = output_ceiling(route)

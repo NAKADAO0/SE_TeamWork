@@ -22,6 +22,7 @@ from .models import ProviderError
 
 
 output_policy = ContextVar("output_policy", default=None)
+PLAN_OUTPUT_TOKENS = 16384
 chat_factory = ContextVar('chat_provider_factory', default=None)
 
 
@@ -98,8 +99,9 @@ class HttpProvider:
         self.timeout = timeout
         self._usage_local = threading.local()
         # 显式声明输出上限：不传时由服务端默认值决定，长 JSON 容易被静默截断。
+        self.explicit_output_limit = max_tokens is not None or bool(os.getenv("PM_MAX_TOKENS"))
         self.max_tokens = max_tokens if max_tokens is not None else _env_int("PM_MAX_TOKENS", 8192)
-        self.output_ceiling = self.max_tokens if max_tokens is not None or os.getenv("PM_MAX_TOKENS") else 32768
+        self.output_ceiling = self.max_tokens if self.explicit_output_limit else 32768
 
     @classmethod
     def from_env(cls) -> "Provider":

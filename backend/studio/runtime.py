@@ -13,6 +13,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 from pydantic import ValidationError
+from ..app.planner.prompt import plan_for_revision
 from ..app.planner.providers import HttpProvider
 from ..app.planner.models import ProviderError
 from ..app.contracts.spec_intake import normalize_spec_dict, gap_check_spec
@@ -1186,7 +1187,7 @@ def planning_work(store, rid, adapter):
                   lambda s: s.setdefault("contract_reviews", {}).update(planning=matrix))
         if not errors:
             break
-        handoff = dict(handoff, previous_plan=plan, mandatory_corrections=errors)
+        handoff = dict(handoff, previous_plan=plan_for_revision(plan), mandatory_corrections=errors)
     else:
         raise ValueError("任务规则校验未通过："+"；".join(errors))
     db.change(store, rid, "plan.created", {"plan_ref": ref}, lambda s: s.update(plan_ref=ref, stage="confirmation"))

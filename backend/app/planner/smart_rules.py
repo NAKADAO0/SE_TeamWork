@@ -503,7 +503,7 @@ def plan_with_provider(
     rejected_plans=(),
 ) -> dict[str, Any]:
     """统一规划调用：支持 offline_rule、live_llm、fixture_replay。"""
-    from .providers import HttpProvider, chat_factory
+    from .providers import HttpProvider, PLAN_OUTPUT_TOKENS, chat_factory
     from .service import generate, spec_id_of
 
     if mode == "live_llm":
@@ -526,6 +526,8 @@ def plan_with_provider(
             }
         factory = chat_factory.get()
         provider = factory('plan') if factory else HttpProvider.from_env()
+        if isinstance(provider, HttpProvider) and not provider.explicit_output_limit:
+            provider.max_tokens = PLAN_OUTPUT_TOKENS
         for job_id, previous in rejected_plans:
             checked = generate(spec, template, config, provider, require_workstreams=True,
                                proposal_handoff=proposal_handoff, previous_output=previous["rejected_output"])

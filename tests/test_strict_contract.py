@@ -80,10 +80,12 @@ def test_planning_repairs_missing_owner_before_compile(doc, monkeypatch):
     state = dict(spec={}, project_rules={"structured":doc}, stages={"architecture":{"draft":arch}},
                  contract_reviews={"architecture":matrix})
     plan = dict(tasks=[dict(id="T", title=arch["summary"], target_files=[])], workstreams=[])
+    plan.update(proposal_handoff={"previous_plan": {"spec": "history"}}, trace={"attempts": 1})
     calls = []
     def propose(ref, handoff):
         calls.append(handoff)
         if len(calls) == 2:
+            assert set(handoff["previous_plan"]) == {"tasks", "workstreams"}
             assert "必须由一个任务负责" in handoff["mandatory_corrections"][0]
             plan["tasks"][0]["target_files"] = sum(cg.files_by_stream(doc).values(), [])
         return dict(plan_id="p",revision=len(calls))
@@ -225,3 +227,15 @@ def test_generated_interfaces_have_one_source():
     design["api_contracts"].append(design["api_contracts"][0])
     with pytest.raises(ValueError):
         DetailedDesign.model_validate(design)
+
+def test_planner_retry_does_not_resend_saved_handoffs():
+    from backend.app.planner.prompt import build_messages, build_repair_messages
+    output = dict(tasks=[{"id": "T1"}], workstreams=[{"id": "WP1"}], assumptions=["中文 内容"], clarifications=[])
+    packet = dict(previous_plan=dict(output, proposal_handoff={"previous_plan": "nested"}, spec={}, trace={}),
+                  mandatory_corrections=["修订 T1"], detailed_design={"entities": ["Order"]})
+    saved = deepcopy(packet)
+    for messages in (build_messages({}, {}, {}, packet), build_repair_messages({}, {}, {}, "{}", [], packet)):
+        text = messages[1]["content"]
+        assert json.loads(text)["proposal_handoff"] == dict(packet, previous_plan=output)
+        assert text == json.dumps(json.loads(text), ensure_ascii=False, separators=(",", ":"))
+    assert packet == saved
