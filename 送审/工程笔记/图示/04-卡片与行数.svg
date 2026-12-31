@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="448" viewBox="0 0 960 448" role="img" aria-labelledby="title description">
+  <title id="title">两张卡片在不同窗口宽度下的排列</title>
+  <desc id="description">同一组默认店铺，1280 像素宽时两张卡片顶部都在 318 像素，1024 像素宽时分别在 318 和 471 像素。位置以实测标注，图形为示意。</desc>
+  <defs>
+    <marker id="go" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#0d806e"/></marker>
+    <marker id="ask" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#c35a1d"/></marker>
+    <marker id="link" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#294f92"/></marker>
+    <marker id="grey" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#48636c"/></marker>
+  </defs>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif" fill="#143a42">
+    <rect x="1" y="1" width="958" height="446" rx="18" fill="#f7faf9" stroke="#d4e2e0" stroke-width="1.6"/>
+    <rect x="30" y="26" width="6" height="27" rx="3" fill="#0d806e" stroke="none" stroke-width="1.8"/>
+    <text x="50" y="49" font-size="26" font-weight="700" text-anchor="start" fill="#143a42">同样两家店，宽屏一行，窄屏两行</text>
+    <text x="928" y="48" font-size="18" font-weight="500" text-anchor="end" fill="#48636c">V1.0 默认数据  ·  布局示意</text>
+    <rect x="32" y="78" width="434" height="336" rx="14" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="52" y="115" font-size="22" font-weight="700" text-anchor="start" fill="#143a42">1280 × 800</text>
+    <text x="445" y="115" font-size="19" font-weight="700" text-anchor="end" fill="#a44514">2 张卡片，1 行</text>
+    <rect x="51" y="137" width="396" height="209" rx="9" fill="#f1f5fa" stroke="none" stroke-width="1.8"/>
+    <text x="145" y="171" font-size="18" font-weight="700" text-anchor="start" fill="#294f92">选择店铺</text>
+    <path d="M64 189 h370" fill="none" stroke="#8da8be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 4"/>
+    <text x="65" y="211" font-size="16" font-weight="500" text-anchor="start" fill="#48636c">318 px</text>
+    <rect x="145" y="189" width="145" height="62" rx="8" fill="#ffffff" stroke="#b2c8e0" stroke-width="1.6"/>
+    <text x="158" y="215" font-size="17" font-weight="700" text-anchor="start" fill="#143a42">川味人家川菜馆</text>
+    <circle cx="162" cy="233" r="4" fill="#0d806e"/>
+    <text x="174" y="239" font-size="15" font-weight="500" text-anchor="start" fill="#006b5b">营业中</text>
+    <rect x="300" y="189" width="134" height="62" rx="8" fill="#ffffff" stroke="#b2c8e0" stroke-width="1.6"/>
+    <text x="313" y="215" font-size="17" font-weight="700" text-anchor="start" fill="#143a42">粤鲜小馆</text>
+    <circle cx="317" cy="233" r="4" fill="#0d806e"/>
+    <text x="329" y="239" font-size="15" font-weight="500" text-anchor="start" fill="#006b5b">营业中</text>
+    <text x="249" y="387" font-size="19" font-weight="500" text-anchor="middle" fill="#3c5962">两张卡片的上边缘高度相同</text>
+    <rect x="494" y="78" width="434" height="336" rx="14" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="514" y="115" font-size="22" font-weight="700" text-anchor="start" fill="#143a42">1024 × 800</text>
+    <text x="907" y="115" font-size="19" font-weight="700" text-anchor="end" fill="#006b5b">2 张卡片，2 行</text>
+    <rect x="513" y="137" width="396" height="209" rx="9" fill="#f1f5fa" stroke="none" stroke-width="1.8"/>
+    <text x="607" y="171" font-size="18" font-weight="700" text-anchor="start" fill="#294f92">选择店铺</text>
+    <path d="M526 189 h370" fill="none" stroke="#8da8be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 4"/>
+    <text x="527" y="211" font-size="16" font-weight="500" text-anchor="start" fill="#48636c">318 px</text>
+    <path d="M526 267 h370" fill="none" stroke="#8da8be" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="3 4"/>
+    <text x="527" y="289" font-size="16" font-weight="500" text-anchor="start" fill="#48636c">471 px</text>
+    <rect x="607" y="189" width="289" height="62" rx="8" fill="#ffffff" stroke="#b2c8e0" stroke-width="1.6"/>
+    <text x="620" y="215" font-size="17" font-weight="700" text-anchor="start" fill="#143a42">川味人家川菜馆</text>
+    <circle cx="624" cy="233" r="4" fill="#0d806e"/>
+    <text x="636" y="239" font-size="15" font-weight="500" text-anchor="start" fill="#006b5b">营业中</text>
+    <rect x="607" y="267" width="289" height="62" rx="8" fill="#ffffff" stroke="#b2c8e0" stroke-width="1.6"/>
+    <text x="620" y="293" font-size="17" font-weight="700" text-anchor="start" fill="#143a42">粤鲜小馆</text>
+    <circle cx="624" cy="311" r="4" fill="#0d806e"/>
+    <text x="636" y="317" font-size="15" font-weight="500" text-anchor="start" fill="#006b5b">营业中</text>
+    <text x="711" y="387" font-size="19" font-weight="500" text-anchor="middle" fill="#3c5962">改成单列后，上边缘相差 153 px</text>
+  </g>
+</svg>
