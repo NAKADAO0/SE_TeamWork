@@ -1,0 +1,597 @@
+{
+  "format_version": 1,
+  "generator": "SE Studio",
+  "generator_repository": "https://github.com/NAKADAO0/SE_TeamWork",
+  "output_repository": "https://github.com/NAKADAO0/sky-takeout",
+  "relationship": "SE Studio 多智能体开发工作流生成并迭代了苍穹外卖 Web 系统。人提供项目规则、作出关键决策并参与复核。",
+  "record_scope": "运行完成后按字段导出。generator_node 列出进入生成节点的事件号（含重试）。proofs 指向最终验收采用的各包提交，merged_commits 记录对应的 Git 合并提交。reused 表示沿用上版，首版的 WP1 为项目初始提交。",
+  "sources": {
+    "run_and_plan": "studio_runs: id, plan_ref, execution.execution_plan_id, iteration.parent",
+    "execution": "LangGraph execution checkpoint: plan, lanes, report",
+    "events": "execution_events: node.status (generator_node), integration.done",
+    "workstream_events": "verified-workstreams.csv",
+    "output_manifest": "https://github.com/NAKADAO0/sky-takeout/blob/main/PROVENANCE.json"
+  },
+  "runs": [
+    {
+      "tag": "v1.0",
+      "run_id": "RUN-dee4024f8c5c",
+      "plan_id": "PLAN-10A3463C61",
+      "execution_plan_id": "EXE-f721ac6226c9",
+      "plan_revision": 1,
+      "parent_run_id": null,
+      "base_commit": "496852c8f63dfc2a0d63e885daf344cac1600b88",
+      "task_count": 17,
+      "workstreams": {
+        "WP1": [
+          "T-MSG-I"
+        ],
+        "WP2": [
+          "T-MSG-II",
+          "T-MSG-III"
+        ],
+        "WP3": [
+          "T-MSG-IV"
+        ],
+        "WP4": [
+          "T-MSG-V"
+        ],
+        "WP5": [
+          "T-MSG-VI"
+        ],
+        "WP6": [
+          "T-MSG-VII"
+        ],
+        "WP7": [
+          "T-MSG-VIII",
+          "T-MSG-IX",
+          "T-MSG-X"
+        ],
+        "WP8": [
+          "T-MSG-XI",
+          "T-MSG-XII",
+          "T-MSG-XIII",
+          "T-MSG-XIV",
+          "T-MSG-XV",
+          "T-MSG-XVI",
+          "T-MSG-XVII"
+        ]
+      },
+      "generator_node": {
+        "WP2": [
+          27177,
+          27221,
+          27247,
+          27319,
+          27355,
+          30255,
+          30583,
+          31451,
+          33947
+        ],
+        "WP3": [
+          27479,
+          27507,
+          28645,
+          30327,
+          30667,
+          31528,
+          32068,
+          32117,
+          32338,
+          32387,
+          32425,
+          32463
+        ],
+        "WP4": [
+          27557,
+          31599
+        ],
+        "WP6": [
+          27179,
+          30253,
+          30585,
+          30616,
+          31459
+        ]
+      },
+      "verified_event_count": 52,
+      "reused": [],
+      "merged_commits": {
+        "WP2": "33186d27d540e0f008a7373734891679f8f806b5",
+        "WP3": "b51f4ab3ed978335d87b106f2c61666259efd653",
+        "WP4": "116f5598235eea58678bb80e81b5830cb1266dcc",
+        "WP5": "1c10b1fe91a081871621a2028e3f875af9994363",
+        "WP6": "90a54a891826e7a34d954360ecb3a79182e980a1",
+        "WP7": "f56692251567fad54d64d9aece4b7dcb8e09c141",
+        "WP8": "455596d40952e290d623c10b0bfa1b3d73f77694"
+      },
+      "integration_done": {
+        "seq": 35958,
+        "created_at": "2026-12-28T17:21:03.837308+00:00",
+        "passed": true,
+        "commit_sha": "2d41ad1cbd161e51b445e07ac23aefc24915baac"
+      },
+      "report": {
+        "commit_sha": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+        "passed": true,
+        "evidence_id": "23b888691c234aa7a23c5db0fd4706c6",
+        "acceptance_digest": "66cdfa82d09a4ad2f71782a422ad8d2af6606379e804ca5ab859cb0b198ddcac",
+        "test_summary": {
+          "passed": 113,
+          "failed": 0,
+          "skipped": 0
+        },
+        "proofs": {
+          "WP1": "496852c8f63dfc2a0d63e885daf344cac1600b88",
+          "WP2": "b4134c1726f161471ddb2f3229dff89643c0bfe8",
+          "WP3": "6f031167e27820ad3d7a9d79bad3c5dee1b30e99",
+          "WP4": "ba8af4cf0f0a6578c7b6ef66b5c7b9569bcc4dd9",
+          "WP5": "f3ab6941dc7410fa4dba8d96d3dce4bc5c00cb98",
+          "WP6": "6a86628f4b4e8e5a62736eeead7ec2eae933634b",
+          "WP7": "fc4a0531eea460f5fca9dc71a61256199f7c4ff9",
+          "WP8": "7cf01fd3609eb4290a5650d5f13859f4a3a0fa78"
+        }
+      }
+    },
+    {
+      "tag": "v1.1",
+      "run_id": "RUN-c2d5df80af39",
+      "plan_id": "PLAN-f4f66c8f26f0",
+      "execution_plan_id": "EXE-daeba1e7580a",
+      "plan_revision": 1,
+      "parent_run_id": "RUN-dee4024f8c5c",
+      "base_commit": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+      "task_count": 17,
+      "workstreams": {
+        "WP1": [
+          "T-MSG-I"
+        ],
+        "WP2": [
+          "T-MSG-II",
+          "T-MSG-III"
+        ],
+        "WP3": [
+          "T-MSG-IV"
+        ],
+        "WP4": [
+          "T-MSG-V"
+        ],
+        "WP5": [
+          "T-MSG-VI"
+        ],
+        "WP6": [
+          "T-MSG-VII"
+        ],
+        "WP7": [
+          "T-MSG-VIII",
+          "T-MSG-IX",
+          "T-MSG-X"
+        ],
+        "WP8": [
+          "T-MSG-XI",
+          "T-MSG-XII",
+          "T-MSG-XIII",
+          "T-MSG-XIV",
+          "T-MSG-XV",
+          "T-MSG-XVI",
+          "T-MSG-XVII"
+        ]
+      },
+      "generator_node": {
+        "WP6": [
+          37193,
+          37500,
+          38085
+        ]
+      },
+      "verified_event_count": 3,
+      "reused": [
+        "WP1",
+        "WP2",
+        "WP3",
+        "WP4",
+        "WP5"
+      ],
+      "merged_commits": {
+        "WP6": "74e8fcd3af037accc451215ac5790ef542222c7d",
+        "WP7": "4589332a12662c019bc73ba36ba9e7a19d89a063",
+        "WP8": "6704f3570c85a308137b31f8a714a58c80ac060e"
+      },
+      "integration_done": {
+        "seq": 39219,
+        "created_at": "2026-12-29T06:47:33.060644+00:00",
+        "passed": true,
+        "commit_sha": "6704f3570c85a308137b31f8a714a58c80ac060e"
+      },
+      "report": {
+        "commit_sha": "6704f3570c85a308137b31f8a714a58c80ac060e",
+        "passed": true,
+        "evidence_id": "d1715fe7663c4a40a7e66a4c4904c136",
+        "acceptance_digest": "8a3fb2abf62e3e05f21b515ec7bea7ec8584f59b4f46e36cad706d5f1d4f2ac7",
+        "test_summary": {
+          "passed": 113,
+          "failed": 0,
+          "skipped": 0
+        },
+        "proofs": {
+          "WP1": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+          "WP2": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+          "WP3": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+          "WP4": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+          "WP5": "2d41ad1cbd161e51b445e07ac23aefc24915baac",
+          "WP6": "76ed0954f25f00824718ed87e5d2d430dbe8589a",
+          "WP7": "f9c52055b8722743a7622ff4c0508849f3e49dd1",
+          "WP8": "858c259eb70eb14b4358ec4781b0de6db01d383e"
+        }
+      }
+    },
+    {
+      "tag": "v1.2",
+      "run_id": "RUN-42830cad4578",
+      "plan_id": "PLAN-d29733768117",
+      "execution_plan_id": "EXE-a027869e0726",
+      "plan_revision": 1,
+      "parent_run_id": "RUN-c2d5df80af39",
+      "base_commit": "6704f3570c85a308137b31f8a714a58c80ac060e",
+      "task_count": 17,
+      "workstreams": {
+        "WP1": [
+          "T-MSG-I"
+        ],
+        "WP2": [
+          "T-MSG-II",
+          "T-MSG-III"
+        ],
+        "WP3": [
+          "T-MSG-IV"
+        ],
+        "WP4": [
+          "T-MSG-V"
+        ],
+        "WP5": [
+          "T-MSG-VI"
+        ],
+        "WP6": [
+          "T-MSG-VII"
+        ],
+        "WP7": [
+          "T-MSG-VIII",
+          "T-MSG-IX",
+          "T-MSG-X"
+        ],
+        "WP8": [
+          "T-MSG-XI",
+          "T-MSG-XII",
+          "T-MSG-XIII",
+          "T-MSG-XIV",
+          "T-MSG-XV",
+          "T-MSG-XVI",
+          "T-MSG-XVII"
+        ]
+      },
+      "generator_node": {
+        "WP2": [
+          39478
+        ],
+        "WP3": [
+          39899
+        ],
+        "WP6": [
+          39480,
+          39637
+        ]
+      },
+      "verified_event_count": 11,
+      "reused": [
+        "WP1",
+        "WP4"
+      ],
+      "merged_commits": {
+        "WP2": "d6b0bc087802dbd8328818e56ead2ed7ff4096f5",
+        "WP3": "677920fedb5986a5a3d949ccb5fbbed362eee12f",
+        "WP5": "57f01ebf7b66a5634dfc0e0a47603e5514d8b058",
+        "WP6": "60f4559a3bb8f10aedb1f41814c0e37fd4c62afd",
+        "WP7": "25cab165b5c22257c0efe99c61b544e335b62524",
+        "WP8": "563544199f5494173e41e82cae5164f09f58a9db"
+      },
+      "integration_done": {
+        "seq": 42986,
+        "created_at": "2026-12-29T11:30:12.285295+00:00",
+        "passed": true,
+        "commit_sha": "57f01ebf7b66a5634dfc0e0a47603e5514d8b058"
+      },
+      "report": {
+        "commit_sha": "57f01ebf7b66a5634dfc0e0a47603e5514d8b058",
+        "passed": true,
+        "evidence_id": "fa17cbe10ac54d07bba34d238e3048ed",
+        "acceptance_digest": "0edcd6616fd22eb9e71414701fe793e8c5b8bd88af2d889254b771a024a52073",
+        "test_summary": {
+          "passed": 113,
+          "failed": 0,
+          "skipped": 0
+        },
+        "proofs": {
+          "WP1": "6704f3570c85a308137b31f8a714a58c80ac060e",
+          "WP2": "a7fe50481370abebf691442dd233ce21e071d684",
+          "WP3": "41a3727e00460e5e372d738bbd502fce41fb1ba1",
+          "WP4": "6704f3570c85a308137b31f8a714a58c80ac060e",
+          "WP5": "0e64e39bc9432a3bb8b1101783bd98641a729aa0",
+          "WP6": "9cf444b6b9688ce24fec586eac513f8ba98b1423",
+          "WP7": "17f7214e83b22b180505d32fa6014b6dee84110c",
+          "WP8": "98816e10c9156e26fe5f27f671bd13955002ba8a"
+        }
+      }
+    },
+    {
+      "tag": "v1.3",
+      "run_id": "RUN-8a2d819e9937",
+      "plan_id": "PLAN-7d034d7b5414",
+      "execution_plan_id": "EXE-325d85de0f28",
+      "plan_revision": 1,
+      "parent_run_id": "RUN-42830cad4578",
+      "base_commit": "57f01ebf7b66a5634dfc0e0a47603e5514d8b058",
+      "task_count": 17,
+      "workstreams": {
+        "WP1": [
+          "T-MSG-I"
+        ],
+        "WP2": [
+          "T-MSG-II",
+          "T-MSG-III"
+        ],
+        "WP3": [
+          "T-MSG-IV"
+        ],
+        "WP4": [
+          "T-MSG-V"
+        ],
+        "WP5": [
+          "T-MSG-VI"
+        ],
+        "WP6": [
+          "T-MSG-VII"
+        ],
+        "WP7": [
+          "T-MSG-VIII",
+          "T-MSG-IX",
+          "T-MSG-X"
+        ],
+        "WP8": [
+          "T-MSG-XI",
+          "T-MSG-XII",
+          "T-MSG-XIII",
+          "T-MSG-XIV",
+          "T-MSG-XV",
+          "T-MSG-XVI",
+          "T-MSG-XVII"
+        ]
+      },
+      "generator_node": {
+        "WP2": [
+          45952,
+          46030,
+          46117,
+          46737,
+          46826,
+          49328
+        ],
+        "WP3": [
+          46208,
+          46252,
+          46353,
+          46446,
+          46544,
+          46638,
+          46915,
+          46959,
+          47063,
+          47213,
+          47401,
+          47497,
+          47616,
+          47711,
+          47731,
+          47884,
+          47937,
+          48037,
+          48127,
+          48171,
+          48215,
+          48259,
+          48303,
+          48347,
+          48391,
+          48435,
+          48479,
+          49601,
+          49780
+        ],
+        "WP4": [
+          48629,
+          48668
+        ],
+        "WP6": [
+          45954,
+          45988,
+          46028,
+          46119,
+          46260,
+          46355,
+          46448,
+          46542,
+          46640,
+          46739,
+          46824,
+          46967,
+          47061,
+          47142,
+          47211,
+          47291,
+          47399,
+          47495,
+          47550,
+          47614,
+          47709,
+          47810,
+          47935,
+          48029,
+          49024,
+          49782
+        ]
+      },
+      "verified_event_count": 13,
+      "reused": [
+        "WP1",
+        "WP5"
+      ],
+      "merged_commits": {
+        "WP2": "a94dc2be06da641438882afd97fc00854d357fc0",
+        "WP3": "1d2ee129247e0c872a1ad8da657459c543257505",
+        "WP4": "425a0ce50c493d7105322d95278d529a74d484c1",
+        "WP6": "06d04b3811ecd9dffc8b031c49a309008c45097a",
+        "WP7": "aa52d0c1dc3567398dba519880ff12ccafee07dd",
+        "WP8": "fa9621f2a8734e614723e3fc13bc4a2984a1e727"
+      },
+      "integration_done": {
+        "seq": 51541,
+        "created_at": "2026-12-30T16:49:45.913950+00:00",
+        "passed": true,
+        "commit_sha": "fa9621f2a8734e614723e3fc13bc4a2984a1e727"
+      },
+      "report": {
+        "commit_sha": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+        "passed": true,
+        "evidence_id": "62ef624f254d43d2b30edf44224d3172",
+        "acceptance_digest": "45d92b8faf02d62989914f56c90ff314863d3270a8d71bb36a2c3859f1bb3527",
+        "test_summary": {
+          "passed": 145,
+          "failed": 0,
+          "skipped": 0
+        },
+        "proofs": {
+          "WP1": "57f01ebf7b66a5634dfc0e0a47603e5514d8b058",
+          "WP2": "ef48c6e5c6a1baefc37c02e5c4f2c27da6945d17",
+          "WP3": "d92dd638ccd819375cfa8bb2a587024deb78bc70",
+          "WP4": "7568213ccb829ce62d3d818e49b6ff092313786b",
+          "WP5": "57f01ebf7b66a5634dfc0e0a47603e5514d8b058",
+          "WP6": "bc419e9ca6d0c840ec747e084c864eb167e09f4e",
+          "WP7": "e93d4468de744d81e1aa9c3b71cea6dad547584d",
+          "WP8": "b32f64eec7297abda6a42dd1b5d7f268a85e58cc"
+        }
+      }
+    },
+    {
+      "tag": "v1.3.1",
+      "run_id": "RUN-9910e5a09283",
+      "plan_id": "PLAN-189a4ea21e9c",
+      "execution_plan_id": "EXE-ec8af708157a",
+      "plan_revision": 1,
+      "parent_run_id": "RUN-8a2d819e9937",
+      "base_commit": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+      "task_count": 17,
+      "workstreams": {
+        "WP1": [
+          "T-MSG-I"
+        ],
+        "WP2": [
+          "T-MSG-II",
+          "T-MSG-III"
+        ],
+        "WP3": [
+          "T-MSG-IV"
+        ],
+        "WP4": [
+          "T-MSG-V"
+        ],
+        "WP5": [
+          "T-MSG-VI"
+        ],
+        "WP6": [
+          "T-MSG-VII"
+        ],
+        "WP7": [
+          "T-MSG-VIII",
+          "T-MSG-IX",
+          "T-MSG-X"
+        ],
+        "WP8": [
+          "T-MSG-XI",
+          "T-MSG-XII",
+          "T-MSG-XIII",
+          "T-MSG-XIV",
+          "T-MSG-XV",
+          "T-MSG-XVI",
+          "T-MSG-XVII"
+        ]
+      },
+      "generator_node": {
+        "WP3": [
+          51596,
+          51635,
+          51673,
+          51711,
+          51749,
+          51787,
+          51825,
+          51863,
+          51901,
+          51941,
+          51981,
+          52021,
+          52061,
+          52101,
+          52143,
+          52185,
+          52227,
+          52269,
+          52343,
+          52387,
+          52465,
+          52509,
+          52531
+        ]
+      },
+      "verified_event_count": 3,
+      "reused": [
+        "WP1",
+        "WP2",
+        "WP4",
+        "WP5",
+        "WP6"
+      ],
+      "merged_commits": {
+        "WP3": "5f676b9999a96eb1a78ffe44c3b674e5f7776c2d",
+        "WP7": "c7afefc095c71687388f7819d872eb4be95704ed",
+        "WP8": "b51fe329f5cd0cfd8d822de6a2f9ab369f835eb2"
+      },
+      "integration_done": {
+        "seq": 55733,
+        "created_at": "2026-12-31T06:00:39.408793+00:00",
+        "passed": true,
+        "commit_sha": "b51fe329f5cd0cfd8d822de6a2f9ab369f835eb2"
+      },
+      "report": {
+        "commit_sha": "b51fe329f5cd0cfd8d822de6a2f9ab369f835eb2",
+        "passed": true,
+        "evidence_id": "92b5fde25ae247759e6e212e90dc8c50",
+        "acceptance_digest": "c8fd2b6e429479e61a9d2a48efeb3646ee3ddd8920d45a6441e7eff26bd6d560",
+        "test_summary": {
+          "passed": 169,
+          "failed": 0,
+          "skipped": 0
+        },
+        "proofs": {
+          "WP1": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+          "WP2": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+          "WP3": "585d07cc681a06098d3ca62779c6234830586739",
+          "WP4": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+          "WP5": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+          "WP6": "fa9621f2a8734e614723e3fc13bc4a2984a1e727",
+          "WP7": "1aed1c815b1ab5a52e5d37acaa168969674d0970",
+          "WP8": "d080a5f2988970679617239fa1b1a97e6db1e98e"
+        }
+      }
+    }
+  ]
+}
