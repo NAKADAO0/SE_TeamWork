@@ -31,14 +31,26 @@ def digest(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def check_files(release, read, *, checkout=False):
+    """Compare the public LF Git blobs and the original CRLF delivery, without trimming whitespace."""
+    blobs, workspace = release["git_files_sha256"], release["files_sha256"]
+    require(blobs and blobs.keys() == workspace.keys(), f"{release['tag']}: file lists differ")
+    for name, expected in blobs.items():
+        data = read(name)
+        # A GitHub ZIP uses LF. A Windows checkout may use CRLF.
+        lf = data.replace(b"\r\n", b"\n") if checkout else data
+        error = "current file differs" if checkout else "file hashes differ"
+        require(digest(lf) == expected and digest(lf.replace(b"\n", b"\r\n")) == workspace[name],
+                f"{release['tag']}: {error}: {name}")
+
+
 def check_snapshot(root, release):
-    """The delivered files are text. Windows checkouts may use CRLF."""
-    for name, expected in release["files_sha256"].items():
+    def read(name):
         path = (root / name).resolve()
         require(path.is_relative_to(root), f"Invalid file path: {name}")
-        data = path.read_bytes()
-        require(expected in (digest(data), digest(data.replace(b"\r\n", b"\n"))),
-                f"{release['tag']}: current file differs: {name}")
+        return path.read_bytes()
+
+    check_files(release, read, checkout=True)
 
 
 def check_git(root, runs, releases, events):
@@ -81,10 +93,13 @@ def check_git(root, runs, releases, events):
             require(merge in batch and graph[merge][0][1:] == [run["report"]["proofs"][lane]],
                     f"{tag}/{lane}: merge does not include the verified commit as second parent")
 
-        with zipfile.ZipFile(io.BytesIO(git(root, "archive", "--format=zip", sha))) as archive:
-            hashes = {p: digest(archive.read(p)) for p in archive.namelist() if not p.endswith("/")}
-        require(hashes == release["files_sha256"], f"{tag}: file list or file hashes differ")
-        print(f"{tag}  {run['run_id']}  {sha[:12]}  {len(hashes)} files  OK")
+        # Local core.autocrlf must not affect the bytes used to check the tag.
+        raw = git(root, "-c", "core.autocrlf=false", "archive", "--format=zip", sha)
+        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+            names = {p for p in archive.namelist() if not p.endswith("/")}
+            require(names == release["git_files_sha256"].keys(), f"{tag}: file list differs")
+            check_files(release, archive.read)
+        print(f"{tag}  {run['run_id']}  {sha[:12]}  {len(names)} files  OK")
     print(f"Git: {len(markers)} verified workstream commits matched across {len(runs)} releases.")
 
 
