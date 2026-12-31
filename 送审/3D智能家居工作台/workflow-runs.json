@@ -1,0 +1,782 @@
+{
+  "format_version": 1,
+  "generator": "SE Studio",
+  "generator_repository": "https://github.com/NAKADAO0/SE_TeamWork",
+  "output_repository": "https://github.com/NAKADAO0/smart-home-3d",
+  "project": "Web 3D 智能家居设计系统",
+  "relationship": "workflow_output",
+  "record_scope": "仅收录交付的 V1.0 与 V1.1。记录来自运行完成后保存的 Studio 任务计划、执行检查点及事件表。产品版本号对应需求版本，studio_sequence 为同一项目内的运行序号。",
+  "notes": "generator_node 记录开始生成的事件序号。generator_model_events 仅摘录生成节点的 model.usage 事件号，当次 usage 为空，不能据此计算调用量或令牌数。重复进入节点包括重试。每个工作包的文件改动与审查值可对照 Git 核验。",
+  "human_review": "团队提出要求、确认方案并参与复核。V1.1 前期部分返修通过本地辅助脚本调用 Studio 迭代模块，后续通过 Studio 接口继续，演示启动器不属于当次验收提交。",
+  "sources": [
+    "studio_runs",
+    "execution checkpoint",
+    "execution_events",
+    "recovery_log"
+  ],
+  "runs": [
+    {
+      "tag": "v1.0",
+      "run_id": "RUN-6fdb5f91a25d",
+      "studio_sequence": 5,
+      "parent_run_id": null,
+      "base_commit": "b3f0c107ef20bc8e7bb63a5cc1e86f52f3f1f73a",
+      "plan_id": "PLAN-c0aa6c019221",
+      "plan_revision": 1,
+      "execution_plan_id": "EXE-cb62261ee2b9",
+      "task_count": 15,
+      "tasks": [
+        {
+          "id": "T-MSG-01",
+          "title": "建立应用依赖与包入口基座",
+          "depends_on": [],
+          "target_files": [
+            "requirements.txt",
+            "app/__init__.py"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-02",
+          "title": "实现 FastAPI 入口、配置与基础 HTTP 服务",
+          "depends_on": ["T-MSG-01"],
+          "target_files": [
+            "app/main.py",
+            "app/config.py"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-03",
+          "title": "交付双空间工作台、PlanState 与 WebGL2 视口",
+          "depends_on": [],
+          "target_files": [
+            "static/index.html",
+            "static/css/app.css",
+            "static/js/main.js",
+            "static/js/state.js",
+            "static/js/viewport.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-04",
+          "title": "交付家具编辑与三维状态同步",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [
+            "static/js/furniture.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-05",
+          "title": "交付材质配色与环境灯光调整",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [
+            "static/js/environment.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-06",
+          "title": "交付设备模拟与三种场景联动",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [
+            "static/js/devices.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-07",
+          "title": "交付方案 API、可信授权与 SQLite 事务",
+          "depends_on": ["T-MSG-02"],
+          "target_files": [
+            "app/db.py",
+            "app/auth_context.py",
+            "app/schemas.py",
+            "app/repositories/plans.py",
+            "app/services/plans.py",
+            "app/routes/plans.py"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-08",
+          "title": "交付方案管理前端交互",
+          "depends_on": ["T-MSG-03", "T-MSG-07"],
+          "target_files": [
+            "static/js/plans.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-09",
+          "title": "验证应用入口与基础 HTTP 映射",
+          "depends_on": ["T-MSG-02", "T-MSG-03", "T-MSG-04", "T-MSG-05", "T-MSG-06", "T-MSG-08"],
+          "target_files": [],
+          "test_files": [
+            "tests/conftest.py",
+            "tests/test_health_and_static.py"
+          ]
+        },
+        {
+          "id": "T-MSG-10",
+          "title": "验证方案授权、唯一性、幂等与事务回滚",
+          "depends_on": ["T-MSG-07"],
+          "target_files": [],
+          "test_files": [
+            "tests/test_plans_api.py"
+          ]
+        },
+        {
+          "id": "T-MSG-11",
+          "title": "验证真实浏览器工作台与双空间漫游",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [],
+          "test_files": [
+            "tests/smoke/test_r1_workspace.py"
+          ]
+        },
+        {
+          "id": "T-MSG-12",
+          "title": "验证家具编辑及三维反馈",
+          "depends_on": ["T-MSG-03", "T-MSG-04"],
+          "target_files": [],
+          "test_files": [
+            "tests/smoke/test_r2_furniture.py"
+          ]
+        },
+        {
+          "id": "T-MSG-13",
+          "title": "验证环境调整与设备场景状态",
+          "depends_on": ["T-MSG-03", "T-MSG-05", "T-MSG-06"],
+          "target_files": [],
+          "test_files": [
+            "tests/smoke/test_r3_r4_environment_devices.py"
+          ]
+        },
+        {
+          "id": "T-MSG-14",
+          "title": "验证方案管理与重启恢复",
+          "depends_on": ["T-MSG-07", "T-MSG-08"],
+          "target_files": [],
+          "test_files": [
+            "tests/test_plan_recovery.py",
+            "tests/smoke/test_r5_plan_recovery.py"
+          ]
+        },
+        {
+          "id": "T-MSG-15",
+          "title": "集成前后端并核验项目质量门禁",
+          "depends_on": ["T-MSG-02", "T-MSG-03", "T-MSG-04", "T-MSG-05", "T-MSG-06", "T-MSG-07", "T-MSG-08", "T-MSG-09", "T-MSG-10", "T-MSG-11", "T-MSG-12", "T-MSG-13", "T-MSG-14"],
+          "target_files": [],
+          "test_files": [
+            "tests/test_coverage_gate.py",
+            "tests/test_static_scans.py"
+          ]
+        }
+      ],
+      "workstreams": {
+        "WP1": {
+          "title": "应用依赖与包入口基座",
+          "tasks": ["T-MSG-01"],
+          "status": "merged"
+        },
+        "WP2": {
+          "title": "FastAPI 入口与方案 API 安全边界",
+          "tasks": ["T-MSG-02", "T-MSG-07", "T-MSG-10"],
+          "status": "merged"
+        },
+        "WP3": {
+          "title": "双空间工作台与 WebGL2 视口",
+          "tasks": ["T-MSG-03", "T-MSG-11"],
+          "status": "merged"
+        },
+        "WP4": {
+          "title": "家具编辑交互",
+          "tasks": ["T-MSG-04", "T-MSG-12"],
+          "status": "merged"
+        },
+        "WP5": {
+          "title": "环境调整与设备场景联动",
+          "tasks": ["T-MSG-05", "T-MSG-06", "T-MSG-13"],
+          "status": "merged"
+        },
+        "WP6": {
+          "title": "方案管理工作台交互",
+          "tasks": ["T-MSG-08", "T-MSG-14"],
+          "status": "merged"
+        },
+        "WP7": {
+          "title": "应用 HTTP 与静态资源映射验收",
+          "tasks": ["T-MSG-09"],
+          "status": "merged"
+        },
+        "WP8": {
+          "title": "端到端集成与项目质量门禁",
+          "tasks": ["T-MSG-15"],
+          "status": "merged"
+        }
+      },
+      "generator_node": {
+        "WP2": [16607, 16780, 16862, 17297, 18379, 18472],
+        "WP3": [16608, 16938, 18810, 19359, 19428, 20396, 21094, 21534, 21566, 23276, 23291, 23327],
+        "WP4": [17005, 17090, 21919, 21964],
+        "WP5": [17007, 21328, 36744],
+        "WP6": [17388, 17432]
+      },
+      "generator_model_events": {
+        "WP2": [16612, 16615, 16619, 16622, 16636, 16660, 16698, 16716, 16785, 16865, 16869, 17300, 17326, 18397, 18475],
+        "WP3": [16625, 16648, 16653, 16736, 16814, 16892, 16941, 18817, 18863, 18914, 19126, 19192, 19312, 19386, 19431, 20399, 20402, 20405, 20408, 20411, 20414, 20416, 21097, 21537, 21569, 23279, 23294, 23297, 23330],
+        "WP4": [17061, 17097, 21922, 21967],
+        "WP5": [17026, 17033, 21331, 21335, 36747],
+        "WP6": [17405, 17440, 17497]
+      },
+      "takeover_events": {
+        "total": 36,
+        "by_actor": {
+          "superagent": 1,
+          "human": 35
+        },
+        "recheck": 33,
+        "edited_code": 0
+      },
+      "verified_event_count": 49,
+      "file_merge_count": 74,
+      "reused": [],
+      "merged_commits": {
+        "WP2": "73b7d7b750fd0c1d22ef8d50f991d24acc786922",
+        "WP3": "4e8c0cccf1e2684bb796bae5be6d1f9fe9a90d5a",
+        "WP4": "97e6c503d859615a5175111dcc2828576accb3bf",
+        "WP5": "533b0133cc074d100bb615274db48b28eb95a5d0",
+        "WP6": "ffdb8aff72899588d20fb642038a05d478b2737b",
+        "WP7": "f84da8eb1378e9d0ababe76a531bd18c607384f4",
+        "WP8": "9bfac3d9506e99c2f0d1cdea211ccf8dec36a0db"
+      },
+      "integration_done": {
+        "seq": 38045,
+        "created_at": "2026-12-29T05:32:44.971986+00:00",
+        "passed": true,
+        "commit_sha": "9bfac3d9506e99c2f0d1cdea211ccf8dec36a0db"
+      },
+      "report": {
+        "test_summary": {
+          "passed": 70,
+          "failed": 0,
+          "skipped": 0,
+          "coverage": 83.5374149659864,
+          "coverage_source": "coverage.py"
+        },
+        "passed": true,
+        "commit_sha": "9bfac3d9506e99c2f0d1cdea211ccf8dec36a0db",
+        "evidence_id": "5f128c118a684ae2877ed930a2f964ab",
+        "acceptance_digest": "bb7e05d10d9eda503d814658a9d4741ca10d7982875a1ee771b94e7f118198e3",
+        "proofs": {
+          "WP1": "b3f0c107ef20bc8e7bb63a5cc1e86f52f3f1f73a",
+          "WP2": "b400fed189035c49e336d6217f218f9859f25790",
+          "WP3": "50cf3bfb54e325f7954de5ba6142102abb7a6e16",
+          "WP4": "555dbed88679b5962e4307f17a192005bd5ef000",
+          "WP5": "2bfb614ef5f2f87c30395a22a8cdeb0d752dc531",
+          "WP6": "9edac706174e5e23dfd979635aa35b397022e6ce",
+          "WP7": "3b4c9ffa74c4fe602681adc4a751eccec2bf81a7",
+          "WP8": "9d9a7dedede423b4a95eae5601e2b5be1055d879"
+        },
+        "checks_passed": 16,
+        "smoke_passed": 14,
+        "acceptance_criteria_passed": 44,
+        "rules": 14,
+        "visual": [
+          {
+            "size": [1366, 850],
+            "webgl": true,
+            "overflow": 0
+          },
+          {
+            "size": [390, 844],
+            "webgl": true,
+            "overflow": 0
+          }
+        ]
+      },
+      "rule_source": "auto",
+      "rules_schema": "se-project-rules/2.0",
+      "requirements": [
+        {
+          "id": "R1",
+          "goal": "用户可查看并漫游客厅和卧室三维户型。"
+        },
+        {
+          "id": "R2",
+          "goal": "用户可在户型中编辑家具。"
+        },
+        {
+          "id": "R3",
+          "goal": "用户可调整材质配色与环境灯光。"
+        },
+        {
+          "id": "R4",
+          "goal": "用户可模拟智能设备并触发场景联动。"
+        },
+        {
+          "id": "R5",
+          "goal": "用户可持久化保存并管理多个设计方案，在重启后恢复。"
+        },
+        {
+          "id": "R6",
+          "goal": "系统按指定技术栈交付为可运行的前后端一体系统。"
+        }
+      ],
+      "acceptance_tests": {
+        "FLOW-01.1": "test_ac_flow_01_1",
+        "FLOW-01.2": "test_ac_flow_01_2",
+        "FLOW-01.3": "test_ac_flow_01_3",
+        "FLOW-02.1": "test_ac_flow_02_1",
+        "FLOW-02.2": "test_ac_flow_02_2",
+        "FLOW-02.3": "test_ac_flow_02_3",
+        "FLOW-03.1": "test_ac_flow_03_1",
+        "FLOW-03.2": "test_ac_flow_03_2",
+        "FLOW-03.3": "test_ac_flow_03_3",
+        "FLOW-04.1": "test_ac_flow_04_1",
+        "FLOW-04.2": "test_ac_flow_04_2",
+        "FLOW-04.3": "test_ac_flow_04_3",
+        "FLOW-05.1": "test_ac_flow_05_1",
+        "FLOW-06.1": "test_ac_flow_06_1",
+        "FLOW-07.1": "test_ac_flow_07_1",
+        "FLOW-08.1": "test_ac_flow_08_1",
+        "FLOW-09.1": "test_ac_flow_09_1",
+        "FLOW-10.1": "test_ac_flow_10_1",
+        "FLOW-10.2": "test_ac_flow_10_2",
+        "FLOW-10.3": "test_ac_flow_10_3",
+        "FLOW-10.4": "test_ac_flow_10_4",
+        "FLOW-10.5": "test_ac_flow_10_5",
+        "FLOW-10.6": "test_ac_flow_10_6",
+        "FLOW-11.1": "test_ac_flow_11_1",
+        "FLOW-11.2": "test_ac_flow_11_2",
+        "FLOW-11.3": "test_ac_flow_11_3",
+        "FLOW-11.4": "test_ac_flow_11_4",
+        "FLOW-11.5": "test_ac_flow_11_5",
+        "FLOW-12.1": "test_ac_flow_12_1",
+        "FLOW-12.2": "test_ac_flow_12_2",
+        "FLOW-12.3": "test_ac_flow_12_3",
+        "FLOW-12.4": "test_ac_flow_12_4",
+        "FLOW-13.1": "test_ac_flow_13_1",
+        "FLOW-13.2": "test_ac_flow_13_2",
+        "FLOW-13.3": "test_ac_flow_13_3",
+        "FLOW-13.4": "test_ac_flow_13_4",
+        "FLOW-13.5": "test_ac_flow_13_5",
+        "FLOW-13.6": "test_ac_flow_13_6",
+        "FLOW-14.1": "test_ac_flow_14_1",
+        "FLOW-14.2": "test_ac_flow_14_2",
+        "FLOW-14.3": "test_ac_flow_14_3",
+        "FLOW-14.4": "test_ac_flow_14_4",
+        "FLOW-14.5": "test_ac_flow_14_5",
+        "FLOW-14.6": "test_ac_flow_14_6"
+      },
+      "smoke_scenarios": [
+        "SCEN-01 / FLOW-01：R1/R6 首屏双空间漫游",
+        "SCEN-02 / FLOW-02：R2 家具编辑可观察",
+        "SCEN-03 / FLOW-03：R3/R4 环境与场景反馈",
+        "SCEN-04 / FLOW-04：R5 多方案持久化与恢复",
+        "SCEN-05 / FLOW-05：R1、R6 首屏空间浏览、漫游与界面验收",
+        "SCEN-06 / FLOW-06：R2 家具添加、移动、旋转与删除",
+        "SCEN-07 / FLOW-07：R3 环境与配色调整",
+        "SCEN-08 / FLOW-08：R4 设备模拟及回家、观影、睡眠联动",
+        "SCEN-09 / FLOW-09：R5 多方案管理与重启恢复",
+        "SCEN-10 / FLOW-10：R1/R6 工作台启动与空间漫游",
+        "SCEN-11 / FLOW-11：R2 家具编辑",
+        "SCEN-12 / FLOW-12：R3 环境和材质调整",
+        "SCEN-13 / FLOW-13：R4 设备手动模拟与场景联动",
+        "SCEN-14 / FLOW-14：R5 方案管理、事务与重启恢复"
+      ]
+    },
+    {
+      "tag": "v1.1",
+      "run_id": "RUN-0d10eaae2d0c",
+      "studio_sequence": 7,
+      "parent_run_id": "RUN-6fdb5f91a25d",
+      "base_commit": "9bfac3d9506e99c2f0d1cdea211ccf8dec36a0db",
+      "plan_id": "PLAN-de82707827fc",
+      "plan_revision": 1,
+      "execution_plan_id": "EXE-e27aaf55d1f5",
+      "task_count": 15,
+      "tasks": [
+        {
+          "id": "T-MSG-01",
+          "title": "建立应用依赖与包入口基座",
+          "depends_on": [],
+          "target_files": [
+            "requirements.txt",
+            "app/__init__.py"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-02",
+          "title": "实现 FastAPI 入口、配置与基础 HTTP 服务",
+          "depends_on": ["T-MSG-01"],
+          "target_files": [
+            "app/main.py",
+            "app/config.py"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-03",
+          "title": "交付双空间工作台、PlanState 与 WebGL2 视口",
+          "depends_on": [],
+          "target_files": [
+            "static/index.html",
+            "static/css/app.css",
+            "static/js/main.js",
+            "static/js/state.js",
+            "static/js/viewport.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-04",
+          "title": "交付家具编辑与三维状态同步",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [
+            "static/js/furniture.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-05",
+          "title": "交付材质配色与环境灯光调整",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [
+            "static/js/environment.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-06",
+          "title": "交付设备模拟与三种场景联动",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [
+            "static/js/devices.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-07",
+          "title": "交付方案 API、可信授权与 SQLite 事务",
+          "depends_on": ["T-MSG-02"],
+          "target_files": [
+            "app/db.py",
+            "app/auth_context.py",
+            "app/schemas.py",
+            "app/repositories/plans.py",
+            "app/services/plans.py",
+            "app/routes/plans.py"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-08",
+          "title": "交付方案管理前端交互",
+          "depends_on": ["T-MSG-03", "T-MSG-07"],
+          "target_files": [
+            "static/js/plans.js"
+          ],
+          "test_files": []
+        },
+        {
+          "id": "T-MSG-09",
+          "title": "验证应用入口与基础 HTTP 映射",
+          "depends_on": ["T-MSG-02", "T-MSG-03", "T-MSG-04", "T-MSG-05", "T-MSG-06", "T-MSG-08"],
+          "target_files": [],
+          "test_files": [
+            "tests/conftest.py",
+            "tests/test_health_and_static.py"
+          ]
+        },
+        {
+          "id": "T-MSG-10",
+          "title": "验证方案授权、唯一性、幂等与事务回滚",
+          "depends_on": ["T-MSG-07"],
+          "target_files": [],
+          "test_files": [
+            "tests/test_plans_api.py"
+          ]
+        },
+        {
+          "id": "T-MSG-11",
+          "title": "验证真实浏览器工作台与双空间漫游",
+          "depends_on": ["T-MSG-03"],
+          "target_files": [],
+          "test_files": [
+            "tests/smoke/test_r1_workspace.py"
+          ]
+        },
+        {
+          "id": "T-MSG-12",
+          "title": "验证家具编辑及三维反馈",
+          "depends_on": ["T-MSG-03", "T-MSG-04"],
+          "target_files": [],
+          "test_files": [
+            "tests/smoke/test_r2_furniture.py"
+          ]
+        },
+        {
+          "id": "T-MSG-13",
+          "title": "验证环境调整与设备场景状态",
+          "depends_on": ["T-MSG-03", "T-MSG-05", "T-MSG-06"],
+          "target_files": [],
+          "test_files": [
+            "tests/smoke/test_r3_r4_environment_devices.py"
+          ]
+        },
+        {
+          "id": "T-MSG-14",
+          "title": "验证方案管理与重启恢复",
+          "depends_on": ["T-MSG-07", "T-MSG-08"],
+          "target_files": [],
+          "test_files": [
+            "tests/test_plan_recovery.py",
+            "tests/smoke/test_r5_plan_recovery.py"
+          ]
+        },
+        {
+          "id": "T-MSG-15",
+          "title": "集成前后端并核验项目质量门禁",
+          "depends_on": ["T-MSG-02", "T-MSG-03", "T-MSG-04", "T-MSG-05", "T-MSG-06", "T-MSG-07", "T-MSG-08", "T-MSG-09", "T-MSG-10", "T-MSG-11", "T-MSG-12", "T-MSG-13", "T-MSG-14"],
+          "target_files": [],
+          "test_files": [
+            "tests/test_coverage_gate.py",
+            "tests/test_static_scans.py"
+          ]
+        }
+      ],
+      "workstreams": {
+        "WP1": {
+          "title": "应用依赖与包入口基座",
+          "tasks": ["T-MSG-01"],
+          "status": "merged"
+        },
+        "WP2": {
+          "title": "FastAPI 入口与方案 API 安全边界",
+          "tasks": ["T-MSG-02", "T-MSG-07", "T-MSG-10"],
+          "status": "merged"
+        },
+        "WP3": {
+          "title": "双空间工作台与 WebGL2 视口",
+          "tasks": ["T-MSG-03", "T-MSG-11"],
+          "status": "merged"
+        },
+        "WP4": {
+          "title": "家具编辑交互",
+          "tasks": ["T-MSG-04", "T-MSG-12"],
+          "status": "merged"
+        },
+        "WP5": {
+          "title": "环境调整与设备场景联动",
+          "tasks": ["T-MSG-05", "T-MSG-06", "T-MSG-13"],
+          "status": "merged"
+        },
+        "WP6": {
+          "title": "方案管理工作台交互",
+          "tasks": ["T-MSG-08", "T-MSG-14"],
+          "status": "merged"
+        },
+        "WP7": {
+          "title": "应用 HTTP 与静态资源映射验收",
+          "tasks": ["T-MSG-09"],
+          "status": "merged"
+        },
+        "WP8": {
+          "title": "端到端集成与项目质量门禁",
+          "tasks": ["T-MSG-15"],
+          "status": "merged"
+        }
+      },
+      "generator_node": {
+        "WP2": [39404, 39541, 39667, 39779, 39983, 43008],
+        "WP3": [39402, 39513, 43010, 43129, 43153, 43177, 43201, 43295],
+        "WP4": [43452, 43542, 43600, 43756, 43910],
+        "WP5": [43454, 43544, 43579, 43708, 43886, 44004, 44489, 44517, 44804, 44922],
+        "WP6": [43456, 43546, 44491, 45071, 45386, 45436, 45478]
+      },
+      "generator_model_events": {
+        "WP2": [39416, 39550, 39672, 39787, 39986, 43013],
+        "WP3": [39407, 39544, 43109, 43111, 43132, 43156, 43180, 43204, 43298],
+        "WP4": [43466, 43556, 43717, 43797, 44013],
+        "WP5": [43459, 43549, 43603, 43711, 43889, 44007, 44494, 44527, 44807, 44925],
+        "WP6": [43497, 43610, 44520, 45074, 45390, 45439, 45482]
+      },
+      "takeover_events": {
+        "total": 18,
+        "by_actor": {
+          "human": 18
+        },
+        "recheck": 11,
+        "edited_code": 0
+      },
+      "verified_event_count": 7,
+      "file_merge_count": 8,
+      "reused": ["WP1"],
+      "merged_commits": {
+        "WP2": "acc8da6c2ff2b1e4f02e62ba9c292829d2794816",
+        "WP3": "eabd4d9f9923b9f713d522fd0a13d61eab3df8f0",
+        "WP4": "361f0c9ab96437456e3242e0d3322dfa3075abe3",
+        "WP5": "adfe81935f162d14950068c0d3c07d6fe2d52558",
+        "WP6": "1d26395b9276f99c313bbc7eef7b209aef712b7d",
+        "WP7": "3eebf000cb61a87b2fbe2c19473a19a6b61b88ce",
+        "WP8": "bdb4706e29c440a240b5f32f51b0fbe8f0b1ecaf"
+      },
+      "integration_done": {
+        "seq": 45896,
+        "created_at": "2026-12-29T19:33:28.318370+00:00",
+        "passed": true,
+        "commit_sha": "bdb4706e29c440a240b5f32f51b0fbe8f0b1ecaf"
+      },
+      "report": {
+        "test_summary": {
+          "passed": 70,
+          "failed": 0,
+          "skipped": 0,
+          "coverage": 83.58208955223881,
+          "coverage_source": "coverage.py"
+        },
+        "passed": true,
+        "commit_sha": "bdb4706e29c440a240b5f32f51b0fbe8f0b1ecaf",
+        "evidence_id": "0990664d30c0474fa16960be8fae88b8",
+        "acceptance_digest": "1f8092480cc203250412ab3175dba979adb3950df1b7263843901b7fb0b6b375",
+        "proofs": {
+          "WP1": "9bfac3d9506e99c2f0d1cdea211ccf8dec36a0db",
+          "WP2": "b6dcd557a5bff4d8d50190326b866d38562752be",
+          "WP3": "aaed60ccdf0f18d56cfcaf6bc0fafaef16dc0320",
+          "WP4": "848ab93a991536740bdf6f9a6c87db547b78b0d4",
+          "WP5": "ac0e7cf5224572aed7780a47a738ab06a55126d9",
+          "WP6": "178c6746575eff2f4150744108ae014e5f3facea",
+          "WP7": "8506d766290aac8bab31176aea5f17b86ad4615f",
+          "WP8": "5906b58cd3022321f02169e058adaf5c2f17f2a5"
+        },
+        "checks_passed": 16,
+        "smoke_passed": 14,
+        "acceptance_criteria_passed": 44,
+        "rules": 14,
+        "visual": [
+          {
+            "size": [1366, 850],
+            "webgl": true,
+            "overflow": 0
+          },
+          {
+            "size": [390, 844],
+            "webgl": true,
+            "overflow": 0
+          }
+        ]
+      },
+      "rule_source": "auto",
+      "rules_schema": "se-project-rules/2.0",
+      "requirements": [
+        {
+          "id": "R1",
+          "goal": "用户可查看并漫游客厅和卧室三维户型。"
+        },
+        {
+          "id": "R2",
+          "goal": "用户可在户型中编辑家具。"
+        },
+        {
+          "id": "R3",
+          "goal": "用户可调整材质配色与环境灯光。"
+        },
+        {
+          "id": "R4",
+          "goal": "用户可模拟智能设备并触发场景联动。"
+        },
+        {
+          "id": "R5",
+          "goal": "用户可持久化保存并管理多个设计方案，在重启后恢复。"
+        },
+        {
+          "id": "R6",
+          "goal": "系统按指定技术栈交付为可运行的前后端一体系统。"
+        }
+      ],
+      "acceptance_tests": {
+        "FLOW-01.1": "test_ac_flow_01_1",
+        "FLOW-01.2": "test_ac_flow_01_2",
+        "FLOW-01.3": "test_ac_flow_01_3",
+        "FLOW-02.1": "test_ac_flow_02_1",
+        "FLOW-02.2": "test_ac_flow_02_2",
+        "FLOW-02.3": "test_ac_flow_02_3",
+        "FLOW-03.1": "test_ac_flow_03_1",
+        "FLOW-03.2": "test_ac_flow_03_2",
+        "FLOW-03.3": "test_ac_flow_03_3",
+        "FLOW-04.1": "test_ac_flow_04_1",
+        "FLOW-04.2": "test_ac_flow_04_2",
+        "FLOW-04.3": "test_ac_flow_04_3",
+        "FLOW-05.1": "test_ac_flow_05_1",
+        "FLOW-06.1": "test_ac_flow_06_1",
+        "FLOW-07.1": "test_ac_flow_07_1",
+        "FLOW-08.1": "test_ac_flow_08_1",
+        "FLOW-09.1": "test_ac_flow_09_1",
+        "FLOW-10.1": "test_ac_flow_10_1",
+        "FLOW-10.2": "test_ac_flow_10_2",
+        "FLOW-10.3": "test_ac_flow_10_3",
+        "FLOW-10.4": "test_ac_flow_10_4",
+        "FLOW-10.5": "test_ac_flow_10_5",
+        "FLOW-10.6": "test_ac_flow_10_6",
+        "FLOW-11.1": "test_ac_flow_11_1",
+        "FLOW-11.2": "test_ac_flow_11_2",
+        "FLOW-11.3": "test_ac_flow_11_3",
+        "FLOW-11.4": "test_ac_flow_11_4",
+        "FLOW-11.5": "test_ac_flow_11_5",
+        "FLOW-12.1": "test_ac_flow_12_1",
+        "FLOW-12.2": "test_ac_flow_12_2",
+        "FLOW-12.3": "test_ac_flow_12_3",
+        "FLOW-12.4": "test_ac_flow_12_4",
+        "FLOW-13.1": "test_ac_flow_13_1",
+        "FLOW-13.2": "test_ac_flow_13_2",
+        "FLOW-13.3": "test_ac_flow_13_3",
+        "FLOW-13.4": "test_ac_flow_13_4",
+        "FLOW-13.5": "test_ac_flow_13_5",
+        "FLOW-13.6": "test_ac_flow_13_6",
+        "FLOW-14.1": "test_ac_flow_14_1",
+        "FLOW-14.2": "test_ac_flow_14_2",
+        "FLOW-14.3": "test_ac_flow_14_3",
+        "FLOW-14.4": "test_ac_flow_14_4",
+        "FLOW-14.5": "test_ac_flow_14_5",
+        "FLOW-14.6": "test_ac_flow_14_6"
+      },
+      "smoke_scenarios": [
+        "SCEN-01 / FLOW-01：R1/R6 首屏双空间漫游",
+        "SCEN-02 / FLOW-02：R2 家具编辑可观察",
+        "SCEN-03 / FLOW-03：R3/R4 环境与场景反馈",
+        "SCEN-04 / FLOW-04：R5 多方案持久化与恢复",
+        "SCEN-05 / FLOW-05：R1、R6 首屏空间浏览、漫游与界面验收",
+        "SCEN-06 / FLOW-06：R2 家具添加、移动、旋转与删除",
+        "SCEN-07 / FLOW-07：R3 环境与配色调整",
+        "SCEN-08 / FLOW-08：R4 设备模拟及回家、观影、睡眠联动",
+        "SCEN-09 / FLOW-09：R5 多方案管理与重启恢复",
+        "SCEN-10 / FLOW-10：R1/R6 工作台启动与空间漫游",
+        "SCEN-11 / FLOW-11：R2 家具编辑",
+        "SCEN-12 / FLOW-12：R3 环境和材质调整",
+        "SCEN-13 / FLOW-13：R4 设备手动模拟与场景联动",
+        "SCEN-14 / FLOW-14：R5 方案管理、事务与重启恢复"
+      ],
+      "iteration_delta": {
+        "tasks": ["T-MSG-02", "T-MSG-03", "T-MSG-04", "T-MSG-06", "T-MSG-08"],
+        "files": [
+          "app/main.py",
+          "static/css/app.css",
+          "static/index.html",
+          "static/js/devices.js",
+          "static/js/furniture.js",
+          "static/js/main.js",
+          "static/js/plans.js",
+          "static/js/viewport.js"
+        ],
+        "checks": ["WP7", "WP8"],
+        "regression": ["T-MSG-05", "T-MSG-07", "T-MSG-09", "T-MSG-10", "T-MSG-11", "T-MSG-12", "T-MSG-13", "T-MSG-14", "T-MSG-15"],
+        "reused": ["WP1"]
+      }
+    }
+  ]
+}
