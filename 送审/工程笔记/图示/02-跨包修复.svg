@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="490" viewBox="0 0 960 490" role="img" aria-labelledby="title description">
+  <title id="title">跨包阻塞的六个处理步骤</title>
+  <desc id="description">WP5 检查报错，SuperAgent 定位到 WP3 的数据库文件。WP3 修正时间精度，负责人复核，L1 按依赖顺序合并，WP5 再次验证。</desc>
+  <defs>
+    <marker id="go" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#0d806e"/></marker>
+    <marker id="ask" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#c35a1d"/></marker>
+    <marker id="link" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#294f92"/></marker>
+    <marker id="grey" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#48636c"/></marker>
+  </defs>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif" fill="#143a42">
+    <rect x="1" y="1" width="958" height="488" rx="18" fill="#f7faf9" stroke="#d4e2e0" stroke-width="1.6"/>
+    <rect x="30" y="26" width="6" height="27" rx="3" fill="#0d806e" stroke="none" stroke-width="1.8"/>
+    <text x="50" y="49" font-size="26" font-weight="700" text-anchor="start" fill="#143a42">WP5 报错，为什么派给 WP3 修？</text>
+    <text x="928" y="48" font-size="18" font-weight="500" text-anchor="end" fill="#48636c">苍穹外卖 V1.0  ·  付款截止时间</text>
+    <rect x="32" y="80" width="260" height="131" rx="13" fill="#fff2e4" stroke="#e8b588" stroke-width="1.8"/>
+    <circle cx="60" cy="110" r="15" fill="#a44514"/>
+    <text x="60" y="116" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">1</text>
+    <text x="84" y="117" font-size="21" font-weight="700" text-anchor="start" fill="#a44514">WP5 发现异常</text>
+    <text x="54" y="158" font-size="19" font-weight="500" text-anchor="start" fill="#143a42">付款时间不足 15 分钟</text>
+    <text x="54" y="187" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">包内无权修改出错文件</text>
+    <rect x="350" y="80" width="260" height="131" rx="13" fill="#eaf2fe" stroke="#b9ceed" stroke-width="1.8"/>
+    <circle cx="378" cy="110" r="15" fill="#294f92"/>
+    <text x="378" y="116" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">2</text>
+    <text x="402" y="117" font-size="21" font-weight="700" text-anchor="start" fill="#294f92">SuperAgent 定位</text>
+    <text x="372" y="158" font-size="19" font-weight="500" text-anchor="start" fill="#143a42">核对报错和文件分工</text>
+    <text x="372" y="187" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">app/db.py 归 WP3</text>
+    <rect x="668" y="80" width="260" height="131" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <circle cx="696" cy="110" r="15" fill="#006b5b"/>
+    <text x="696" y="116" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">3</text>
+    <text x="720" y="117" font-size="21" font-weight="700" text-anchor="start" fill="#006b5b">WP3 修复</text>
+    <text x="690" y="158" font-size="19" font-weight="500" text-anchor="start" fill="#143a42">调试 Agent 改时间格式</text>
+    <text x="690" y="187" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">保留截止时间的微秒</text>
+    <rect x="668" y="262" width="260" height="131" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <circle cx="696" cy="292" r="15" fill="#006b5b"/>
+    <text x="696" y="298" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">4</text>
+    <text x="720" y="299" font-size="21" font-weight="700" text-anchor="start" fill="#006b5b">负责人复核</text>
+    <text x="690" y="340" font-size="19" font-weight="500" text-anchor="start" fill="#143a42">检查数据库相关改动</text>
+    <text x="690" y="369" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">批准当前版本后复验</text>
+    <rect x="350" y="262" width="260" height="131" rx="13" fill="#eaf2fe" stroke="#b9ceed" stroke-width="1.8"/>
+    <circle cx="378" cy="292" r="15" fill="#294f92"/>
+    <text x="378" y="298" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">5</text>
+    <text x="402" y="299" font-size="21" font-weight="700" text-anchor="start" fill="#294f92">L1 按依赖合并</text>
+    <text x="372" y="340" font-size="19" font-weight="500" text-anchor="start" fill="#143a42">WP3 先合入主线</text>
+    <text x="372" y="369" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">WP4 复验后再合入</text>
+    <rect x="32" y="262" width="260" height="131" rx="13" fill="#e3f6ef" stroke="#8dc7b6" stroke-width="1.8"/>
+    <circle cx="60" cy="292" r="15" fill="#006b5b"/>
+    <text x="60" y="298" font-size="17" font-weight="700" text-anchor="middle" fill="#ffffff">6</text>
+    <text x="84" y="299" font-size="21" font-weight="700" text-anchor="start" fill="#006b5b">WP5 再次检查</text>
+    <text x="54" y="340" font-size="19" font-weight="500" text-anchor="start" fill="#143a42">用更新后的代码复测</text>
+    <text x="54" y="369" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">其余失败项继续处理</text>
+    <path d="M294 146 H346" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <path d="M612 146 H664" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <path d="M798 213 V258" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <path d="M666 328 H614" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <path d="M348 328 H296" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <path d="M32 418 H928" fill="none" stroke="#d4e2e0" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="33" y="457" font-size="19" font-weight="600" text-anchor="start" fill="#3c5962">同一笔订单</text>
+    <text x="252" y="457" font-size="21" font-weight="700" text-anchor="start" fill="#a44514">修复前  899.066754 秒</text>
+    <path d="M508 451 H656" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <text x="925" y="457" font-size="21" font-weight="700" text-anchor="end" fill="#006b5b">修复后  900 秒</text>
+  </g>
+</svg>

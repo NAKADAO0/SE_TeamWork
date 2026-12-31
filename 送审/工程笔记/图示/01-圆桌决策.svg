@@ -1,0 +1,50 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="438" viewBox="0 0 960 438" role="img" aria-labelledby="title description">
+  <title id="title">一份提案怎样变成可交接的文档</title>
+  <desc id="description">角色先独立提案，再相互评议、需求 Agent 汇总、产品 Agent 复核。审查意见退回修订，涉及接口变更的选择交给负责人。通过后确认当前阶段文档。</desc>
+  <defs>
+    <marker id="go" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#0d806e"/></marker>
+    <marker id="ask" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#c35a1d"/></marker>
+    <marker id="link" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#294f92"/></marker>
+    <marker id="grey" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#48636c"/></marker>
+  </defs>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif" fill="#143a42">
+    <rect x="1" y="1" width="958" height="436" rx="18" fill="#f7faf9" stroke="#d4e2e0" stroke-width="1.6"/>
+    <rect x="30" y="26" width="6" height="27" rx="3" fill="#0d806e" stroke="none" stroke-width="1.8"/>
+    <text x="50" y="49" font-size="26" font-weight="700" text-anchor="start" fill="#143a42">从独立提案到阶段确认</text>
+    <text x="928" y="48" font-size="18" font-weight="500" text-anchor="end" fill="#48636c">苍穹外卖 V1.0  ·  需求圆桌</text>
+    <path d="M831 109 V83 H597 V107" fill="none" stroke="#c35a1d" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ask)" stroke-dasharray="6 5"/>
+    <rect x="642" y="68" width="144" height="28" rx="4" fill="#f7faf9" stroke="none" stroke-width="1.8"/>
+    <text x="714" y="89" font-size="17" font-weight="600" text-anchor="middle" fill="#a44514">按审查意见修订</text>
+    <rect x="32" y="110" width="194" height="96" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="129" y="149" font-size="23" font-weight="700" text-anchor="middle" fill="#006b5b">第 0 轮</text>
+    <text x="129" y="181" font-size="19" font-weight="400" text-anchor="middle" fill="#3c5962">各自提出方案</text>
+    <path d="M228 158 h34" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <rect x="266" y="110" width="194" height="96" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="363" y="149" font-size="23" font-weight="700" text-anchor="middle" fill="#006b5b">第 1 轮起</text>
+    <text x="363" y="181" font-size="19" font-weight="400" text-anchor="middle" fill="#3c5962">针对提案回应</text>
+    <path d="M462 158 h34" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <rect x="500" y="110" width="194" height="96" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="597" y="149" font-size="23" font-weight="700" text-anchor="middle" fill="#006b5b">汇总修订</text>
+    <text x="597" y="181" font-size="19" font-weight="400" text-anchor="middle" fill="#3c5962">需求 Agent 写稿</text>
+    <path d="M696 158 h34" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <rect x="734" y="110" width="194" height="96" rx="13" fill="#eaf2fe" stroke="#b9ceed" stroke-width="1.8"/>
+    <text x="831" y="149" font-size="23" font-weight="700" text-anchor="middle" fill="#294f92">交叉复核</text>
+    <text x="831" y="181" font-size="19" font-weight="400" text-anchor="middle" fill="#3c5962">产品 Agent 审稿</text>
+    <path d="M775 207 V260 H657 V347 H586" fill="none" stroke="#c35a1d" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ask)"/>
+    <text x="713" y="246" font-size="18" font-weight="600" text-anchor="middle" fill="#a44514">需裁定</text>
+    <path d="M552 288 V209" fill="none" stroke="#c35a1d" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#ask)"/>
+    <text x="539" y="253" font-size="18" font-weight="600" text-anchor="end" fill="#a44514">带答复修订</text>
+    <path d="M858 207 V287" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <text x="872" y="254" font-size="18" font-weight="600" text-anchor="start" fill="#006b5b">通过</text>
+    <rect x="32" y="290" width="550" height="112" rx="13" fill="#fff2e4" stroke="#e8b588" stroke-width="1.8"/>
+    <path d="M331 308 V384" fill="none" stroke="#e8b588" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="54" y="328" font-size="22" font-weight="700" text-anchor="start" fill="#a44514">CUST-09 的分歧</text>
+    <text x="54" y="359" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">需求允许顾客确认收货，</text>
+    <text x="54" y="384" font-size="18" font-weight="400" text-anchor="start" fill="#3c5962">接口清单却缺了这一项。</text>
+    <text x="456" y="334" font-size="22" font-weight="700" text-anchor="middle" fill="#a44514">负责人裁定</text>
+    <text x="456" y="371" font-size="19" font-weight="400" text-anchor="middle" fill="#3c5962">批准新增收货接口</text>
+    <rect x="734" y="290" width="194" height="112" rx="13" fill="#e3f6ef" stroke="#8dc7b6" stroke-width="1.8"/>
+    <text x="831" y="334" font-size="23" font-weight="700" text-anchor="middle" fill="#006b5b">确认交接</text>
+    <text x="831" y="371" font-size="19" font-weight="400" text-anchor="middle" fill="#3c5962">下一阶段沿用</text>
+  </g>
+</svg>

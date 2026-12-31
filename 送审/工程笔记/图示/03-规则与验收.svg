@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="480" viewBox="0 0 960 480" role="img" aria-labelledby="title description">
+  <title id="title">开发和验证沿用同一条收货规则</title>
+  <desc id="description">把规则写入设计和任务计划，锁定验收条件。WP4 编写接口，WP7 检查首次确认和重复请求，WP8 验证订单的最终状态。</desc>
+  <defs>
+    <marker id="go" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#0d806e"/></marker>
+    <marker id="ask" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#c35a1d"/></marker>
+    <marker id="link" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#294f92"/></marker>
+    <marker id="grey" viewBox="0 0 10 10" refX="8.6" refY="5" markerUnits="userSpaceOnUse" markerWidth="12" markerHeight="12" orient="auto"><path d="M0 0 10 5 0 10Z" fill="#48636c"/></marker>
+  </defs>
+  <g font-family="'Microsoft YaHei', 'PingFang SC', 'Noto Sans CJK SC', 'Source Han Sans SC', system-ui, sans-serif" fill="#143a42">
+    <rect x="1" y="1" width="958" height="478" rx="18" fill="#f7faf9" stroke="#d4e2e0" stroke-width="1.6"/>
+    <rect x="30" y="26" width="6" height="27" rx="3" fill="#0d806e" stroke="none" stroke-width="1.8"/>
+    <text x="50" y="49" font-size="26" font-weight="700" text-anchor="start" fill="#143a42">一条收货规则怎样落到代码和测试里？</text>
+    <text x="928" y="48" font-size="18" font-weight="500" text-anchor="end" fill="#48636c">苍穹外卖 V1.0  ·  CUST-09</text>
+    <rect x="32" y="82" width="276" height="94" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="170" y="119" font-size="22" font-weight="700" text-anchor="middle" fill="#006b5b">项目规则</text>
+    <text x="170" y="152" font-size="18" font-weight="400" text-anchor="middle" fill="#3c5962">本人能确认配送中的订单</text>
+    <path d="M310 129 h28" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <rect x="342" y="82" width="276" height="94" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="480" y="119" font-size="22" font-weight="700" text-anchor="middle" fill="#006b5b">设计和计划</text>
+    <text x="480" y="152" font-size="18" font-weight="400" text-anchor="middle" fill="#3c5962">把接口、测试和验证分开</text>
+    <path d="M620 129 h28" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <rect x="652" y="82" width="276" height="94" rx="13" fill="#eaf2fe" stroke="#b9ceed" stroke-width="1.8"/>
+    <text x="790" y="119" font-size="22" font-weight="700" text-anchor="middle" fill="#294f92">执行前确认</text>
+    <text x="790" y="152" font-size="18" font-weight="400" text-anchor="middle" fill="#3c5962">固定规则、计划和验收门槛</text>
+    <path d="M790 178 V211 H754" fill="none" stroke="#0d806e" stroke-width="2.8" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <rect x="210" y="190" width="540" height="44" rx="22" fill="#e3f6ef" stroke="#93cbba" stroke-width="1.3"/>
+    <text x="480" y="219" font-size="19" font-weight="700" text-anchor="middle" fill="#006b5b">共同验收条件   CUST-09.1  ·  完成后状态不可再变</text>
+    <path d="M480 235 V262" fill="none" stroke="#0d806e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M170 262 H790" fill="none" stroke="#0d806e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M170 262 V302" fill="none" stroke="#0d806e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <circle cx="170" cy="262" r="4" fill="#0d806e"/>
+    <path d="M480 262 V302" fill="none" stroke="#0d806e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <circle cx="480" cy="262" r="4" fill="#0d806e"/>
+    <path d="M790 262 V302" fill="none" stroke="#0d806e" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#go)"/>
+    <circle cx="790" cy="262" r="4" fill="#0d806e"/>
+    <rect x="32" y="306" width="276" height="137" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="170" y="345" font-size="22" font-weight="700" text-anchor="middle" fill="#006b5b">WP4   实现接口</text>
+    <path d="M56 362 h228" fill="none" stroke="#d4e2e0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="170" y="392" font-size="19" font-weight="400" text-anchor="middle" fill="#143a42">确认前核对订单归属</text>
+    <text x="170" y="422" font-size="19" font-weight="400" text-anchor="middle" fill="#143a42">只更新配送中的订单</text>
+    <rect x="342" y="306" width="276" height="137" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="480" y="345" font-size="22" font-weight="700" text-anchor="middle" fill="#006b5b">WP7   编写测试</text>
+    <path d="M366 362 h228" fill="none" stroke="#d4e2e0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="480" y="392" font-size="19" font-weight="400" text-anchor="middle" fill="#143a42">第一次确认返回 200</text>
+    <text x="480" y="422" font-size="19" font-weight="400" text-anchor="middle" fill="#143a42">再次确认返回 400</text>
+    <rect x="652" y="306" width="276" height="137" rx="13" fill="#ffffff" stroke="#bfd5cf" stroke-width="1.8"/>
+    <text x="790" y="345" font-size="22" font-weight="700" text-anchor="middle" fill="#006b5b">WP8   核对结果</text>
+    <path d="M676 362 h228" fill="none" stroke="#d4e2e0" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="790" y="392" font-size="19" font-weight="400" text-anchor="middle" fill="#143a42">检查订单最终状态</text>
+    <text x="790" y="422" font-size="19" font-weight="400" text-anchor="middle" fill="#143a42">始终保持「已完成」</text>
+  </g>
+</svg>
