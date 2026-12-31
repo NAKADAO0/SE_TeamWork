@@ -16,6 +16,6 @@
 
 ## 版本说明
 
-这些材料对应 V1.0 的运行 `RUN-dee4024f8c5c` 和提交 `2d41ad1`。PPT 第 16 页和视频后半段还演示了 V1.1 的店铺搜索与分类筛选，可以接着读[苍穹外卖的首页要改，哪些任务得重跑？](../工程笔记/04-苍穹外卖的首页要改，哪些任务得重跑？.md)
+这些材料对应 V1.0 的运行 `RUN-dee4024f8c5c` 和提交 `2d41ad1`。PPT 第 16 页和视频后半段还演示了 V1.1 的店铺搜索与分类筛选，可以对照查看[V1.0 到 V1.1 的代码变化](https://github.com/NAKADAO0/sky-takeout/compare/v1.0...v1.1)。
 
 [案例源码仓库](https://github.com/NAKADAO0/sky-takeout) · [版本记录](https://github.com/NAKADAO0/sky-takeout/tags) · [返回送审目录](../README.md)
