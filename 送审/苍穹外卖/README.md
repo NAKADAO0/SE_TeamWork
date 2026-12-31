@@ -41,7 +41,7 @@
 python tools/verify_sky_takeout.py ../sky-takeout
 ```
 
-脚本先对照两个仓库的运行编号、计划、验收结果和最新交付的 31 个文件，再核对五个版本标签、交付文件摘要、工作包提交和合并关系。若下载的是两个主分支 ZIP，可以执行 `python tools/verify_sky_takeout.py ../sky-takeout-main --snapshot`，只核对导出记录与当前文件。
+脚本先对照两个仓库的运行编号、计划、验收结果和最新交付的 31 个文件，再核对五个版本标签、交付文件摘要、工作包提交和合并关系。原始工作区导出包使用 Windows 换行符（CRLF），Git 保存的文本使用 LF。清单分别记录两份摘要，核对时只转换换行符。若下载的是两个主分支 ZIP，可以执行 `python tools/verify_sky_takeout.py ../sky-takeout-main --snapshot`，只核对导出记录与当前文件。
 
 ## 从需求追到测试
 
