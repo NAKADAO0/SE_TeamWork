@@ -4,6 +4,8 @@
 
 [**预答辩 PPT**](./SE-Studio-预答辩.pptx?raw=true)　·　[**在线预览 PDF**](./SE-Studio-预答辩.pdf)　·　[**工程笔记**](./工程笔记/)　·　[**案例文档**](./苍穹外卖/)
 
+[苍穹外卖](https://github.com/NAKADAO0/sky-takeout) 是 SE Studio 工作流从需求生成并持续迭代的交付项目。[从一次运行找到交付的源码](./苍穹外卖/README.md#从一次运行找到交付的源码)，可对照五个版本的运行编号、工作包和 Git 提交。
+
 PPT 和 PDF 共用同一套 18 页画面。用 PowerPoint 打开 PPT，可以在备注栏看到逐页讲稿。
 
 ## 从圆桌到第一单
