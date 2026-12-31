@@ -16,6 +16,6 @@
 
 ## 版本说明
 
-这些材料对应 V1.0 的运行 `RUN-dee4024f8c5c` 和提交 `2d41ad1`。PPT 第 16 页和视频后半段还演示了 V1.1 的店铺搜索与分类筛选，见[案例工程笔记](../工程笔记/11-苍穹外卖从圆桌到验收.md)。
+这些材料对应 V1.0 的运行 `RUN-dee4024f8c5c` 和提交 `2d41ad1`。PPT 第 16 页和视频后半段还演示了 V1.1 的店铺搜索与分类筛选，见[案例工程笔记](../工程笔记/04-苍穹外卖从圆桌到验收.md)。
 
 [案例源码仓库](https://github.com/NAKADAO0/sky-takeout) · [版本记录](https://github.com/NAKADAO0/sky-takeout/tags) · [返回送审目录](../README.md)
